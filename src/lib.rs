@@ -67,6 +67,19 @@ impl Store {
         self.write("transfer", id, &kind, expected, payload, actor, to)
     }
 
+    /// Latest object metadata in deterministic order.
+    pub fn list(&self) -> Result<Value> {
+        let mut q = self.0.prepare(&format!("SELECT r.id,r.rev,r.kind,r.authority FROM revisions r JOIN ({LATEST}) l ON l.id=r.id AND l.rev=r.rev ORDER BY r.id"))?;
+        let rows = q.query_map([], |r| Ok(json!({"id":r.get::<_,String>(0)?,"rev":r.get::<_,i64>(1)?,"kind":r.get::<_,String>(2)?,"authority":r.get::<_,String>(3)?})))?;
+        Ok(json!(rows.collect::<std::result::Result<Vec<_>,_>>()?))
+    }
+
+    pub fn list_baselines(&self) -> Result<Value> {
+        let mut q = self.0.prepare("SELECT name FROM baselines ORDER BY name")?;
+        let rows = q.query_map([], |r| r.get::<_,String>(0))?;
+        Ok(json!(rows.collect::<std::result::Result<Vec<_>,_>>()?))
+    }
+
     /// Current authority of `id`, or `None` if the object does not exist.
     pub fn authority(&self, id: &str) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT authority FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [id], |r| r.get(0)).optional()?)

@@ -4,11 +4,48 @@ use serde_json::{json, Value};
 fn run()->Result<()> {
     let a:Vec<String>=std::env::args().skip(1).collect();
     let arg=|i:usize| a.get(i).map(String::as_str).ok_or("missing argument");
+    if a.is_empty() || matches!(a.first().map(String::as_str),Some("--help"|"help")) {
+        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay. See README for arguments.");
+        return Ok(());
+    }
     let mut store=Store::open(arg(0)?)?;
     // ponytail: declared identity, not authenticated; replace with OS user or keys when R-010 needs real security.
     let actor=std::env::var("MBOS_ACTOR").unwrap_or_else(|_|"local".into());
     let actor=actor.as_str();
     let output=match arg(1)? {
+        "list"=>store.list()?,
+        "baselines"=>store.list_baselines()?,
+        "create"=>json!(store.put(arg(2)?,"data",0,json!({}),actor)?),
+        "set"=>{
+            let id=arg(2)?;
+            let (rev,kind,mut payload)=store.get(id,None)?;
+            if kind!="data"{return Err("set requires a data object".into());}
+            let field=arg(3)?;
+            if field.is_empty(){return Err("field must not be empty".into());}
+            let raw=arg(4)?;
+            let value=serde_json::from_str::<Value>(raw).unwrap_or_else(|_|json!(raw));
+            payload[field]=value;
+            json!(store.put(id,&kind,rev,payload,actor)?)
+        }
+        "document"=>json!(store.put(arg(2)?,"document",0,json!({"text":arg(3)?,"refs":[]}),actor)?),
+        "link"=>{
+            let id=arg(2)?;
+            let (rev,kind,mut payload)=store.get(id,None)?;
+            if kind!="document"{return Err("link requires a document".into());}
+            let pin=match a.get(5).map(String::as_str){None|Some("live")=>None,Some(n)=>Some(n.parse::<i64>()?)};
+            let reference=json!({"id":arg(3)?,"field":arg(4)?,"rev":pin});
+            let refs=payload["refs"].as_array_mut().ok_or("invalid document")?;
+            if refs.contains(&reference){return Err("reference already exists".into());}
+            refs.push(reference);
+            json!(store.put(id,&kind,rev,payload,actor)?)
+        }
+        "text"=>{
+            let id=arg(2)?;
+            let (rev,kind,mut payload)=store.get(id,None)?;
+            if kind!="document"{return Err("text requires a document".into());}
+            payload["text"]=json!(arg(3)?);
+            json!(store.put(id,&kind,rev,payload,actor)?)
+        }
         "put"=>json!(store.put(arg(2)?,arg(3)?,arg(4)?.parse()?,serde_json::from_str::<Value>(arg(5)?)?,actor)?),
         "get"=>json!(store.get(arg(2)?,a.get(3).map(|s|s.parse()).transpose()?)?),
         "history"=>json!(store.history(arg(2)?)?),
@@ -22,7 +59,7 @@ fn run()->Result<()> {
         "head"=>json!(store.head()?),
         "render"=>store.render(std::path::Path::new(arg(2)?),a.get(3).map(String::as_str))?,
         "replay"=>json!(store.replay(&mut Store::open(arg(2)?)?)?),
-        _=>return Err("unknown command: put/get/history/resolve/impact/restore/transfer/authority/baseline/replay/verify/head/render".into()),
+        _=>return Err("unknown command; run mbos --help for commands".into()),
     };
     println!("{}",serde_json::to_string_pretty(&output)?);Ok(())
 }

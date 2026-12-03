@@ -39,3 +39,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## Fix — boot appliance crashed before reaching the shell (pre-existing)
 - The boot smoke test failed on `master` too (run 47225501810): `traps: init[1] trap invalid opcode … in busybox` followed by `Kernel panic - Attempted to kill init`. Ubuntu's static BusyBox uses AVX instructions, and QEMU's default TCG CPU model (`qemu64`) has no AVX.
 - `boot/run.sh` now starts QEMU with `-cpu max`, which exposes every feature the emulator supports.
+
+## Step 5 — Usability and launch stabilization (candidate)
+- Friendly commands: create, set, document, text, link, list, baselines.
+- Standalone boot artifact launcher; atomic new-disk publication and checksum verification.
+- Locked dependency builds; host and guest acceptance tests added. CI pending.

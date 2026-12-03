@@ -3,6 +3,8 @@
 - v0.0.1: proposed architecture, requirements, ADR and examples.
 - v0.1: host Rust CLI and persistent object graph; UC-01 end-to-end tests, including crash recovery.
 - v0.1.1: bootable Linux-based appliance in QEMU with persistent disk, serial shell and Truth Engine. Prioritized before API expansion; independent kernel remains a separate milestone.
+- v0.1.2: friendly model commands, standalone launch bundle, safe disk initialization, user-oriented acceptance suite.
+- v0.1.3: consistent file projections and recovery UX; evaluate live model filesystem.
 - v0.2: model API, authorization, export/import, evidence links.
 - v0.3: workspace editor and impact views. Static read-only file view (`render`) implemented early on branch `asot-core`; a live FUSE view with write-back through `put` is the next candidate.
 - v0.4: constrained executable behavior and reconciliation.

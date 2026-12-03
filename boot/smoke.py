@@ -47,6 +47,11 @@ def session(disk, commands):
 with tempfile.TemporaryDirectory() as tmp:
     disk = pathlib.Path(tmp) / "data.img"
     session(disk, [("mbos put proof data 0 '{\"value\":271828}'", b"\r\n1"),
-                   ("mbos demo", b"MBOS DEMO OK:")])
-    session(disk, [("mbos get proof", b"271828")])
+                   ("mbos demo", b"MBOS DEMO OK:"),
+                   ("mbos create sample", b"\r\n1"),
+                   ("mbos set sample amount 42000", b"\r\n2"),
+                   ("mbos document proposal Budget", b"\r\n1"),
+                   ("mbos link proposal sample amount", b"\r\n2"),
+                   ("mbos resolve proposal", b'"value": 42000')])
+    session(disk, [("mbos get proof", b"271828"), ("mbos resolve proposal", b'"value": 42000'), ("mbos list", b'"id": "sample"')])
 print("MBOS BOOT + PERSISTENCE PASS")

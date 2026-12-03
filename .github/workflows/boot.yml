@@ -31,3 +31,4 @@ jobs:
             dist/vmlinuz
             dist/initramfs.cpio.gz
             dist/SHA256SUMS
+            dist/run.sh

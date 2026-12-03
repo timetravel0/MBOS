@@ -3,7 +3,15 @@ set -eu
 DB=${MBOS_DB:?MBOS data disk not mounted}
 case "${1:-help}" in
 help)
-    echo "mbos put ID TYPE EXPECTED_REV JSON"
+    echo "MBOS | Your model workspace"
+    echo "mbos list                         list objects"
+    echo "mbos create ID                    create data object"
+    echo "mbos set ID FIELD VALUE           update a field (number or text)"
+    echo "mbos document ID 'TEXT'           create document"
+    echo "mbos text ID 'TEXT'               edit document"
+    echo "mbos link DOC ID FIELD [live|REV] link a field"
+    echo "mbos baselines                    list saved baselines"
+    echo "Advanced: mbos put ID TYPE EXPECTED_REV JSON"
     echo "mbos get ID [REV] | history ID | impact ID"
     echo "mbos resolve ID [BASELINE] | baseline NAME | restore ID REV EXPECTED_REV"
     echo "mbos transfer ID EXPECTED_REV NEW_AUTHORITY | authority ID"

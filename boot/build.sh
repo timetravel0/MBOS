@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -m) == x86_64 ]] || { echo "x86-64 Linux build host required"; exit 1; }
 KERNEL=${MBOS_KERNEL:-$(find /boot -maxdepth 1 -name 'vmlinuz-*' -type f | sort -V | tail -1)}
 [[ -r "$KERNEL" ]] || { echo "Set MBOS_KERNEL to a readable Linux kernel"; exit 1; }
-cargo build --release --target x86_64-unknown-linux-musl
+cargo build --locked --release --target x86_64-unknown-linux-musl
 ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT
 mkdir -p "$ROOT"/{bin,sbin,proc,sys,dev,tmp,run,mnt/data,usr/bin}
@@ -27,7 +27,8 @@ cp boot/init "$ROOT/init"
 cp boot/mbos "$ROOT/bin/mbos"
 chmod +x "$ROOT/init" "$ROOT/bin/mbos"
 mkdir -p dist
+cp boot/run.sh dist/run.sh
 cp "$KERNEL" dist/vmlinuz
 (cd "$ROOT"; find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0 --quiet | gzip -n > "$OLDPWD/dist/initramfs.cpio.gz")
-(cd dist; sha256sum vmlinuz initramfs.cpio.gz > SHA256SUMS)
+(cd dist; sha256sum vmlinuz initramfs.cpio.gz run.sh > SHA256SUMS)
 echo "Boot bundle built in dist/"

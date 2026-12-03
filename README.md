@@ -10,7 +10,7 @@ v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based a
 
 ## Boot MBOS in a virtual machine — v0.1.1 candidate
 
-The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. CI boot evidence is pending.
+The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. The verified previous boot bundle is available from [run 7](https://github.com/timetravel0/MBOS/actions/runs/47229359671/artifacts/15784593591). The new usability candidate requires its own successful CI.
 
 ### Download and launch (Linux x86-64)
 
@@ -45,6 +45,33 @@ python3 boot/smoke.py
 
 Expected final marker: `MBOS BOOT + PERSISTENCE PASS`. The smoke test uses its own temporary disk, boots twice and verifies persistence. `dist/SHA256SUMS` is checked before every launch. Kernel and matching modules come from the build host; this is a repeatable procedure, not yet a bit-for-bit reproducible image. Requires Python 3 for the smoke test. No macOS/Windows boot support has been verified.
 
+## v0.1.2 usability candidate — no JSON required
+
+The new boot artifact includes a standalone `run.sh`. After successful CI for this candidate, extract all four files into a fresh directory on Ubuntu Linux, install QEMU and e2fsprogs, then run `bash run.sh`. No repository checkout or Rust toolchain is required. Verify the supplied checksums before execution with `sha256sum -c SHA256SUMS`. Existing data disks are never reformatted; use a new disk when switching from a pre-schema-4 database. To back up, shut down cleanly and copy data.img to a safe location.
+
+In the guest, on a fresh data disk:
+
+```sh
+mbos create budget
+mbos set budget value 50000
+mbos document report 'Budget report'
+mbos link report budget value
+mbos document contract 'Approved quotation'
+mbos link contract budget value 2
+mbos set budget value 60000
+mbos list
+mbos resolve report
+mbos resolve contract
+mbos baseline approved
+mbos baselines
+mbos verify
+mbos shutdown
+```
+
+Expected: report shows 60000, contract 50000; three objects and approved baseline appear; verify returns a head digest. Restart with the same disk and repeat the resolve commands. Duplicate links and invalid object types must fail without altering the store. Values parse as JSON scalars/structures when valid, otherwise plain strings. To force a string such as a numeric identifier, pass a quoted JSON string (e.g. `'"001"'`). Actor identity remains declared, not authenticated.
+
+Host test: `cargo test --locked --test usability`. Guest test: `python3 boot/smoke.py`. Both must pass before promoting this candidate. Boot artifacts from previous runs do not contain these new commands.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)
@@ -70,7 +97,7 @@ MBOS does not claim SysML conformance or novelty of its individual mechanisms. I
 Prerequisites: Git, current stable Rust and Cargo (https://rustup.rs/), a native C compiler and linker for bundled SQLite. Intended initial environment: Linux or macOS with a POSIX shell; Windows users may use WSL. Platform compatibility is not yet certified. Repository access is required while private. Initial Cargo build requires dependency downloads.
 
 ```sh
-git clone https://github.com/timetravel0/MBOS.git
+git clone -b asot-core https://github.com/timetravel0/MBOS.git
 cd MBOS
 rustup show
 cargo build

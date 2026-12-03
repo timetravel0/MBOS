@@ -17,5 +17,5 @@ fi
 export MBOS_DB=/mnt/data/mbos.db
 echo "MBOS BOOT OK"
 echo "Model-Based Operating System | Linux bootstrap | persistent model store"
-echo "Type mbos help, mbos demo, or mbos shutdown."
+echo "Type mbos help, mbos list, mbos demo, or mbos shutdown."
 exec /bin/sh
