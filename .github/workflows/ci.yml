@@ -1,0 +1,13 @@
+name: MBOS verification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --all-targets
+      - run: cargo clippy --all-targets -- -D warnings

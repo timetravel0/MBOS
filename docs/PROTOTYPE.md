@@ -1,0 +1,10 @@
+# v0.1 implementation candidate
+
+Run `cargo test` and `cargo run -- demo.db put budget data 0 '{"value":50000}'`.
+Create a document:
+`cargo run -- demo.db put report document 0 '{"text":"Budget","refs":[{"id":"budget","field":"value","rev":null}]}'`.
+Use rev 1 instead of null for a pinned reference. Update with expected revision 1, then use resolve, impact, history, restore and baseline commands. Each invocation reopens durable storage.
+
+SQLite WAL with FULL synchronous commits provides transaction atomicity; revision and event rows commit together. SQLite is an interim host storage adapter, not the future kernel format. No independent event replay, cryptographic integrity, authorization, export/import, field-level types beyond JSON, or crash injection yet. Baseline captures exact object revisions but baseline-aware reference resolution is not implemented. Actor is a local label, not authenticated. Do not use for sensitive or production data.
+
+Verification: tests cover the UC-01 document thread, reopening, conflict, invalid reference, restore and baseline creation. CI execution must be checked before claiming verification. R-006/R-007 require further crash/replay evidence; R-009 requires baseline resolution.

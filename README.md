@@ -24,3 +24,6 @@ Create a structured fact, reference it from two documents, freeze one revision, 
 - [Contributing](CONTRIBUTING.md)
 
 MBOS does not claim SysML conformance or novelty of its individual mechanisms. Its research hypothesis is that integrating them into an operating environment yields measurable benefits.
+
+## Prototype candidate
+See [prototype usage and limitations](docs/PROTOTYPE.md). Run `cargo test` to verify locally. This is not a bootable operating system.
