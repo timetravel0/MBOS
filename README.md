@@ -147,6 +147,8 @@ Expected: both tests pass; replay returns 6 journal records for the complete dem
 
 Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the milestone remains open.
 
+Databases created before schema 2 (branch `asot-core`) are refused; recreate them. See [CHANGELOG](CHANGELOG.md).
+
 Known limitations: no authenticated authorization, cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
 
 ## How to test every milestone

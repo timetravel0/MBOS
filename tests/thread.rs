@@ -60,7 +60,7 @@ fn replay_preserves_history_and_baselines(){
 fn crash_worker(){
     let Ok(path)=std::env::var("MBOS_TEST_CRASH_DB") else{return;};
     let c=rusqlite::Connection::open(path).unwrap();
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO revisions VALUES ('partial',1,'data','{}','worker'); INSERT INTO journal(record) VALUES ('{}');").unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO journal(record) VALUES ('{}'); INSERT INTO revisions VALUES ('partial',1,'data','{}','worker',last_insert_rowid());").unwrap();
     std::process::exit(73);
 }
 
@@ -98,4 +98,18 @@ fn identity_and_transitive_impact(){
     }
     s.put("c","document",0,json!({"text":"derived","refs":[{"id":"a","field":"text"},{"id":"b","field":"text"}]}),"owner").unwrap();
     assert_eq!(s.impact("stable").unwrap(),vec!["a".to_owned(),"b".to_owned(),"c".to_owned()]);
+    // A dependency cycle (a -> c -> a) must terminate and not report duplicates.
+    s.put("a","document",1,json!({"text":"source","refs":[{"id":"stable","field":"value"},{"id":"c","field":"text"}]}),"owner").unwrap();
+    assert_eq!(s.impact("stable").unwrap(),vec!["a".to_owned(),"b".to_owned(),"c".to_owned()]);
+    assert_eq!(s.impact("c").unwrap(),vec!["a".to_owned()]);
+}
+
+#[test]
+fn refuses_unversioned_database(){
+    let dir=std::env::temp_dir().join(format!("mbos-schema-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("db");
+    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE events(seq INTEGER);").unwrap();
+    assert!(Store::open(&path).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }
