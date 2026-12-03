@@ -151,7 +151,7 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let p: Value = serde_json::from_str(&raw)?;
-            values.push(json!({"id": target, "rev": rev, "value": p[field]}));
+            values.push(json!({"id": target, "field": field, "rev": rev, "value": p[field]}));
         }
         tx.commit()?;
         Ok(json!({"text": doc["text"], "resolved": values}))
@@ -195,6 +195,66 @@ impl Store {
         Ok(json!({"records": records, "head": self.head()?}))
     }
 
+    /// Write a read-only file view of the model into `dir`, which must not exist (ADR-0006):
+    /// `<id>.json` for data, `<id>.md` for documents with references resolved, and
+    /// `.mbos-manifest.json` with revision, authority and digest of every file plus the head.
+    /// With a baseline, the exact revisions of that baseline are rendered.
+    pub fn render(&mut self, dir: &Path, baseline: Option<&str>) -> Result<Value> {
+        let objects: Vec<(String, i64)> = match baseline {
+            Some(name) => {
+                let raw: String = self.0.query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| r.get(0))
+                    .optional()?.ok_or("unknown baseline")?;
+                serde_json::from_str::<BTreeMap<String, i64>>(&raw)?.into_iter().collect()
+            }
+            None => {
+                let mut q = self.0.prepare(&format!("{LATEST} ORDER BY id"))?;
+                let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<std::result::Result<_, _>>()?
+            }
+        };
+        // Build in a sibling directory and rename at the end, so a failure leaves no partial view.
+        let partial = dir.with_file_name(format!(".{}.partial-{}", dir.file_name().ok_or("invalid directory")?.to_string_lossy(), std::process::id()));
+        if dir.exists() {
+            return Err("render destination must not exist".into());
+        }
+        std::fs::create_dir(&partial)?;
+        let written = self.render_into(&partial, &objects, baseline);
+        match written.and_then(|()| Ok(std::fs::rename(&partial, dir)?)) {
+            Ok(()) => Ok(json!({"dir": dir, "files": objects.len(), "head": self.head()?})),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&partial);
+                Err(e)
+            }
+        }
+    }
+
+    fn render_into(&mut self, partial: &Path, objects: &[(String, i64)], baseline: Option<&str>) -> Result<()> {
+        let mut manifest = BTreeMap::new();
+        for (id, rev) in objects {
+            check_id(id)?;
+            let (kind, authority, digest): (String, String, String) = self.0.query_row(
+                "SELECT r.kind, r.authority, j.digest FROM revisions r JOIN journal j ON j.seq=r.seq WHERE r.id=?1 AND r.rev=?2",
+                params![id, rev],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let (file, body) = if kind == "document" {
+                let doc = self.resolve_at(id, baseline)?;
+                let mut md = format!("{}\n\n", doc["text"].as_str().unwrap_or_default());
+                for r in doc["resolved"].as_array().into_iter().flatten() {
+                    md += &format!("- `{}.{}` = {} (revision {})\n", r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["value"], r["rev"]);
+                }
+                (format!("{id}.md"), md)
+            } else {
+                (format!("{id}.json"), serde_json::to_string_pretty(&self.get(id, Some(*rev))?.2)? + "\n")
+            };
+            std::fs::write(partial.join(&file), body)?;
+            manifest.insert(file, json!({"id": id, "rev": rev, "kind": kind, "authority": authority, "digest": digest}));
+        }
+        let summary = json!({"head": self.head()?, "baseline": baseline, "files": manifest});
+        std::fs::write(partial.join(".mbos-manifest.json"), serde_json::to_string_pretty(&summary)? + "\n")?;
+        Ok(())
+    }
+
     /// Rebuild every projection in an empty database by re-applying, and so re-validating,
     /// each journal record in order.
     pub fn replay(&self, destination: &mut Store) -> Result<usize> {
@@ -233,8 +293,9 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
             let (id, kind, actor, payload) = (s("id")?, s("kind")?, s("actor")?, &record["payload"]);
             let authority = s("authority")?;
             let rev = record["rev"].as_i64().ok_or("journal record missing rev")?;
-            if id.trim().is_empty() || actor.trim().is_empty() || authority.trim().is_empty() {
-                return Err("missing identity, actor or authority".into());
+            check_id(id)?;
+            if actor.trim().is_empty() || authority.trim().is_empty() {
+                return Err("missing actor or authority".into());
             }
             validate(kind, payload)?;
             let previous: Option<(i64, String, String, String)> = tx
@@ -315,6 +376,15 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
         _ => return Err("unknown journal operation".into()),
     }
     Ok(())
+}
+
+/// IDs become file names in rendered views, so they are restricted to a portable, safe set:
+/// 1-128 characters from `A-Z a-z 0-9 . _ -`, not starting with `.`.
+fn check_id(id: &str) -> Result<()> {
+    let ok = (1..=128).contains(&id.len())
+        && !id.starts_with('.')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok { Ok(()) } else { Err(format!("invalid object id '{id}'").into()) }
 }
 
 fn head(c: &Connection) -> Result<String> {

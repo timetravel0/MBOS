@@ -25,6 +25,13 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `apply` and therefore `replay` reject broken chains and digest mismatches.
 - New `head` (digest committing to the whole history) and `verify` (full replay in memory plus a projection comparison) in the library and the CLI.
 - `history` records now include `ts`, `prev` and `digest`.
-- New dependency `sha2`. `Cargo.lock` is committed for reproducible builds.
+- New dependency `sha2`. (`Cargo.lock` was committed in step 1 for reproducible builds.)
 - Schema 4. **Breaking:** schema-3 databases are refused.
 - Tests: `journal_hash_chain_detects_tampering` (edited record, deleted record, edited projection). The forged-record test now forges a *correctly chained* record, so it fails only because of authority.
+
+## Step 4 — File projection
+- `render DIR [BASELINE]` writes a read-only file view: `<id>.json` for data, `<id>.md` for documents with resolved references, and `.mbos-manifest.json` with head, revision, authority and digest per file ([ADR-0006](docs/adr/0006-file-projection.md)).
+- Never overwrites; built in a temporary sibling directory and renamed atomically; cleaned up on error.
+- `resolve` output now includes `field` for each resolved reference.
+- Object IDs are restricted to `[A-Za-z0-9._-]{1,128}`, not starting with `.`. **Breaking** for IDs outside this set.
+- Tests: `renders_model_as_files`, `rejects_unsafe_ids`, CLI baseline render.

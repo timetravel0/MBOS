@@ -8,6 +8,7 @@ help)
     echo "mbos resolve ID [BASELINE] | baseline NAME | restore ID REV EXPECTED_REV"
     echo "mbos transfer ID EXPECTED_REV NEW_AUTHORITY | authority ID"
     echo "Actor: MBOS_ACTOR (default: local; declared, not authenticated)"
+    echo "mbos render /mnt/data/view [BASELINE]"
     echo "mbos verify | head | replay /mnt/data/rebuilt.db | demo | shutdown"
     ;;
 demo)

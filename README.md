@@ -167,11 +167,24 @@ cargo run -- "$DB" history budget
 
 Expected: `verify` returns `{"head": "<64 hex>", "records": N}` and exits 0; `head` returns the same digest; each history record has `ts`, `prev` and `digest`, and each `prev` equals the previous record's `digest`. Any edit to the journal or the projections makes `verify` exit nonzero (`digest mismatch`, `chain broken` or `projections differ`). Store `head` elsewhere to detect a complete rewrite ([ADR-0005](docs/adr/0005-journal-integrity.md)).
 
+### 4d. File view (models as files)
+
+```sh
+cargo run -- "$DB" render "$DEMO_DIR/view"
+cargo run -- "$DB" render "$DEMO_DIR/view-approved" approved
+cat "$DEMO_DIR/view/report.md" "$DEMO_DIR/view-approved/report.md"
+cat "$DEMO_DIR/view/.mbos-manifest.json"
+```
+
+Expected: each `render` returns `{"dir": ..., "files": 3, "head": ...}`. `view/report.md` contains ``- `budget.value` = 70000 (revision 5)`` (after section 4b); `view-approved/report.md` contains ``= 60000 (revision 2)``. The manifest lists `budget.json`, `contract.md` and `report.md` with revision, authority and digest. Rendering into an existing directory exits nonzero. The view is read-only and a snapshot ([ADR-0006](docs/adr/0006-file-projection.md)).
+
 ### 5. Record verification
 
 Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the milestone remains open.
 
 Databases created before schema 2 (branch `asot-core`) are refused; recreate them. See [CHANGELOG](CHANGELOG.md).
+
+Object IDs are limited to `A-Z a-z 0-9 . _ -` (max 128, not starting with `.`).
 
 Known limitations: authority uses declared (not authenticated) identity; the hash chain is unsigned (tamper evidence only); cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
 

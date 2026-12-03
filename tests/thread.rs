@@ -183,3 +183,40 @@ fn journal_hash_chain_detects_tampering(){
     assert!(case("projection","UPDATE revisions SET payload='{\"value\":1}' WHERE id='budget' AND rev=2;").unwrap_err().contains("projections differ"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn renders_model_as_files(){
+    let dir=std::env::temp_dir().join(format!("mbos-render-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s=Store::open(":memory:").unwrap();
+    s.put("budget","data",0,json!({"value":50000}),"finance").unwrap();
+    s.put("report","document",0,json!({"text":"Budget","refs":[{"id":"budget","field":"value"}]}),"sales").unwrap();
+    s.baseline("approved","finance").unwrap();
+    s.put("budget","data",1,json!({"value":60000}),"finance").unwrap();
+    let out=s.render(&dir.join("now"),None).unwrap();
+    assert_eq!(out["files"],2);
+    assert_eq!(std::fs::read_to_string(dir.join("now/report.md")).unwrap(),"Budget\n\n- `budget.value` = 60000 (revision 2)\n");
+    let data:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(dir.join("now/budget.json")).unwrap()).unwrap();
+    assert_eq!(data,json!({"value":60000}));
+    let manifest:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(dir.join("now/.mbos-manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["head"],s.head().unwrap());
+    assert_eq!(manifest["files"]["report.md"]["authority"],"sales");
+    assert_eq!(manifest["files"]["budget.json"]["digest"],s.history("budget").unwrap()[1]["digest"]);
+    // A baseline view renders the frozen revisions.
+    s.render(&dir.join("approved"),Some("approved")).unwrap();
+    assert!(std::fs::read_to_string(dir.join("approved/report.md")).unwrap().contains("= 50000 (revision 1)"));
+    // Never overwrite an existing directory; unknown baselines leave nothing behind.
+    assert!(s.render(&dir.join("now"),None).is_err());
+    assert!(s.render(&dir.join("missing"),Some("missing")).is_err());
+    assert!(!dir.join("missing").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rejects_unsafe_ids(){
+    let mut s=Store::open(":memory:").unwrap();
+    for id in ["../escape","a/b",".hidden","","with space",&"x".repeat(129)]{
+        assert!(s.put(id,"data",0,json!({}),"owner").is_err(),"{id}");
+    }
+    assert!(s.put("ok-id_1.v2","data",0,json!({}),"owner").is_ok());
+}

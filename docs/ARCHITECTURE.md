@@ -23,3 +23,6 @@ The append-only `journal` is the single source of truth. `revisions` (object rev
 
 ## Bootable bootstrap
 The v0.1.1 appliance uses a Linux kernel, BusyBox initramfs and statically linked Rust Truth Engine. A separate ext4 disk holds authoritative data across boots. Linux provides device and memory services; the boot image is not an independent MBOS kernel. See [boot ADR](adr/0002-boot-first.md).
+
+## Representations (implemented)
+`render` projects the model into a read-only directory: data as JSON, documents as Markdown with resolved references, plus a manifest tying every file to a revision, authority and journal digest. Files are a representation, never a source of truth ([ADR-0006](adr/0006-file-projection.md)). A live FUSE view is the planned successor.

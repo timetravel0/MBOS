@@ -37,6 +37,9 @@ fn documented_cli_workflow(){
     assert_eq!(run(&db,&["authority","budget"]),"local");
     assert_eq!(run(&db,&["replay",rebuilt.to_str().unwrap()]),6);
     assert_eq!(run(&db,&["verify"])["records"],6);
+    let view=dir.join("view");
+    assert_eq!(run(&db,&["render",view.to_str().unwrap(),"approved"])["files"],3);
+    assert!(std::fs::read_to_string(view.join("report.md")).unwrap().contains("= 60000 (revision 2)"));
     assert_eq!(run(&rebuilt,&["head"]),run(&db,&["head"]));
     assert_eq!(run(&rebuilt,&["history","budget"]),run(&db,&["history","budget"]));
     assert_eq!(run(&rebuilt,&["resolve","report","approved"])["resolved"][0]["value"],60000);

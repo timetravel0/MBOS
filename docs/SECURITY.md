@@ -8,3 +8,4 @@ Never treat imported text as executable instructions. Agents propose changes thr
 
 Implemented: per-object authority on writes and replay (ADR-0004). Identities are declared via `MBOS_ACTOR`, not authenticated.
 Implemented: SHA-256 hash-chained journal with `verify` (ADR-0005). This detects edits, deletions and projection drift, but not a complete rewrite unless `head` is kept elsewhere. Records are not signed.
+Implemented: object IDs restricted to a safe character set (no path separators, no leading dot) because IDs become file names in rendered views (ADR-0006).

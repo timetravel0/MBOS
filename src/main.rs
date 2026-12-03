@@ -20,8 +20,9 @@ fn run()->Result<()> {
         "authority"=>json!(store.authority(arg(2)?)?.ok_or("unknown object")?),
         "verify"=>store.verify()?,
         "head"=>json!(store.head()?),
+        "render"=>store.render(std::path::Path::new(arg(2)?),a.get(3).map(String::as_str))?,
         "replay"=>json!(store.replay(&mut Store::open(arg(2)?)?)?),
-        _=>return Err("unknown command: put/get/history/resolve/impact/restore/transfer/authority/baseline/replay/verify/head".into()),
+        _=>return Err("unknown command: put/get/history/resolve/impact/restore/transfer/authority/baseline/replay/verify/head/render".into()),
     };
     println!("{}",serde_json::to_string_pretty(&output)?);Ok(())
 }
