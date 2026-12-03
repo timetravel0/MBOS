@@ -5,7 +5,7 @@
 MBOS is a research project exploring an operating environment built on Model-Based Systems Engineering (MBSE) and Authoritative Source of Truth (ASOT). Its goal is to make information, dependencies, policies and executable behavior first-class system resources.
 
 ## Status
-v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based appliance candidate is now the priority; its boot verification is pending. Independent kernel remains a later milestone.
+v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based appliance: boot smoke test passed on branch `asot-core` at ee5d118 (run 47228613046). Independent kernel remains a later milestone.
 
 
 ## Boot MBOS in a virtual machine — v0.1.1 candidate
@@ -196,7 +196,7 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 |---|---|---|
 | v0.0.1 — Architecture | Published | Read linked docs; inspect requirement IDs, ADR and JSON example |
 | v0.1 — Truth Engine | CI passed at aacaddf | Run host Quick start and acceptance tests |
-| v0.1.1 — Boot appliance | Candidate | Boot QEMU, run demo, reboot and verify persistent object |
+| v0.1.1 — Boot appliance | Boot smoke test passed at ee5d118 (branch) | Boot QEMU, run demo, reboot and verify persistent object |
 | v0.2 — Model API | Planned | Create/query through API; reject unauthorized write; export/import preserving IDs |
 | v0.3 — Workspace | Planned | Edit a fact in UI; inspect floating and pinned documents and impact view |
 | v0.4 — Execution | Planned | Run a modeled workflow; reject invalid transition; reconcile observed state |
@@ -213,3 +213,11 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 Final acceptance tests: run `cargo test --test thread` and `cargo test --test cli`. The additional tests cover identity across rename-like payload changes, deduplicated transitive impact and the complete CLI workflow with independent processes. Their results must be recorded after CI completes.
 
 [CI run 6](https://github.com/timetravel0/MBOS/actions/runs/47225133205) passed at aacaddf, including the expanded acceptance suite. Boot appliance verification is separate and pending.
+
+## Verification evidence — branch `asot-core` (steps 1–4)
+
+At commit `ee5d118` on Linux x86-64 (GitHub Actions, stable Rust):
+- [MBOS verification run 47228612793](https://github.com/timetravel0/MBOS/actions/runs/47228612793): `cargo test --all-targets` (12 library/integration tests plus the CLI workflow) and Clippy with warnings denied passed.
+- [MBOS boot image run 47228613046](https://github.com/timetravel0/MBOS/actions/runs/47228613046): QEMU booted twice, ran the demo and printed `MBOS BOOT + PERSISTENCE PASS`. This is the first passing boot run; earlier runs, including `master` at 27eb3ba, crashed on an AVX instruction (see [CHANGELOG](CHANGELOG.md)).
+- Every README command in sections 2–4d was also run locally on macOS (arm64, Rust 1.97.1) with the documented results.
+

@@ -1,6 +1,6 @@
 # ADR-0002 — Prioritize a bootable appliance
 
-Status: implemented candidate, verification pending.
+Status: implemented; smoke test passed on branch `asot-core` at ee5d118 ([run 47228613046](https://github.com/timetravel0/MBOS/actions/runs/47228613046)) after adding `-cpu max`.
 
 Decision: ship a minimal Linux-based x86-64 guest with BusyBox, MBOS CLI and persistent virtio disk before expanding the host API. Use QEMU direct kernel boot (kernel + initramfs, not ISO or firmware boot). Keep the independent kernel goal; do not label the bootstrap as a custom kernel.
 
