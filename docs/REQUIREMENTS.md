@@ -1,6 +1,6 @@
 # Requirements and verification matrix
 
-All requirements are proposed; none are verified yet.
+Requirements R-001–R-009 and R-011 are v0.1 scope; R-010 and R-012 belong to v0.2 as documented in the roadmap. Verification status is tracked against actual CI runs in the README. Stable IDs are caller-assigned; changing a name stored in payload does not change the ID.
 
 | ID | Requirement | Acceptance evidence |
 |---|---|---|

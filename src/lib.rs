@@ -13,7 +13,16 @@ impl Store {
         c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
           CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, rev INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, actor TEXT NOT NULL, PRIMARY KEY(id,rev));
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, rev INTEGER NOT NULL, action TEXT NOT NULL, FOREIGN KEY(id,rev) REFERENCES revisions(id,rev));
-          CREATE TABLE IF NOT EXISTS baselines(name TEXT PRIMARY KEY, manifest TEXT NOT NULL);")?;
+          CREATE TABLE IF NOT EXISTS baselines(name TEXT PRIMARY KEY, manifest TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, record TEXT NOT NULL);")?;
+        // Migrate legacy prototype history atomically, once.
+        c.execute_batch("BEGIN IMMEDIATE;
+          INSERT INTO journal(record) SELECT json_object('op',e.action,'id',r.id,'rev',r.rev,'kind',r.kind,'payload',json(r.payload),'actor',r.actor) FROM events e JOIN revisions r ON r.id=e.id AND r.rev=e.rev WHERE NOT EXISTS(SELECT 1 FROM journal) ORDER BY e.seq;
+          COMMIT;")?;
+        // Legacy baselines have no historical creation position; their exact manifests are retained.
+        c.execute_batch("BEGIN IMMEDIATE;
+          INSERT INTO journal(record) SELECT json_object('op','baseline','name',b.name,'manifest',json(b.manifest)) FROM baselines b WHERE NOT EXISTS(SELECT 1 FROM journal j WHERE json_extract(j.record,'$.op')='baseline' AND json_extract(j.record,'$.name')=b.name);
+          COMMIT;")?;
         Ok(Self(c))
     }
 
@@ -69,6 +78,7 @@ impl Store {
         let rev = actual.checked_add(1).ok_or("revision overflow")?;
         tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5)", params![id,rev,kind,value.to_string(),actor])?;
         tx.execute("INSERT INTO events(id,rev,action) VALUES (?1,?2,?3)", params![id,rev,action])?;
+        tx.execute("INSERT INTO journal(record) VALUES (?)",[serde_json::json!({"op":action,"id":id,"rev":rev,"kind":kind,"payload":value,"actor":actor}).to_string()])?;
         tx.commit()?;
         Ok(rev)
     }
@@ -126,6 +136,45 @@ impl Store {
         seen.remove(id);Ok(seen.into_iter().collect())
     }
 
+    /// Rebuild projections in a fresh database using only self-contained journal records.
+    pub fn replay(&self, destination: &mut Store) -> Result<usize> {
+        let mut q=self.0.prepare("SELECT record FROM journal ORDER BY seq")?;
+        let records=q.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let tx=destination.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let occupied:i64=tx.query_row("SELECT (SELECT COUNT(*) FROM revisions)+(SELECT COUNT(*) FROM baselines)+(SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM events)",[],|r|r.get(0))?;
+        if occupied!=0{return Err("replay destination must be empty".into());}
+        for raw in &records {
+            let v:Value=serde_json::from_str(raw)?;
+            let op=v["op"].as_str().ok_or("missing operation")?;
+            match op {
+                "put"|"restore"=>{
+                    let id=v["id"].as_str().ok_or("missing id")?;
+                    let rev=v["rev"].as_i64().ok_or("missing revision")?;
+                    let kind=v["kind"].as_str().ok_or("missing kind")?;
+                    let actor=v["actor"].as_str().ok_or("missing actor")?;
+                    Self::validate(kind,&v["payload"])?;
+                    let previous:i64=tx.query_row("SELECT COALESCE(MAX(rev),0) FROM revisions WHERE id=?",[id],|r|r.get(0))?;
+                    if previous.checked_add(1)!=Some(rev){return Err("noncontiguous journal revision".into());}
+                    tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5)",params![id,rev,kind,v["payload"].to_string(),actor])?;
+                    tx.execute("INSERT INTO events(id,rev,action) VALUES (?1,?2,?3)",params![id,rev,op])?;
+                }
+                "baseline"=>{
+                    let name=v["name"].as_str().ok_or("missing baseline name")?;
+                    let manifest:BTreeMap<String,i64>=serde_json::from_value(v["manifest"].clone())?;
+                    for (id,rev) in &manifest{
+                        let exists:i64=tx.query_row("SELECT COUNT(*) FROM revisions WHERE id=?1 AND rev=?2",params![id,rev],|r|r.get(0))?;
+                        if exists!=1{return Err("baseline references missing revision".into());}
+                    }
+                    tx.execute("INSERT INTO baselines VALUES (?1,?2)",params![name,v["manifest"].to_string()])?;
+                }
+                _=>return Err("unknown journal operation".into()),
+            }
+            tx.execute("INSERT INTO journal(record) VALUES (?)",[raw])?;
+        }
+        tx.commit()?;
+        Ok(records.len())
+    }
+
     pub fn baseline(&mut self,name:&str)->Result<Value>{
         let tx=self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let manifest={
@@ -133,6 +182,8 @@ impl Store {
             let rows=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?)))?;
             let mut map=BTreeMap::new();for row in rows{let (id,rev)=row?;map.insert(id,rev);}serde_json::to_value(map)?
         };
-        tx.execute("INSERT INTO baselines VALUES (?1,?2)",params![name,manifest.to_string()])?;tx.commit()?;Ok(manifest)
+        tx.execute("INSERT INTO baselines VALUES (?1,?2)",params![name,manifest.to_string()])?;
+        tx.execute("INSERT INTO journal(record) VALUES (?)",[serde_json::json!({"op":"baseline","name":name,"manifest":manifest}).to_string()])?;
+        tx.commit()?;Ok(manifest)
     }
 }

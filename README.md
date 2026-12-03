@@ -41,7 +41,7 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 ```
 
-Expected: build exits 0; the two integration tests `document_thread` and `rejects_invalid_data_and_missing_reference` pass; lint exits 0 if no warnings. Both test and lint commands passed in [CI run 1](https://github.com/timetravel0/MBOS/actions/runs/47223167890) for commit 02236ac; this is historical evidence, not verification of later changes. See [CI runs](https://github.com/timetravel0/MBOS/actions).
+Expected: build exits 0; the integration suite passes (document thread, validation, replay and interrupted transaction; crash_worker is a subprocess helper); lint exits 0 if no warnings. Both test and lint commands passed in [CI run 1](https://github.com/timetravel0/MBOS/actions/runs/47223167890) for commit 02236ac; this is historical evidence, not verification of later changes. See [CI runs](https://github.com/timetravel0/MBOS/actions).
 
 ### 2. Run the complete document-thread demonstration (UC-01)
 
@@ -92,13 +92,25 @@ cargo run -- "$DB" baseline approved
 cargo run -- "$DB" get budget
 ```
 
-The first three commands must exit nonzero (revision conflict, broken floating reference, duplicate baseline respectively); the last must still return revision 3 with value 50000. Delete the temporary directory when finished if desired: `rm -r -- "$DEMO_DIR"`.
+The first three commands must exit nonzero (revision conflict, broken floating reference, duplicate baseline respectively); the last must still return revision 3 with value 50000. 
 
-### 4. Record verification
+### 4. Recovery and replay
+
+```sh
+cargo test --test thread interrupted_transaction_is_not_visible
+cargo test --test thread replay_preserves_history_and_baselines
+cargo run -- "$DB" replay "$DEMO_DIR/rebuilt.db"
+cargo run -- "$DEMO_DIR/rebuilt.db" resolve report approved
+cargo run -- "$DEMO_DIR/rebuilt.db" history budget
+```
+
+Expected: both tests pass; replay returns 6 journal records for the complete demo (five object writes plus one baseline). The rebuilt report against approved baseline resolves to 60000 and budget history has three revisions. Replay requires an empty destination. The crash test exits a subprocess during an uncommitted SQLite transaction; it does not simulate physical power loss.
+
+### 5. Record verification
 
 Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the milestone remains open.
 
-Known limitations: no authenticated authorization, independent event replay, crash injection, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
+Known limitations: no authenticated authorization, cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
 
 ## How to test every milestone
 
@@ -107,7 +119,7 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 | Milestone | Status | Acceptance demonstration |
 |---|---|---|
 | v0.0.1 — Architecture | Published | Read linked docs; inspect requirement IDs, ADR and JSON example |
-| v0.1 — Truth Engine | Candidate, unverified | Run Quick start above; complete outstanding crash/replay checks and verify baseline resolution |
+| v0.1 — Truth Engine | Candidate, unverified | Run Quick start above; verify crash/replay and baseline resolution in CI |
 | v0.2 — Model API | Planned | Create/query through API; reject unauthorized write; export/import preserving IDs |
 | v0.3 — Workspace | Planned | Edit a fact in UI; inspect floating and pinned documents and impact view |
 | v0.4 — Execution | Planned | Run a modeled workflow; reject invalid transition; reconcile observed state |

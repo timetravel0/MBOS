@@ -40,3 +40,48 @@ fn rejects_invalid_data_and_missing_reference(){
     assert!(s.put("d","document",0,json!({"text":"x","refs":[{"id":"missing","field":"value"}]}),"owner").is_err());
     assert!(s.get("d",None).is_err());
 }
+
+#[test]
+fn replay_preserves_history_and_baselines(){
+    let mut source=Store::open(":memory:").unwrap();
+    source.put("a","data",0,json!({"value":1}),"owner").unwrap();
+    source.put("d","document",0,json!({"text":"demo","refs":[{"id":"a","field":"value"}]}),"owner").unwrap();
+    source.baseline("b").unwrap();
+    source.put("a","data",1,json!({"value":2}),"owner").unwrap();
+    let mut dest=Store::open(":memory:").unwrap();
+    assert_eq!(source.replay(&mut dest).unwrap(),4);
+    assert_eq!(source.history("a").unwrap(),dest.history("a").unwrap());
+    assert_eq!(source.resolve("d").unwrap(),dest.resolve("d").unwrap());
+    assert_eq!(dest.resolve_at("d",Some("b")).unwrap()["resolved"][0]["value"],1);
+    assert!(source.replay(&mut dest).is_err());
+}
+
+#[test]
+fn crash_worker(){
+    let Ok(path)=std::env::var("MBOS_TEST_CRASH_DB") else{return;};
+    let c=rusqlite::Connection::open(path).unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO revisions VALUES ('partial',1,'data','{}','worker'); INSERT INTO journal(record) VALUES ('{}');").unwrap();
+    std::process::exit(73);
+}
+
+#[test]
+fn interrupted_transaction_is_not_visible(){
+    let dir=std::env::temp_dir().join(format!("mbos-crash-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("db");
+    {
+        let mut s=Store::open(&path).unwrap();
+        s.put("committed","data",0,json!({"value":1}),"owner").unwrap();
+    }
+    let status=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","crash_worker"]).env("MBOS_TEST_CRASH_DB",&path).status().unwrap();
+    assert_eq!(status.code(),Some(73));
+    {
+        let s=Store::open(&path).unwrap();
+        assert!(s.get("partial",None).is_err());
+        assert_eq!(s.get("committed",None).unwrap().2["value"],1);
+        let mut dest=Store::open(":memory:").unwrap();
+        assert_eq!(s.replay(&mut dest).unwrap(),1);
+        assert!(dest.get("partial",None).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

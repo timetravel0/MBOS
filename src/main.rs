@@ -13,7 +13,8 @@ fn run()->Result<()> {
         "impact"=>json!(store.impact(arg(2)?)?),
         "restore"=>json!(store.restore(arg(2)?,arg(3)?.parse()?,arg(4)?.parse()?,"local")?),
         "baseline"=>store.baseline(arg(2)?)?,
-        _=>return Err("unknown command: put/get/history/resolve/impact/restore/baseline".into()),
+        "replay"=>json!(store.replay(&mut Store::open(arg(2)?)?)?),
+        _=>return Err("unknown command: put/get/history/resolve/impact/restore/baseline/replay".into()),
     };
     println!("{}",serde_json::to_string_pretty(&output)?);Ok(())
 }
