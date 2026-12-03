@@ -18,3 +18,7 @@ Requirements R-001–R-009 and R-011 are v0.1 scope; R-010 and R-012 belong to v
 | R-012 | Portability | Export/import preserves identities and references |
 
 Each implementation PR references requirement IDs and tests. Release evidence identifies commit and test results.
+
+## Evidence at 8bf6b25
+
+[CI run 5](https://github.com/timetravel0/MBOS/actions/runs/47224812425): 5 tests passed, Clippy passed. R-002, R-003, R-004, R-006, R-007 (process interruption only), R-008, R-009, R-011 have direct assertions. R-001 and R-005 require expanded acceptance assertions; R-010 and R-012 are planned for v0.2. New acceptance tests are pending verification.

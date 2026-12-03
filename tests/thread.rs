@@ -85,3 +85,17 @@ fn interrupted_transaction_is_not_visible(){
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn identity_and_transitive_impact(){
+    let mut s=Store::open(":memory:").unwrap();
+    s.put("stable","data",0,json!({"name":"old","value":1}),"owner").unwrap();
+    s.put("stable","data",1,json!({"name":"new","value":2}),"owner").unwrap();
+    assert_eq!(s.get("stable",Some(1)).unwrap().2["name"],"old");
+    assert_eq!(s.get("stable",None).unwrap().2["name"],"new");
+    for id in ["a","b"]{
+        s.put(id,"document",0,json!({"text":"source","refs":[{"id":"stable","field":"value"}]}),"owner").unwrap();
+    }
+    s.put("c","document",0,json!({"text":"derived","refs":[{"id":"a","field":"text"},{"id":"b","field":"text"}]}),"owner").unwrap();
+    assert_eq!(s.impact("stable").unwrap(),vec!["a".to_owned(),"b".to_owned(),"c".to_owned()]);
+}

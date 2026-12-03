@@ -26,7 +26,7 @@ MBOS does not claim SysML conformance or novelty of its individual mechanisms. I
 
 ## Quick start — v0.1 prototype candidate
 
-**Current status:** initial implementation passed GitHub Actions at commit 02236ac; subsequent changes require fresh verification. This is a host CLI, not a bootable OS.
+**Current status:** core implementation, baseline resolution, journal replay and interrupted transaction tests passed on Linux at commit 8bf6b25; final acceptance coverage is being expanded. This is a host CLI, not a bootable OS.
 
 ### 1. Download and build
 
@@ -119,7 +119,7 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 | Milestone | Status | Acceptance demonstration |
 |---|---|---|
 | v0.0.1 — Architecture | Published | Read linked docs; inspect requirement IDs, ADR and JSON example |
-| v0.1 — Truth Engine | Candidate, unverified | Run Quick start above; verify crash/replay and baseline resolution in CI |
+| v0.1 — Truth Engine | Candidate, core CI verified | Run Quick start above; core CI passed; final acceptance checks below |
 | v0.2 — Model API | Planned | Create/query through API; reject unauthorized write; export/import preserving IDs |
 | v0.3 — Workspace | Planned | Edit a fact in UI; inspect floating and pinned documents and impact view |
 | v0.4 — Execution | Planned | Run a modeled workflow; reject invalid transition; reconcile observed state |
@@ -128,3 +128,9 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 | v1.0 — Research release | Planned | Reproduce release build and run linked acceptance suite; publish benchmark and limitations |
 
 **Definition of Done:** Download → Build → Run → Test → Verify. Every milestone must document supported environments, exact commands, expected outputs and failure cases, requirement traceability, known limitations and actual test evidence for the release commit. For bootable milestones include image checksums, QEMU commands, expected console output and shutdown instructions. No passing status without evidence.
+
+## Verification evidence — core v0.1
+
+[Run 5](https://github.com/timetravel0/MBOS/actions/runs/47224812425) tested commit `8bf6b25289f636b4858e6a0f0882c38d53a69959` on Linux x86-64 with Rust 1.100.1. Cargo reported 5 passed, 0 failed (including one subprocess helper); Clippy passed with warnings denied. This verifies the tested core, not every acceptance criterion or later commit.
+
+Final acceptance tests: run `cargo test --test thread` and `cargo test --test cli`. The additional tests cover identity across rename-like payload changes, deduplicated transitive impact and the complete CLI workflow with independent processes. Their results must be recorded after CI completes.
