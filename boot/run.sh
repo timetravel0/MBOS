@@ -10,7 +10,7 @@ if [[ ! -e "$DISK" ]]; then
     truncate -s 128M "$DISK"
     mkfs.ext4 -q -F "$DISK"
 fi
-exec qemu-system-x86_64 -machine q35 -m 512 -smp 2 -nographic -no-reboot -nic none \
+exec qemu-system-x86_64 -machine q35 -cpu max -m 512 -smp 2 -nographic -no-reboot -nic none \
     -kernel dist/vmlinuz -initrd dist/initramfs.cpio.gz \
     -append 'console=ttyS0 rdinit=/init panic=-1' \
     -drive "file=$DISK,format=raw,if=virtio"

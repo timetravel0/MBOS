@@ -35,3 +35,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `resolve` output now includes `field` for each resolved reference.
 - Object IDs are restricted to `[A-Za-z0-9._-]{1,128}`, not starting with `.`. **Breaking** for IDs outside this set.
 - Tests: `renders_model_as_files`, `rejects_unsafe_ids`, CLI baseline render.
+
+## Fix — boot appliance crashed before reaching the shell (pre-existing)
+- The boot smoke test failed on `master` too (run 47225501810): `traps: init[1] trap invalid opcode … in busybox` followed by `Kernel panic - Attempted to kill init`. Ubuntu's static BusyBox uses AVX instructions, and QEMU's default TCG CPU model (`qemu64`) has no AVX.
+- `boot/run.sh` now starts QEMU with `-cpu max`, which exposes every feature the emulator supports.
