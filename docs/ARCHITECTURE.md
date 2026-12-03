@@ -17,3 +17,6 @@ flowchart TD
 ```
 
 A transaction checks identity, capability, schema, expected revision, reference integrity and constraints before committing. Journal records and projections must recover consistently after interruption. Projections are disposable; durable committed history is authoritative for managed state. External effects use idempotency keys and explicit observed results; rollback cannot undo arbitrary real-world actions. No attempt to journal CPU instructions or transient memory. Host-first prototype isolates model logic from OS-specific adapters.
+
+## Bootable bootstrap
+The v0.1.1 appliance uses a Linux kernel, BusyBox initramfs and statically linked Rust Truth Engine. A separate ext4 disk holds authoritative data across boots. Linux provides device and memory services; the boot image is not an independent MBOS kernel. See [boot ADR](adr/0002-boot-first.md).

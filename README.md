@@ -5,8 +5,45 @@
 MBOS is a research project exploring an operating environment built on Model-Based Systems Engineering (MBSE) and Authoritative Source of Truth (ASOT). Its goal is to make information, dependencies, policies and executable behavior first-class system resources.
 
 ## Status
-Architecture baseline v0.0.1 published; v0.1 host Rust prototype candidate available, not yet verified. Independent kernel research follows.
+v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based appliance candidate is now the priority; its boot verification is pending. Independent kernel remains a later milestone.
 
+
+## Boot MBOS in a virtual machine — v0.1.1 candidate
+
+The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. CI boot evidence is pending.
+
+### Download and launch (Linux x86-64)
+
+After [MBOS boot image](https://github.com/timetravel0/MBOS/actions) completes successfully, download its `mbos-x86_64-boot` artifact (GitHub access required), extract the three files into `dist/` inside a checkout of this repository, then:
+
+```sh
+sudo apt-get install qemu-system-x86 e2fsprogs
+bash boot/run.sh
+```
+
+Expected console: `MBOS BOOT OK` and shell prompt. No networking is enabled. The runner creates a 128 MiB persistent data disk on first launch; it never formats an existing disk.
+
+```sh
+mbos help
+mbos demo
+mbos put proof data 0 '{"value":271828}'
+mbos shutdown
+```
+
+On the host run `bash boot/run.sh` again. In the guest run `mbos get proof`: expect revision 1 and value 271828. Exit with `mbos shutdown`. QEMU emergency exit: Ctrl-A then X (unclean shutdown). Use a fresh disk for first-run tests; set MBOS_DISK to another path on the host to isolate tests.
+
+### Build and test from source (Ubuntu x86-64)
+
+```sh
+sudo apt-get update
+sudo apt-get install linux-image-generic busybox-static musl-tools cpio qemu-system-x86 e2fsprogs kmod zstd xz-utils
+sudo chmod a+r /boot/vmlinuz-*
+rustup target add x86_64-unknown-linux-musl
+CC_x86_64_unknown_linux_musl=musl-gcc bash boot/build.sh
+python3 boot/smoke.py
+```
+
+Expected final marker: `MBOS BOOT + PERSISTENCE PASS`. The smoke test uses its own temporary disk, boots twice and verifies persistence. `dist/SHA256SUMS` is checked before every launch. Kernel and matching modules come from the build host; this is a repeatable procedure, not yet a bit-for-bit reproducible image. Requires Python 3 for the smoke test. No macOS/Windows boot support has been verified.
 
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
@@ -119,7 +156,8 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 | Milestone | Status | Acceptance demonstration |
 |---|---|---|
 | v0.0.1 — Architecture | Published | Read linked docs; inspect requirement IDs, ADR and JSON example |
-| v0.1 — Truth Engine | Candidate, core CI verified | Run Quick start above; core CI passed; final acceptance checks below |
+| v0.1 — Truth Engine | CI passed at aacaddf | Run host Quick start and acceptance tests |
+| v0.1.1 — Boot appliance | Candidate | Boot QEMU, run demo, reboot and verify persistent object |
 | v0.2 — Model API | Planned | Create/query through API; reject unauthorized write; export/import preserving IDs |
 | v0.3 — Workspace | Planned | Edit a fact in UI; inspect floating and pinned documents and impact view |
 | v0.4 — Execution | Planned | Run a modeled workflow; reject invalid transition; reconcile observed state |
@@ -134,3 +172,5 @@ Future rows specify proposed acceptance scenarios, not executable instructions f
 [Run 5](https://github.com/timetravel0/MBOS/actions/runs/47224812425) tested commit `8bf6b25289f636b4858e6a0f0882c38d53a69959` on Linux x86-64 with Rust 1.100.1. Cargo reported 5 passed, 0 failed (including one subprocess helper); Clippy passed with warnings denied. This verifies the tested core, not every acceptance criterion or later commit.
 
 Final acceptance tests: run `cargo test --test thread` and `cargo test --test cli`. The additional tests cover identity across rename-like payload changes, deduplicated transitive impact and the complete CLI workflow with independent processes. Their results must be recorded after CI completes.
+
+[CI run 6](https://github.com/timetravel0/MBOS/actions/runs/47225133205) passed at aacaddf, including the expanded acceptance suite. Boot appliance verification is separate and pending.

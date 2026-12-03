@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+DB=${MBOS_DB:?MBOS data disk not mounted}
+case "${1:-help}" in
+help)
+    echo "mbos put ID TYPE EXPECTED_REV JSON"
+    echo "mbos get ID [REV] | history ID | impact ID"
+    echo "mbos resolve ID [BASELINE] | baseline NAME | restore ID REV EXPECTED_REV"
+    echo "mbos replay /mnt/data/rebuilt.db | demo | shutdown"
+    ;;
+demo)
+    # Separate repeatable database; never overwrite user data.
+    D="/mnt/data/demo-$$.db"
+    while [ -e "$D" ]; do D="$D-next.db"; done
+    mbos-core "$D" put budget data 0 '{"value":50000}'
+    mbos-core "$D" put report document 0 '{"text":"Budget","refs":[{"id":"budget","field":"value","rev":null}]}'
+    mbos-core "$D" put contract document 0 '{"text":"Budget","refs":[{"id":"budget","field":"value","rev":1}]}'
+    mbos-core "$D" put budget data 1 '{"value":60000}'
+    mbos-core "$D" resolve report
+    mbos-core "$D" resolve contract
+    mbos-core "$D" impact budget
+    echo "MBOS DEMO OK: $D"
+    ;;
+shutdown) sync; umount /mnt/data; poweroff -f ;;
+*) exec mbos-core "$DB" "$@" ;;
+esac
