@@ -143,13 +143,27 @@ cargo run -- "$DEMO_DIR/rebuilt.db" history budget
 
 Expected: both tests pass; replay returns 6 journal records for the complete demo (five object writes plus one baseline). The rebuilt report against approved baseline resolves to 60000 and budget history has three revisions. Replay requires an empty destination. The crash test exits a subprocess during an uncommitted SQLite transaction; it does not simulate physical power loss.
 
+### 4b. Authority (ASOT)
+
+Each object is owned by the actor that created it. The CLI actor is `MBOS_ACTOR` (default `local`). Continuing the demo:
+
+```sh
+MBOS_ACTOR=intruder cargo run -- "$DB" put budget data 3 '{"value":1}'
+cargo run -- "$DB" authority budget
+cargo run -- "$DB" transfer budget 3 finance
+cargo run -- "$DB" put budget data 4 '{"value":70000}'
+MBOS_ACTOR=finance cargo run -- "$DB" put budget data 4 '{"value":70000}'
+```
+
+Expected: the first command exits nonzero with `not the authority`; `authority` returns `"local"`; `transfer` returns revision 4; the next `put` as `local` exits nonzero; the `put` as `finance` returns revision 5. Identity is declared, not authenticated ([ADR-0004](docs/adr/0004-object-authority.md)).
+
 ### 5. Record verification
 
 Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the milestone remains open.
 
 Databases created before schema 2 (branch `asot-core`) are refused; recreate them. See [CHANGELOG](CHANGELOG.md).
 
-Known limitations: no authenticated authorization, cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
+Known limitations: authority uses declared (not authenticated) identity; cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
 
 ## How to test every milestone
 

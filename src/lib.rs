@@ -12,12 +12,12 @@ use std::path::Path;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Stored in `PRAGMA user_version`. Databases from other versions are refused, never migrated.
-pub const SCHEMA: i64 = 2;
+pub const SCHEMA: i64 = 3;
 
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, rev INTEGER NOT NULL, kind TEXT NOT NULL,
-        payload TEXT NOT NULL, actor TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES journal(seq),
+        payload TEXT NOT NULL, actor TEXT NOT NULL, authority TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES journal(seq),
         PRIMARY KEY(id, rev));
     CREATE TABLE IF NOT EXISTS refs(src TEXT NOT NULL, src_rev INTEGER NOT NULL, dst TEXT NOT NULL,
         field TEXT NOT NULL, pin INTEGER, FOREIGN KEY(src, src_rev) REFERENCES revisions(id, rev));
@@ -43,24 +43,41 @@ impl Store {
         Ok(Self(c))
     }
 
+    /// Create or update an object. The creating actor becomes the object's authority;
+    /// later revisions are accepted only from the current authority (ADR-0004).
     pub fn put(&mut self, id: &str, kind: &str, expected: i64, value: Value, actor: &str) -> Result<i64> {
-        self.write("put", id, kind, expected, value, actor)
+        let authority = self.authority(id)?.unwrap_or_else(|| actor.to_owned());
+        self.write("put", id, kind, expected, value, actor, &authority)
     }
 
     pub fn restore(&mut self, id: &str, rev: i64, expected: i64, actor: &str) -> Result<i64> {
         let (_, kind, payload) = self.get(id, Some(rev))?;
-        self.write("restore", id, &kind, expected, payload, actor)
+        let authority = self.authority(id)?.ok_or("unknown object")?;
+        self.write("restore", id, &kind, expected, payload, actor, &authority)
     }
 
-    fn write(&mut self, op: &str, id: &str, kind: &str, expected: i64, payload: Value, actor: &str) -> Result<i64> {
+    /// Hand authority over `id` to another actor. Only the current authority may do this; the
+    /// payload is carried over unchanged into a new revision.
+    pub fn transfer(&mut self, id: &str, expected: i64, to: &str, actor: &str) -> Result<i64> {
+        let (_, kind, payload) = self.get(id, None)?;
+        self.write("transfer", id, &kind, expected, payload, actor, to)
+    }
+
+    /// Current authority of `id`, or `None` if the object does not exist.
+    pub fn authority(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.0.query_row("SELECT authority FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [id], |r| r.get(0)).optional()?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(&mut self, op: &str, id: &str, kind: &str, expected: i64, payload: Value, actor: &str, authority: &str) -> Result<i64> {
         let rev = expected.checked_add(1).ok_or("revision overflow")?;
         let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        apply(&tx, &json!({"op": op, "id": id, "rev": rev, "kind": kind, "payload": payload, "actor": actor}))?;
+        apply(&tx, &json!({"op": op, "id": id, "rev": rev, "kind": kind, "payload": payload, "actor": actor, "authority": authority}))?;
         tx.commit()?;
         Ok(rev)
     }
 
-    pub fn baseline(&mut self, name: &str) -> Result<Value> {
+    pub fn baseline(&mut self, name: &str, actor: &str) -> Result<Value> {
         let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let manifest: BTreeMap<String, i64> = {
             let mut q = tx.prepare(&format!("{LATEST} ORDER BY id"))?;
@@ -68,7 +85,7 @@ impl Store {
             rows.collect::<std::result::Result<_, _>>()?
         };
         let manifest = serde_json::to_value(manifest)?;
-        apply(&tx, &json!({"op": "baseline", "name": name, "manifest": manifest}))?;
+        apply(&tx, &json!({"op": "baseline", "name": name, "manifest": manifest, "actor": actor}))?;
         tx.commit()?;
         Ok(manifest)
     }
@@ -82,10 +99,11 @@ impl Store {
         Ok((n, k, serde_json::from_str(&p)?))
     }
 
-    pub fn history(&self, id: &str) -> Result<Vec<(i64, String, Value)>> {
-        let mut q = self.0.prepare("SELECT rev, actor, payload FROM revisions WHERE id=? ORDER BY rev")?;
-        let rows = q.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
-        rows.map(|row| { let (n, a, p) = row?; Ok((n, a, serde_json::from_str(&p)?)) }).collect()
+    /// The journal records that produced each revision of `id`, oldest first.
+    pub fn history(&self, id: &str) -> Result<Vec<Value>> {
+        let mut q = self.0.prepare("SELECT j.record FROM revisions r JOIN journal j ON j.seq=r.seq WHERE r.id=? ORDER BY r.rev")?;
+        let rows = q.query_map([id], |r| r.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
     }
 
     pub fn resolve(&mut self, id: &str) -> Result<Value> {
@@ -169,21 +187,41 @@ impl Store {
 fn apply(tx: &Transaction, record: &Value) -> Result<()> {
     let s = |k: &str| record[k].as_str().ok_or_else(|| format!("journal record missing {k}"));
     match s("op")? {
-        "put" | "restore" => {
+        op @ ("put" | "restore" | "transfer") => {
             let (id, kind, actor, payload) = (s("id")?, s("kind")?, s("actor")?, &record["payload"]);
+            let authority = s("authority")?;
             let rev = record["rev"].as_i64().ok_or("journal record missing rev")?;
-            if id.trim().is_empty() || actor.trim().is_empty() {
-                return Err("missing identity or actor".into());
+            if id.trim().is_empty() || actor.trim().is_empty() || authority.trim().is_empty() {
+                return Err("missing identity, actor or authority".into());
             }
             validate(kind, payload)?;
-            let previous: Option<(i64, String)> = tx
-                .query_row("SELECT rev, kind FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            let previous: Option<(i64, String, String, String)> = tx
+                .query_row("SELECT rev, kind, authority, payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
                 .optional()?;
             if previous.as_ref().map_or(0, |p| p.0).checked_add(1) != Some(rev) {
                 return Err("revision conflict".into());
             }
-            if previous.is_some_and(|p| p.1 != kind) {
-                return Err("type is immutable".into());
+            // Authority rules (ADR-0004): the creator is the first authority; only the current
+            // authority may write; only `transfer` may change authority, and not the payload.
+            match &previous {
+                None if op != "put" || authority != actor => return Err("a new object is created by put with the actor as authority".into()),
+                None => {}
+                Some((_, prev_kind, current, prev_payload)) => {
+                    if prev_kind != kind {
+                        return Err("type is immutable".into());
+                    }
+                    if actor != current {
+                        return Err(format!("actor '{actor}' is not the authority for '{id}' (authority: '{current}')").into());
+                    }
+                    if op == "transfer" && serde_json::from_str::<Value>(prev_payload)? != *payload {
+                        return Err("transfer must not change the payload".into());
+                    }
+                    if op != "transfer" && authority != current {
+                        return Err("only transfer may change authority".into());
+                    }
+                }
             }
             for (target, field, pin) in doc_refs(kind, payload) {
                 let raw: String = tx
@@ -209,13 +247,16 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
             }
             tx.execute("INSERT INTO journal(record) VALUES (?)", [record.to_string()])?;
             let seq = tx.last_insert_rowid();
-            tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5,?6)", params![id, rev, kind, payload.to_string(), actor, seq])?;
+            tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5,?6,?7)", params![id, rev, kind, payload.to_string(), actor, authority, seq])?;
             for (target, field, pin) in doc_refs(kind, payload) {
                 tx.execute("INSERT INTO refs VALUES (?1,?2,?3,?4,?5)", params![id, rev, target, field, pin])?;
             }
         }
         "baseline" => {
             let name = s("name")?;
+            if s("actor")?.trim().is_empty() {
+                return Err("missing actor".into());
+            }
             let manifest: BTreeMap<String, i64> = serde_json::from_value(record["manifest"].clone())?;
             if tx.query_row("SELECT 1 FROM baselines WHERE name=?", [name], |_| Ok(())).optional()?.is_some() {
                 return Err("baseline already exists".into());

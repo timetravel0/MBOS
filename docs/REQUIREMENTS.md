@@ -22,3 +22,8 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 ## Evidence at 8bf6b25
 
 [CI run 5](https://github.com/timetravel0/MBOS/actions/runs/47224812425): 5 tests passed, Clippy passed. R-002, R-003, R-004, R-006, R-007 (process interruption only), R-008, R-009, R-011 have direct assertions. R-001 and R-005 require expanded acceptance assertions; R-010 and R-012 are planned for v0.2. New acceptance tests are pending verification.
+
+## Branch asot-core
+
+- R-001–R-009, R-011: storage reworked so the journal is authoritative and replay re-validates every record (ADR-0003). Existing tests still pass; `identity_and_transitive_impact` now also covers a dependency cycle.
+- R-010 (partial): per-object authority enforced on writes and on replay with declared identities (ADR-0004). Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`. Authentication remains v0.2.

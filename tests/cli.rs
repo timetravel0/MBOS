@@ -31,6 +31,10 @@ fn documented_cli_workflow(){
         assert!(!Command::new(env!("CARGO_BIN_EXE_mbos")).arg(&db).args(args).output().unwrap().status.success());
     }
     assert_eq!(run(&db,&["get","budget"]),json!([3,"data",{"value":50000}]));
+    let intruder=Command::new(env!("CARGO_BIN_EXE_mbos")).arg(&db).args(["put","budget","data","3",r#"{"value":1}"#]).env("MBOS_ACTOR","intruder").output().unwrap();
+    assert!(!intruder.status.success());
+    assert!(String::from_utf8_lossy(&intruder.stderr).contains("not the authority"));
+    assert_eq!(run(&db,&["authority","budget"]),"local");
     assert_eq!(run(&db,&["replay",rebuilt.to_str().unwrap()]),6);
     assert_eq!(run(&rebuilt,&["history","budget"]),run(&db,&["history","budget"]));
     assert_eq!(run(&rebuilt,&["resolve","report","approved"])["resolved"][0]["value"],60000);

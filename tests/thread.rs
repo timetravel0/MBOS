@@ -16,8 +16,8 @@ fn document_thread() {
         assert!(s.put("budget","data",1,json!({"value":1}),"owner").is_err());
         assert!(s.put("budget","data",2,json!({"other":1}),"owner").is_err());
         assert_eq!(s.impact("budget").unwrap(),vec!["report".to_owned()]);
-        assert_eq!(s.baseline("approved").unwrap()["budget"],2);
-        assert!(s.baseline("approved").is_err());
+        assert_eq!(s.baseline("approved","owner").unwrap()["budget"],2);
+        assert!(s.baseline("approved","owner").is_err());
     }
     {
         let mut s=Store::open(&path).unwrap();
@@ -25,6 +25,7 @@ fn document_thread() {
         assert_eq!(s.resolve("contract").unwrap()["resolved"][0]["value"],50000);
         assert_eq!(s.restore("budget",1,2,"owner").unwrap(),3);
         assert_eq!(s.history("budget").unwrap().len(),3);
+        assert_eq!(s.history("budget").unwrap()[2]["op"],"restore");
         assert_eq!(s.resolve("report").unwrap()["resolved"][0]["value"],50000);
         assert_eq!(s.resolve_at("report",Some("approved")).unwrap()["resolved"][0]["value"],60000);
         assert_eq!(s.resolve_at("contract",Some("approved")).unwrap()["resolved"][0]["value"],50000);
@@ -46,7 +47,7 @@ fn replay_preserves_history_and_baselines(){
     let mut source=Store::open(":memory:").unwrap();
     source.put("a","data",0,json!({"value":1}),"owner").unwrap();
     source.put("d","document",0,json!({"text":"demo","refs":[{"id":"a","field":"value"}]}),"owner").unwrap();
-    source.baseline("b").unwrap();
+    source.baseline("b","owner").unwrap();
     source.put("a","data",1,json!({"value":2}),"owner").unwrap();
     let mut dest=Store::open(":memory:").unwrap();
     assert_eq!(source.replay(&mut dest).unwrap(),4);
@@ -60,7 +61,7 @@ fn replay_preserves_history_and_baselines(){
 fn crash_worker(){
     let Ok(path)=std::env::var("MBOS_TEST_CRASH_DB") else{return;};
     let c=rusqlite::Connection::open(path).unwrap();
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO journal(record) VALUES ('{}'); INSERT INTO revisions VALUES ('partial',1,'data','{}','worker',last_insert_rowid());").unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO journal(record) VALUES ('{}'); INSERT INTO revisions VALUES ('partial',1,'data','{}','worker','worker',last_insert_rowid());").unwrap();
     std::process::exit(73);
 }
 
@@ -111,5 +112,40 @@ fn refuses_unversioned_database(){
     let path=dir.join("db");
     rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE events(seq INTEGER);").unwrap();
     assert!(Store::open(&path).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_the_authority_may_change_an_object(){
+    let mut s=Store::open(":memory:").unwrap();
+    s.put("budget","data",0,json!({"value":1}),"finance").unwrap();
+    assert_eq!(s.authority("budget").unwrap().as_deref(),Some("finance"));
+    assert!(s.put("budget","data",1,json!({"value":2}),"intruder").is_err());
+    assert!(s.restore("budget",1,1,"intruder").is_err());
+    assert!(s.transfer("budget",1,"intruder","intruder").is_err());
+    // Readers from other authorities may still reference the object.
+    s.put("report","document",0,json!({"text":"t","refs":[{"id":"budget","field":"value"}]}),"sales").unwrap();
+    assert_eq!(s.transfer("budget",1,"controlling","finance").unwrap(),2);
+    assert_eq!(s.authority("budget").unwrap().as_deref(),Some("controlling"));
+    assert!(s.put("budget","data",2,json!({"value":3}),"finance").is_err());
+    assert_eq!(s.put("budget","data",2,json!({"value":3}),"controlling").unwrap(),3);
+    let h=s.history("budget").unwrap();
+    assert_eq!((h[1]["op"].as_str(),h[1]["actor"].as_str(),h[1]["authority"].as_str()),(Some("transfer"),Some("finance"),Some("controlling")));
+    let mut dest=Store::open(":memory:").unwrap();
+    s.replay(&mut dest).unwrap();
+    assert_eq!(dest.authority("budget").unwrap().as_deref(),Some("controlling"));
+}
+
+#[test]
+fn replay_rejects_forged_unauthorized_record(){
+    let dir=std::env::temp_dir().join(format!("mbos-forge-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("db");
+    Store::open(&path).unwrap().put("budget","data",0,json!({"value":1}),"finance").unwrap();
+    // Bypass the engine and append a record written by a non-authority.
+    let forged=json!({"op":"put","id":"budget","rev":2,"kind":"data","payload":{"value":999},"actor":"intruder","authority":"finance"});
+    rusqlite::Connection::open(&path).unwrap().execute("INSERT INTO journal(record) VALUES (?)",[forged.to_string()]).unwrap();
+    let mut dest=Store::open(":memory:").unwrap();
+    assert!(Store::open(&path).unwrap().replay(&mut dest).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
