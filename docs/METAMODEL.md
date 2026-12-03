@@ -1,0 +1,14 @@
+# Universal System Model (USM)
+
+Proposed minimal metamodel, not a SysML implementation.
+
+- Entity: stable opaque ID, type, schema version, authority, lifecycle state.
+- Revision: immutable logical record, parent revision, actor, timestamp, payload and digest.
+- Relationship: typed source and target, with floating or pinned revision resolution.
+- Requirement / Evidence: measurable constraint and linked verification result.
+- Function / Interface / Behaviour: capability, typed contract and state transitions.
+- Policy: authorization and transition rules.
+- Baseline: immutable manifest of exact revisions.
+- Event: ordered committed transition with transaction ID.
+
+Authority is scoped by object and operation; conflicts are rejected or explicitly resolved. A reference may target a field path. Floating references resolve in a consistent transaction snapshot; pinned references resolve exact revisions. Deletion checks inbound dependencies and retention rules. Cycles are allowed for descriptive relations but rejected for executable dependency cycles in MVP.

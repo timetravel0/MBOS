@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "example": true,
+  "objects": [
+    {
+      "id": "budget",
+      "type": "Data",
+      "revisions": [
+        {
+          "revision": 1,
+          "value": 50000,
+          "currency": "EUR"
+        },
+        {
+          "revision": 2,
+          "value": 60000,
+          "currency": "EUR"
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "type": "Document",
+      "reference": {
+        "target": "budget",
+        "field": "value",
+        "mode": "floating"
+      }
+    },
+    {
+      "id": "contract",
+      "type": "Document",
+      "reference": {
+        "target": "budget",
+        "field": "value",
+        "mode": "pinned",
+        "revision": 1
+      }
+    }
+  ],
+  "expected": {
+    "report": 60000,
+    "contract": 50000
+  }
+}

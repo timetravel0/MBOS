@@ -1,0 +1,12 @@
+# Roadmap
+
+- v0.0.1: proposed architecture, requirements, ADR and examples.
+- v0.1: host Rust CLI and persistent object graph; UC-01 end-to-end tests, including crash recovery.
+- v0.2: model API, authorization, export/import, evidence links.
+- v0.3: workspace editor and impact views.
+- v0.4: constrained executable behavior and reconciliation.
+- v0.5: agent adapters, provenance and approval boundaries.
+- v0.6: independent x86-64 boot experiment in QEMU, portable core integration.
+- v1.0: research release contingent on measured acceptance criteria.
+
+No dates or performance guarantees. Compare with plain files plus Git for task completion, stale references and recovery correctness before expanding scope.
