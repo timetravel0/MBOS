@@ -18,8 +18,10 @@ fn run()->Result<()> {
         "baseline"=>store.baseline(arg(2)?,actor)?,
         "transfer"=>json!(store.transfer(arg(2)?,arg(3)?.parse()?,arg(4)?,actor)?),
         "authority"=>json!(store.authority(arg(2)?)?.ok_or("unknown object")?),
+        "verify"=>store.verify()?,
+        "head"=>json!(store.head()?),
         "replay"=>json!(store.replay(&mut Store::open(arg(2)?)?)?),
-        _=>return Err("unknown command: put/get/history/resolve/impact/restore/transfer/authority/baseline/replay".into()),
+        _=>return Err("unknown command: put/get/history/resolve/impact/restore/transfer/authority/baseline/replay/verify/head".into()),
     };
     println!("{}",serde_json::to_string_pretty(&output)?);Ok(())
 }

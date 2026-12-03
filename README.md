@@ -157,13 +157,23 @@ MBOS_ACTOR=finance cargo run -- "$DB" put budget data 4 '{"value":70000}'
 
 Expected: the first command exits nonzero with `not the authority`; `authority` returns `"local"`; `transfer` returns revision 4; the next `put` as `local` exits nonzero; the `put` as `finance` returns revision 5. Identity is declared, not authenticated ([ADR-0004](docs/adr/0004-object-authority.md)).
 
+### 4c. Integrity (hash-chained journal)
+
+```sh
+cargo run -- "$DB" verify
+cargo run -- "$DB" head
+cargo run -- "$DB" history budget
+```
+
+Expected: `verify` returns `{"head": "<64 hex>", "records": N}` and exits 0; `head` returns the same digest; each history record has `ts`, `prev` and `digest`, and each `prev` equals the previous record's `digest`. Any edit to the journal or the projections makes `verify` exit nonzero (`digest mismatch`, `chain broken` or `projections differ`). Store `head` elsewhere to detect a complete rewrite ([ADR-0005](docs/adr/0005-journal-integrity.md)).
+
 ### 5. Record verification
 
 Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the milestone remains open.
 
 Databases created before schema 2 (branch `asot-core`) are refused; recreate them. See [CHANGELOG](CHANGELOG.md).
 
-Known limitations: authority uses declared (not authenticated) identity; cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
+Known limitations: authority uses declared (not authenticated) identity; the hash chain is unsigned (tamper evidence only); cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
 
 ## How to test every milestone
 

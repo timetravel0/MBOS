@@ -36,6 +36,8 @@ fn documented_cli_workflow(){
     assert!(String::from_utf8_lossy(&intruder.stderr).contains("not the authority"));
     assert_eq!(run(&db,&["authority","budget"]),"local");
     assert_eq!(run(&db,&["replay",rebuilt.to_str().unwrap()]),6);
+    assert_eq!(run(&db,&["verify"])["records"],6);
+    assert_eq!(run(&rebuilt,&["head"]),run(&db,&["head"]));
     assert_eq!(run(&rebuilt,&["history","budget"]),run(&db,&["history","budget"]));
     assert_eq!(run(&rebuilt,&["resolve","report","approved"])["resolved"][0]["value"],60000);
     std::fs::remove_dir_all(dir).unwrap();

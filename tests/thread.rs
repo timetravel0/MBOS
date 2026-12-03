@@ -61,7 +61,7 @@ fn replay_preserves_history_and_baselines(){
 fn crash_worker(){
     let Ok(path)=std::env::var("MBOS_TEST_CRASH_DB") else{return;};
     let c=rusqlite::Connection::open(path).unwrap();
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO journal(record) VALUES ('{}'); INSERT INTO revisions VALUES ('partial',1,'data','{}','worker','worker',last_insert_rowid());").unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; INSERT INTO journal(digest,record) VALUES ('partial','{}'); INSERT INTO revisions VALUES ('partial',1,'data','{}','worker','worker',last_insert_rowid());").unwrap();
     std::process::exit(73);
 }
 
@@ -142,10 +142,44 @@ fn replay_rejects_forged_unauthorized_record(){
     std::fs::create_dir_all(&dir).unwrap();
     let path=dir.join("db");
     Store::open(&path).unwrap().put("budget","data",0,json!({"value":1}),"finance").unwrap();
-    // Bypass the engine and append a record written by a non-authority.
-    let forged=json!({"op":"put","id":"budget","rev":2,"kind":"data","payload":{"value":999},"actor":"intruder","authority":"finance"});
-    rusqlite::Connection::open(&path).unwrap().execute("INSERT INTO journal(record) VALUES (?)",[forged.to_string()]).unwrap();
+    // Bypass the engine and append a correctly chained record written by a non-authority.
+    let head=Store::open(&path).unwrap().head().unwrap();
+    let mut forged=json!({"op":"put","id":"budget","rev":2,"kind":"data","payload":{"value":999},"actor":"intruder","authority":"finance","ts":0,"prev":head});
+    forged["digest"]=json!(mbos::digest_of(&forged));
+    rusqlite::Connection::open(&path).unwrap().execute("INSERT INTO journal(digest,record) VALUES (?1,?2)",[forged["digest"].as_str().unwrap(),&forged.to_string()]).unwrap();
+    let err=Store::open(&path).unwrap().verify().unwrap_err().to_string();
+    assert!(err.contains("not the authority"),"{err}");
     let mut dest=Store::open(":memory:").unwrap();
     assert!(Store::open(&path).unwrap().replay(&mut dest).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn journal_hash_chain_detects_tampering(){
+    let dir=std::env::temp_dir().join(format!("mbos-chain-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Each case gets a fresh database with the same history, then raw SQL tampering.
+    let case=|name:&str,sql:&str|->Result<serde_json::Value,String>{
+        let path=dir.join(name);
+        let mut s=Store::open(&path).unwrap();
+        s.put("budget","data",0,json!({"value":50000}),"finance").unwrap();
+        s.put("budget","data",1,json!({"value":60000}),"finance").unwrap();
+        s.baseline("approved","finance").unwrap();
+        let h=s.history("budget").unwrap();
+        assert_eq!(h[0]["prev"],mbos::GENESIS);
+        assert_eq!(h[1]["prev"],h[0]["digest"]);
+        assert!(h[0]["ts"].as_u64().unwrap()>0);
+        drop(s);
+        rusqlite::Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA foreign_keys=OFF; {sql}")).unwrap();
+        Store::open(&path).unwrap().verify().map_err(|e|e.to_string())
+    };
+    let ok=case("clean","").unwrap();
+    assert_eq!(ok["records"],3);
+    // 1. Edit a payload inside the journal.
+    assert!(case("edit","UPDATE journal SET record=replace(record,'50000','99999') WHERE seq=1;").unwrap_err().contains("digest mismatch"));
+    // 2. Delete a record from the middle of the chain.
+    assert!(case("delete","DELETE FROM journal WHERE seq=2;").unwrap_err().contains("chain broken"));
+    // 3. Edit only a projection: the journal is intact but the database disagrees with it.
+    assert!(case("projection","UPDATE revisions SET payload='{\"value\":1}' WHERE id='budget' AND rev=2;").unwrap_err().contains("projections differ"));
     std::fs::remove_dir_all(dir).unwrap();
 }

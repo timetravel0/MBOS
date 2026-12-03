@@ -19,3 +19,12 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Replay rejects journal records written by a non-authority.
 - Schema 3. **Breaking:** schema-2 databases are refused.
 - Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`, CLI intruder check.
+
+## Step 3 — Timestamps, digests, hash-chained journal
+- Journal records carry `ts`, `prev` and a SHA-256 `digest`; records form a hash chain ([ADR-0005](docs/adr/0005-journal-integrity.md)).
+- `apply` and therefore `replay` reject broken chains and digest mismatches.
+- New `head` (digest committing to the whole history) and `verify` (full replay in memory plus a projection comparison) in the library and the CLI.
+- `history` records now include `ts`, `prev` and `digest`.
+- New dependency `sha2`. `Cargo.lock` is committed for reproducible builds.
+- Schema 4. **Breaking:** schema-3 databases are refused.
+- Tests: `journal_hash_chain_detects_tampering` (edited record, deleted record, edited projection). The forged-record test now forges a *correctly chained* record, so it fails only because of authority.

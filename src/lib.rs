@@ -6,16 +6,20 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Stored in `PRAGMA user_version`. Databases from other versions are refused, never migrated.
-pub const SCHEMA: i64 = 3;
+pub const SCHEMA: i64 = 4;
+
+/// `prev` of the first journal record.
+pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 const TABLES: &str = "
-    CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, rev INTEGER NOT NULL, kind TEXT NOT NULL,
         payload TEXT NOT NULL, actor TEXT NOT NULL, authority TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES journal(seq),
         PRIMARY KEY(id, rev));
@@ -72,7 +76,8 @@ impl Store {
     fn write(&mut self, op: &str, id: &str, kind: &str, expected: i64, payload: Value, actor: &str, authority: &str) -> Result<i64> {
         let rev = expected.checked_add(1).ok_or("revision overflow")?;
         let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        apply(&tx, &json!({"op": op, "id": id, "rev": rev, "kind": kind, "payload": payload, "actor": actor, "authority": authority}))?;
+        let record = seal(&tx, json!({"op": op, "id": id, "rev": rev, "kind": kind, "payload": payload, "actor": actor, "authority": authority}))?;
+        apply(&tx, &record)?;
         tx.commit()?;
         Ok(rev)
     }
@@ -85,7 +90,8 @@ impl Store {
             rows.collect::<std::result::Result<_, _>>()?
         };
         let manifest = serde_json::to_value(manifest)?;
-        apply(&tx, &json!({"op": "baseline", "name": name, "manifest": manifest, "actor": actor}))?;
+        let record = seal(&tx, json!({"op": "baseline", "name": name, "manifest": manifest, "actor": actor}))?;
+        apply(&tx, &record)?;
         tx.commit()?;
         Ok(manifest)
     }
@@ -164,6 +170,31 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Digest of the last journal record: a commitment to the whole history.
+    pub fn head(&self) -> Result<String> {
+        head(&self.0)
+    }
+
+    /// Check the hash chain and every invariant by replaying the journal into memory, then
+    /// check that this database's projections equal the rebuilt ones.
+    pub fn verify(&self) -> Result<Value> {
+        let mut fresh = Store::open(":memory:")?;
+        let records = self.replay(&mut fresh)?;
+        let dump = |s: &Store| -> Result<Vec<String>> {
+            let mut q = s.0.prepare(
+                "SELECT 'r'||json_array(id,rev,kind,payload,actor,authority,seq) FROM revisions
+                 UNION ALL SELECT 'f'||json_array(src,src_rev,dst,field,pin) FROM refs
+                 UNION ALL SELECT 'b'||json_array(name,manifest) FROM baselines ORDER BY 1",
+            )?;
+            let rows = q.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        };
+        if dump(self)? != dump(&fresh)? {
+            return Err("projections differ from journal".into());
+        }
+        Ok(json!({"records": records, "head": self.head()?}))
+    }
+
     /// Rebuild every projection in an empty database by re-applying, and so re-validating,
     /// each journal record in order.
     pub fn replay(&self, destination: &mut Store) -> Result<usize> {
@@ -186,6 +217,17 @@ impl Store {
 /// update projections. Used both for new writes and for replay, so both enforce the same rules.
 fn apply(tx: &Transaction, record: &Value) -> Result<()> {
     let s = |k: &str| record[k].as_str().ok_or_else(|| format!("journal record missing {k}"));
+    // Integrity (ADR-0005): each record names its predecessor's digest and carries its own.
+    let digest = s("digest")?;
+    if record["ts"].as_u64().is_none() {
+        return Err("journal record missing ts".into());
+    }
+    if s("prev")? != head(tx)? {
+        return Err("journal chain broken: prev does not match head".into());
+    }
+    if digest_of(record) != digest {
+        return Err("journal record digest mismatch".into());
+    }
     match s("op")? {
         op @ ("put" | "restore" | "transfer") => {
             let (id, kind, actor, payload) = (s("id")?, s("kind")?, s("actor")?, &record["payload"]);
@@ -245,7 +287,7 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     return Err("update breaks floating reference".into());
                 }
             }
-            tx.execute("INSERT INTO journal(record) VALUES (?)", [record.to_string()])?;
+            tx.execute("INSERT INTO journal(digest, record) VALUES (?1,?2)", [digest, &record.to_string()])?;
             let seq = tx.last_insert_rowid();
             tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5,?6,?7)", params![id, rev, kind, payload.to_string(), actor, authority, seq])?;
             for (target, field, pin) in doc_refs(kind, payload) {
@@ -267,12 +309,37 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     return Err("baseline references missing revision".into());
                 }
             }
-            tx.execute("INSERT INTO journal(record) VALUES (?)", [record.to_string()])?;
+            tx.execute("INSERT INTO journal(digest, record) VALUES (?1,?2)", [digest, &record.to_string()])?;
             tx.execute("INSERT INTO baselines VALUES (?1,?2)", params![name, record["manifest"].to_string()])?;
         }
         _ => return Err("unknown journal operation".into()),
     }
     Ok(())
+}
+
+fn head(c: &Connection) -> Result<String> {
+    let last = c.query_row("SELECT digest FROM journal ORDER BY seq DESC LIMIT 1", [], |r| r.get(0)).optional()?;
+    Ok(last.unwrap_or_else(|| GENESIS.to_owned()))
+}
+
+/// Add timestamp, predecessor digest and own digest to a new record.
+fn seal(c: &Connection, mut record: Value) -> Result<Value> {
+    // ponytail: wall-clock ms, recorded not trusted; not monotonic across clock changes.
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
+    record["ts"] = json!(ts);
+    record["prev"] = json!(head(c)?);
+    record["digest"] = json!(digest_of(&record));
+    Ok(record)
+}
+
+/// SHA-256 of the record without its `digest` field. serde_json objects keep keys sorted, so
+/// the serialization is canonical for records produced by this engine.
+pub fn digest_of(record: &Value) -> String {
+    let mut r = record.clone();
+    if let Some(o) = r.as_object_mut() {
+        o.remove("digest");
+    }
+    Sha256::digest(r.to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn validate(kind: &str, value: &Value) -> Result<()> {

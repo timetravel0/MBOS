@@ -27,3 +27,4 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 
 - R-001–R-009, R-011: storage reworked so the journal is authoritative and replay re-validates every record (ADR-0003). Existing tests still pass; `identity_and_transitive_impact` now also covers a dependency cycle.
 - R-010 (partial): per-object authority enforced on writes and on replay with declared identities (ADR-0004). Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`. Authentication remains v0.2.
+- Integrity (METAMODEL timestamp and digest; SECURITY journal corruption): hash-chained journal and `verify` (ADR-0005). Test: `journal_hash_chain_detects_tampering`.

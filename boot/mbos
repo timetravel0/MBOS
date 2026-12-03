@@ -8,7 +8,7 @@ help)
     echo "mbos resolve ID [BASELINE] | baseline NAME | restore ID REV EXPECTED_REV"
     echo "mbos transfer ID EXPECTED_REV NEW_AUTHORITY | authority ID"
     echo "Actor: MBOS_ACTOR (default: local; declared, not authenticated)"
-    echo "mbos replay /mnt/data/rebuilt.db | demo | shutdown"
+    echo "mbos verify | head | replay /mnt/data/rebuilt.db | demo | shutdown"
     ;;
 demo)
     # Separate repeatable database; never overwrite user data.
