@@ -92,12 +92,23 @@ impl Store {
     }
 
     pub fn resolve(&mut self,id:&str)->Result<Value>{
+        self.resolve_at(id,None)
+    }
+
+    pub fn resolve_at(&mut self,id:&str,baseline:Option<&str>)->Result<Value>{
         let tx=self.0.transaction()?;
-        let raw:String=tx.query_row("SELECT payload FROM revisions WHERE id=? AND kind='document' ORDER BY rev DESC LIMIT 1",[id],|r|r.get(0))?;
+        let manifest:Option<BTreeMap<String,i64>>=baseline.map(|name| -> Result<_> {
+            let raw:String=tx.query_row("SELECT manifest FROM baselines WHERE name=?",[name],|r|r.get(0))?;
+            Ok(serde_json::from_str(&raw)?)
+        }).transpose()?;
+        let doc_rev=manifest.as_ref().map(|m|m.get(id).copied().ok_or("document absent from baseline")).transpose()?;
+        let raw:String=tx.query_row("SELECT payload FROM revisions WHERE id=?1 AND kind='document' AND (?2 IS NULL OR rev=?2) ORDER BY rev DESC LIMIT 1",params![id,doc_rev],|r|r.get(0))?;
         let doc:Value=serde_json::from_str(&raw)?;
         let mut values=Vec::new();
         for r in doc["refs"].as_array().unwrap(){
-            let (rev,raw):(i64,String)=tx.query_row("SELECT rev,payload FROM revisions WHERE id=?1 AND (?2 IS NULL OR rev=?2) ORDER BY rev DESC LIMIT 1",params![r["id"].as_str().unwrap(),r["rev"].as_i64()],|row|Ok((row.get(0)?,row.get(1)?)))?;
+            let target=r["id"].as_str().unwrap();
+            let wanted=match (r["rev"].as_i64(),&manifest){(Some(n),_)=>Some(n),(None,Some(m))=>Some(*m.get(target).ok_or("target absent from baseline")?),(None,None)=>None};
+            let (rev,raw):(i64,String)=tx.query_row("SELECT rev,payload FROM revisions WHERE id=?1 AND (?2 IS NULL OR rev=?2) ORDER BY rev DESC LIMIT 1",params![target,wanted],|row|Ok((row.get(0)?,row.get(1)?)))?;
             let p:Value=serde_json::from_str(&raw)?;
             values.push(serde_json::json!({"id":r["id"],"rev":rev,"value":p[r["field"].as_str().unwrap()]}));
         }

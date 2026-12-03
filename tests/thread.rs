@@ -26,6 +26,9 @@ fn document_thread() {
         assert_eq!(s.restore("budget",1,2,"owner").unwrap(),3);
         assert_eq!(s.history("budget").unwrap().len(),3);
         assert_eq!(s.resolve("report").unwrap()["resolved"][0]["value"],50000);
+        assert_eq!(s.resolve_at("report",Some("approved")).unwrap()["resolved"][0]["value"],60000);
+        assert_eq!(s.resolve_at("contract",Some("approved")).unwrap()["resolved"][0]["value"],50000);
+        assert!(s.resolve_at("report",Some("missing")).is_err());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

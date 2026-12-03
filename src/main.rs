@@ -9,7 +9,7 @@ fn run()->Result<()> {
         "put"=>json!(store.put(arg(2)?,arg(3)?,arg(4)?.parse()?,serde_json::from_str::<Value>(arg(5)?)?,"local")?),
         "get"=>json!(store.get(arg(2)?,a.get(3).map(|s|s.parse()).transpose()?)?),
         "history"=>json!(store.history(arg(2)?)?),
-        "resolve"=>store.resolve(arg(2)?)?,
+        "resolve"=>store.resolve_at(arg(2)?,a.get(3).map(String::as_str))?,
         "impact"=>json!(store.impact(arg(2)?)?),
         "restore"=>json!(store.restore(arg(2)?,arg(3)?.parse()?,arg(4)?.parse()?,"local")?),
         "baseline"=>store.baseline(arg(2)?)?,
