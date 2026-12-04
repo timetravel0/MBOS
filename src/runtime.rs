@@ -636,6 +636,9 @@ fn sandboxed_extract(req:&Value)->Result<Value>{
     use sha2::{Digest,Sha256};
     Ok(json!({"text":text,"filename":name,"media_type":media,"bytes":raw.len(),"sha256":Sha256::digest(&raw).iter().map(|b|format!("{b:02x}")).collect::<String>(),"extractor":"mbos-sandbox-v1","sandbox_uid":PARSER_UID}))
 }
+/// Syscall number, optionally with one argument check (byte offset in seccomp_data, mask, value).
+#[cfg(target_arch="x86_64")]
+type Rule=(u32,Option<(u32,u32,u32)>);
 #[cfg(target_arch="x86_64")]
 #[repr(C)]struct SockFilter{code:u16,jt:u8,jf:u8,k:u32}
 #[cfg(target_arch="x86_64")]
@@ -643,7 +646,7 @@ fn sandboxed_extract(req:&Value)->Result<Value>{
 /// Builds and installs a default-kill seccomp filter. Each rule is a syscall number, optionally
 /// with one argument check: (byte offset in seccomp_data, mask, required value); mask 0 = no mask.
 #[cfg(target_arch="x86_64")]
-fn install_filter(rules:&[(u32,Option<(u32,u32,u32)>)])->Result<()>{
+fn install_filter(rules:&[Rule])->Result<()>{
     const KILL:u32=0x8000_0000;const ALLOW:u32=0x7fff_0000;
     let f=|code,jt,jf,k|SockFilter{code,jt,jf,k};
     let mut p=vec![f(0x20,0,0,4),f(0x15,1,0,0xc000_003e),f(0x06,0,0,KILL),f(0x20,0,0,0),f(0x35,0,1,0x4000_0000),f(0x06,0,0,KILL)];
@@ -668,7 +671,7 @@ fn install_filter(rules:&[(u32,Option<(u32,u32,u32)>)])->Result<()>{
 /// read(fd 0), write(fd 1), memory without PROT_EXEC, exit. Nothing else: no files, sockets,
 /// processes, clocks or signals. args[0] is at offset 16, args[2] (prot) at 32.
 #[cfg(target_arch="x86_64")]
-const PARSER_RULES:[(u32,Option<(u32,u32,u32)>);12]=[(0,Some((16,0,0))),(1,Some((16,0,1))),(9,Some((32,4,0))),(10,Some((32,4,0))),(11,None),(12,None),(15,None),(25,None),(28,None),(60,None),(231,None),(318,None)];
+const PARSER_RULES:[Rule;12]=[(0,Some((16,0,0))),(1,Some((16,0,1))),(9,Some((32,4,0))),(10,Some((32,4,0))),(11,None),(12,None),(15,None),(25,None),(28,None),(60,None),(231,None),(318,None)];
 #[cfg(target_arch="x86_64")]
 unsafe extern "C"{
     #[link_name="read"]fn sys_read(fd:i32,buf:*mut std::ffi::c_void,len:usize)->isize;
