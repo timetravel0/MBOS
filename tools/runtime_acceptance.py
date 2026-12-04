@@ -340,7 +340,7 @@ def main():
                 # Oversized requests are refused before reaching the broker.
                 def refused(head,b):
                     try:return raw(head,b)[0]==400
-                    except (ConnectionResetError,BrokenPipeError,http.client.RemoteDisconnected):return True # closed while we were still sending
+                    except (ConnectionResetError,BrokenPipeError,http.client.HTTPException):return True # closed while we were still sending (reset may truncate the 400)
                 assert refused(ok_head,b'{"op":"identity","x":"'+b"a"*70000+b'"}')
                 assert refused({**ok_head,"X-Pad":"a"*20000},body)
                 # Slow clients: 8 dripping connections fill this address's slots, a 9th is closed at
