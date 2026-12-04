@@ -20,12 +20,13 @@ if [[ -d /lib/modules/$KREL ]]; then
     find "$ROOT/lib/modules/$KREL" -type f -name "*.ko.xz" -exec unxz {} +
     depmod -b "$ROOT" "$KREL"
 fi
-for app in modprobe sh mount umount mkdir cat echo sleep poweroff sync ls touch mdev grep printf basename; do ln -s busybox "$ROOT/bin/$app"; done
+for app in ln rm mktemp modprobe sh mount umount mkdir cat echo sleep poweroff sync ls touch mdev grep printf basename; do ln -s busybox "$ROOT/bin/$app"; done
 cp target/x86_64-unknown-linux-musl/release/mbos "$ROOT/bin/mbos-core"
 if readelf -l "$ROOT/bin/mbos-core" | grep -q 'Requesting program interpreter'; then echo "MBOS must be statically linked"; exit 1; fi
 cp boot/init "$ROOT/init"
 cp boot/mbos "$ROOT/bin/mbos"
-chmod +x "$ROOT/init" "$ROOT/bin/mbos"
+cp boot/workspace "$ROOT/bin/workspace"
+chmod +x "$ROOT/init" "$ROOT/bin/mbos" "$ROOT/bin/workspace"
 mkdir -p dist
 cp boot/run.sh dist/run.sh
 cp "$KERNEL" dist/vmlinuz

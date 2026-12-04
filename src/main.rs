@@ -14,6 +14,7 @@ fn run()->Result<()> {
     let actor=actor.as_str();
     let output=match arg(1)? {
         "list"=>store.list()?,
+        "status"=>json!({"schema":mbos::SCHEMA,"objects":store.list()?.as_array().map_or(0,Vec::len),"baselines":store.list_baselines()?.as_array().map_or(0,Vec::len),"head":store.head()?,"actor":actor}),
         "baselines"=>store.list_baselines()?,
         "create"=>json!(store.put(arg(2)?,"data",0,json!({}),actor)?),
         "set"=>{

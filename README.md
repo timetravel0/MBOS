@@ -10,7 +10,7 @@ v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based a
 
 ## Boot MBOS in a virtual machine — v0.1.1 candidate
 
-The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. The verified previous boot bundle is available from [run 7](https://github.com/timetravel0/MBOS/actions/runs/47229359671/artifacts/15784593591). The new usability candidate requires its own successful CI.
+The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. The verified previous boot bundle is available from [run 7](https://github.com/timetravel0/MBOS/actions/runs/47229359671/artifacts/15784593591). The v0.1.2 usability build passed [boot run 8](https://github.com/timetravel0/MBOS/actions/runs/47232219651) and [host run 14](https://github.com/timetravel0/MBOS/actions/runs/47232219567) at 81d7976.
 
 ### Download and launch (Linux x86-64)
 
@@ -45,7 +45,7 @@ python3 boot/smoke.py
 
 Expected final marker: `MBOS BOOT + PERSISTENCE PASS`. The smoke test uses its own temporary disk, boots twice and verifies persistence. `dist/SHA256SUMS` is checked before every launch. Kernel and matching modules come from the build host; this is a repeatable procedure, not yet a bit-for-bit reproducible image. Requires Python 3 for the smoke test. No macOS/Windows boot support has been verified.
 
-## v0.1.2 usability candidate — no JSON required
+## v0.1.2 usability — verified at 81d7976 — no JSON required
 
 The new boot artifact includes a standalone `run.sh`. After successful CI for this candidate, extract all four files into a fresh directory on Ubuntu Linux, install QEMU and e2fsprogs, then run `bash run.sh`. No repository checkout or Rust toolchain is required. Verify the supplied checksums before execution with `sha256sum -c SHA256SUMS`. Existing data disks are never reformatted; use a new disk when switching from a pre-schema-4 database. To back up, shut down cleanly and copy data.img to a safe location.
 
@@ -71,6 +71,14 @@ mbos shutdown
 Expected: report shows 60000, contract 50000; three objects and approved baseline appear; verify returns a head digest. Restart with the same disk and repeat the resolve commands. Duplicate links and invalid object types must fail without altering the store. Values parse as JSON scalars/structures when valid, otherwise plain strings. To force a string such as a numeric identifier, pass a quoted JSON string (e.g. `'"001"'`). Actor identity remains declared, not authenticated.
 
 Host test: `cargo test --locked --test usability`. Guest test: `python3 boot/smoke.py`. Both must pass before promoting this candidate. Boot artifacts from previous runs do not contain these new commands.
+
+## v0.1.3 stabilization candidate
+
+In the guest run `mbos workspace` for a guided menu; choose 0 to return to the shell. Create a data object, set its field, create a document, link the field and read the document using menu choices 2, 3, 4, 6, 7. No JSON is necessary. `mbos status` lists schema, actor, counts and journal head.
+
+Create a verified backup with `mbos backup first`. Expected: MBOS BACKUP OK and /mnt/data/backups/first.db. Backups are on the same disk; copy the entire disk after a clean shutdown for independent protection. Verify a backup with `mbos-core /mnt/data/backups/first.db verify`. To recover without overwriting existing data, use a new destination: `mbos-core /mnt/data/backups/first.db replay /mnt/data/recovered.db`, then `mbos-core /mnt/data/recovered.db verify`. This does not switch the active workspace automatically.
+
+Render and verify now use a single SQLite read snapshot. The rendered manifest head identifies the snapshot of the journal (not necessarily the baseline creation event). Files are static projections, not a live filesystem. Test with `cargo test --locked --all-targets` and `python3 boot/smoke.py`. New candidate CI is pending; prior v0.1.2 remains the verified build.
 
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)

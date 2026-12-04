@@ -44,3 +44,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Friendly commands: create, set, document, text, link, list, baselines.
 - Standalone boot artifact launcher; atomic new-disk publication and checksum verification.
 - Locked dependency builds; host and guest acceptance tests added. CI pending.
+
+## Step 6 — Stabilization candidate
+- Single-snapshot render and verify; compare journal digest column during replay; reject nonempty replay projections.
+- Guided workspace menu, status and verified journal backup on guest disk.
+- Host and guest verification pending. No schema change.

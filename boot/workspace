@@ -1,0 +1,21 @@
+#!/bin/sh
+# Guided local interface; no eval, no shell interpolation of user inputs.
+set -u
+ask(){ printf '%s' "$1"; IFS= read -r answer; }
+while :; do
+    printf '\nMBOS WORKSPACE\n1 Objects  2 Create data  3 Set field\n4 Create document  5 Edit document  6 Link field\n7 Read document  8 History  9 Impact\n10 Baseline  11 Verify  12 Backup  0 Back\n'
+    ask 'Select: ' || exit 0
+    case "$answer" in
+      1) mbos list ;;
+      2) ask 'Object ID: ' || exit; mbos create "$answer" ;;
+      3) ask 'Object ID: ' || exit; id=$answer; ask 'Field: ' || exit; field=$answer; ask 'Value: ' || exit; mbos set "$id" "$field" "$answer" ;;
+      4|5) action=document; [ "$answer" = 5 ] && action=text; ask 'Document ID: ' || exit; id=$answer; ask 'Text: ' || exit; mbos "$action" "$id" "$answer" ;;
+      6) ask 'Document ID: ' || exit; id=$answer; ask 'Source object: ' || exit; source=$answer; ask 'Field: ' || exit; field=$answer; ask 'Revision (blank = live): ' || exit; mbos link "$id" "$source" "$field" "${answer:-live}" ;;
+      7|8|9) case "$answer" in 7) action=resolve;; 8) action=history;; 9) action=impact;; esac; ask 'Object ID: ' || exit; mbos "$action" "$answer" ;;
+      10) ask 'Baseline name: ' || exit; mbos baseline "$answer" ;;
+      11) mbos verify ;;
+      12) ask 'Backup name (new file): ' || exit; mbos backup "$answer" ;;
+      0) exit 0 ;;
+      *) echo 'Unknown selection' ;;
+    esac
+done

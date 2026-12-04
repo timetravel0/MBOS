@@ -133,6 +133,142 @@ impl Store {
     /// references use the baseline manifest; pinned references always use their own revision.
     pub fn resolve_at(&mut self, id: &str, baseline: Option<&str>) -> Result<Value> {
         let tx = self.0.transaction()?;
+        let result = resolve_in(&tx, id, baseline)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Objects whose latest revision depends, directly or transitively, on `id` through a
+    /// floating reference. Pinned references never propagate change.
+    pub fn impact(&self, id: &str) -> Result<Vec<String>> {
+        let mut q = self.0.prepare(&format!(
+            "WITH RECURSIVE live(src, dst) AS (
+                 SELECT r.src, r.dst FROM refs r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.pin IS NULL),
+             hit(id) AS (SELECT src FROM live WHERE dst=?1 UNION SELECT live.src FROM live JOIN hit ON live.dst=hit.id)
+             SELECT id FROM hit WHERE id<>?1 ORDER BY id"
+        ))?;
+        let rows = q.query_map([id], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Digest of the last journal record: a commitment to the whole history.
+    pub fn head(&self) -> Result<String> {
+        head(&self.0)
+    }
+
+    /// Check the hash chain and every invariant by replaying the journal into memory, then
+    /// check that this database's projections equal the rebuilt ones.
+    pub fn verify(&self) -> Result<Value> {
+        let snapshot = self.0.unchecked_transaction()?;
+        let mut fresh = Store::open(":memory:")?;
+        let records = replay_from(&snapshot, &mut fresh)?;
+        let dump = |c: &Connection| -> Result<Vec<String>> {
+            let mut q = c.prepare(
+                "SELECT 'r'||json_array(id,rev,kind,payload,actor,authority,seq) FROM revisions
+                 UNION ALL SELECT 'f'||json_array(src,src_rev,dst,field,pin) FROM refs
+                 UNION ALL SELECT 'b'||json_array(name,manifest) FROM baselines ORDER BY 1",
+            )?;
+            let rows = q.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        };
+        if dump(&snapshot)? != dump(&fresh.0)? {
+            return Err("projections differ from journal".into());
+        }
+        let digest = head(&snapshot)?;
+        if digest != fresh.head()? { return Err("journal head differs from replay".into()); }
+        snapshot.commit()?;
+        Ok(json!({"records": records, "head": digest}))
+    }
+
+    /// Write a read-only file view of the model into `dir`, which must not exist (ADR-0006):
+    /// `<id>.json` for data, `<id>.md` for documents with references resolved, and
+    /// `.mbos-manifest.json` with revision, authority and digest of every file plus the head.
+    /// With a baseline, the exact revisions of that baseline are rendered.
+    pub fn render(&mut self, dir: &Path, baseline: Option<&str>) -> Result<Value> {
+        let tx = self.0.transaction()?;
+        let snapshot_head = head(&tx)?;
+        let objects: Vec<(String, i64)> = match baseline {
+            Some(name) => {
+                let raw: String = tx.query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| r.get(0))
+                    .optional()?.ok_or("unknown baseline")?;
+                serde_json::from_str::<BTreeMap<String, i64>>(&raw)?.into_iter().collect()
+            }
+            None => {
+                let mut q = tx.prepare(&format!("{LATEST} ORDER BY id"))?;
+                let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<std::result::Result<_, _>>()?
+            }
+        };
+        // Build in a sibling directory and rename at the end, so a failure leaves no partial view.
+        let partial = dir.with_file_name(format!(".{}.partial-{}", dir.file_name().ok_or("invalid directory")?.to_string_lossy(), std::process::id()));
+        if dir.exists() {
+            return Err("render destination must not exist".into());
+        }
+        std::fs::create_dir(&partial)?;
+        let written = Self::render_into(&tx, &partial, &objects, baseline, &snapshot_head);
+        match written.and_then(|()| { tx.commit()?; Ok(std::fs::rename(&partial, dir)?) }) {
+            Ok(()) => Ok(json!({"dir": dir, "files": objects.len(), "head": snapshot_head})),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&partial);
+                Err(e)
+            }
+        }
+    }
+
+    fn render_into(tx: &Connection, partial: &Path, objects: &[(String, i64)], baseline: Option<&str>, snapshot_head: &str) -> Result<()> {
+        let mut manifest = BTreeMap::new();
+        for (id, rev) in objects {
+            check_id(id)?;
+            let (kind, authority, digest): (String, String, String) = tx.query_row(
+                "SELECT r.kind, r.authority, j.digest FROM revisions r JOIN journal j ON j.seq=r.seq WHERE r.id=?1 AND r.rev=?2",
+                params![id, rev],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let (file, body) = if kind == "document" {
+                let doc = resolve_in(tx, id, baseline)?;
+                let mut md = format!("{}\n\n", doc["text"].as_str().unwrap_or_default());
+                for r in doc["resolved"].as_array().into_iter().flatten() {
+                    md += &format!("- `{}.{}` = {} (revision {})\n", r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["value"], r["rev"]);
+                }
+                (format!("{id}.md"), md)
+            } else {
+                (format!("{id}.json"), serde_json::to_string_pretty(&serde_json::from_str::<Value>(&tx.query_row("SELECT payload FROM revisions WHERE id=?1 AND rev=?2", params![id, rev], |r| r.get::<_,String>(0))?)?)? + "\n")
+            };
+            use std::io::Write;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(partial.join(&file))?.write_all(body.as_bytes())?;
+            manifest.insert(file, json!({"id": id, "rev": rev, "kind": kind, "authority": authority, "digest": digest}));
+        }
+        let summary = json!({"head": self.head()?, "baseline": baseline, "files": manifest});
+        std::fs::write(partial.join(".mbos-manifest.json"), serde_json::to_string_pretty(&summary)? + "\n")?;
+        Ok(())
+    }
+
+    /// Rebuild every projection in an empty database by re-applying, and so re-validating,
+    /// each journal record in order.
+    pub fn replay(&self, destination: &mut Store) -> Result<usize> {
+        replay_from(&self.0, destination)
+    }
+
+}
+
+fn replay_from(source: &Connection, destination: &mut Store) -> Result<usize> {
+        let mut q = source.prepare("SELECT digest,record FROM journal ORDER BY seq")?;
+        let records = q.query_map([], |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        let tx = destination.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let occupied: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM revisions)+(SELECT COUNT(*) FROM refs)+(SELECT COUNT(*) FROM baselines)", [], |r| r.get(0))?;
+        if occupied != 0 {
+            return Err("replay destination must be empty".into());
+        }
+        for (digest,raw) in &records {
+            let record:Value=serde_json::from_str(raw)?;
+            if record["digest"].as_str()!=Some(digest.as_str()){return Err("journal digest column mismatch".into());}
+            apply(&tx, &record)?;
+        }
+        tx.commit()?;
+        Ok(records.len())
+    }
+
+fn resolve_in(tx: &Connection, id: &str, baseline: Option<&str>) -> Result<Value> {
         let manifest: Option<BTreeMap<String, i64>> = match baseline {
             Some(name) => {
                 let raw: String = tx.query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| r.get(0))
@@ -166,124 +302,7 @@ impl Store {
             let p: Value = serde_json::from_str(&raw)?;
             values.push(json!({"id": target, "field": field, "rev": rev, "value": p[field]}));
         }
-        tx.commit()?;
         Ok(json!({"text": doc["text"], "resolved": values}))
-    }
-
-    /// Objects whose latest revision depends, directly or transitively, on `id` through a
-    /// floating reference. Pinned references never propagate change.
-    pub fn impact(&self, id: &str) -> Result<Vec<String>> {
-        let mut q = self.0.prepare(&format!(
-            "WITH RECURSIVE live(src, dst) AS (
-                 SELECT r.src, r.dst FROM refs r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.pin IS NULL),
-             hit(id) AS (SELECT src FROM live WHERE dst=?1 UNION SELECT live.src FROM live JOIN hit ON live.dst=hit.id)
-             SELECT id FROM hit WHERE id<>?1 ORDER BY id"
-        ))?;
-        let rows = q.query_map([id], |r| r.get(0))?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
-
-    /// Digest of the last journal record: a commitment to the whole history.
-    pub fn head(&self) -> Result<String> {
-        head(&self.0)
-    }
-
-    /// Check the hash chain and every invariant by replaying the journal into memory, then
-    /// check that this database's projections equal the rebuilt ones.
-    pub fn verify(&self) -> Result<Value> {
-        let mut fresh = Store::open(":memory:")?;
-        let records = self.replay(&mut fresh)?;
-        let dump = |s: &Store| -> Result<Vec<String>> {
-            let mut q = s.0.prepare(
-                "SELECT 'r'||json_array(id,rev,kind,payload,actor,authority,seq) FROM revisions
-                 UNION ALL SELECT 'f'||json_array(src,src_rev,dst,field,pin) FROM refs
-                 UNION ALL SELECT 'b'||json_array(name,manifest) FROM baselines ORDER BY 1",
-            )?;
-            let rows = q.query_map([], |r| r.get(0))?;
-            Ok(rows.collect::<std::result::Result<_, _>>()?)
-        };
-        if dump(self)? != dump(&fresh)? {
-            return Err("projections differ from journal".into());
-        }
-        Ok(json!({"records": records, "head": self.head()?}))
-    }
-
-    /// Write a read-only file view of the model into `dir`, which must not exist (ADR-0006):
-    /// `<id>.json` for data, `<id>.md` for documents with references resolved, and
-    /// `.mbos-manifest.json` with revision, authority and digest of every file plus the head.
-    /// With a baseline, the exact revisions of that baseline are rendered.
-    pub fn render(&mut self, dir: &Path, baseline: Option<&str>) -> Result<Value> {
-        let objects: Vec<(String, i64)> = match baseline {
-            Some(name) => {
-                let raw: String = self.0.query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| r.get(0))
-                    .optional()?.ok_or("unknown baseline")?;
-                serde_json::from_str::<BTreeMap<String, i64>>(&raw)?.into_iter().collect()
-            }
-            None => {
-                let mut q = self.0.prepare(&format!("{LATEST} ORDER BY id"))?;
-                let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                rows.collect::<std::result::Result<_, _>>()?
-            }
-        };
-        // Build in a sibling directory and rename at the end, so a failure leaves no partial view.
-        let partial = dir.with_file_name(format!(".{}.partial-{}", dir.file_name().ok_or("invalid directory")?.to_string_lossy(), std::process::id()));
-        if dir.exists() {
-            return Err("render destination must not exist".into());
-        }
-        std::fs::create_dir(&partial)?;
-        let written = self.render_into(&partial, &objects, baseline);
-        match written.and_then(|()| Ok(std::fs::rename(&partial, dir)?)) {
-            Ok(()) => Ok(json!({"dir": dir, "files": objects.len(), "head": self.head()?})),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&partial);
-                Err(e)
-            }
-        }
-    }
-
-    fn render_into(&mut self, partial: &Path, objects: &[(String, i64)], baseline: Option<&str>) -> Result<()> {
-        let mut manifest = BTreeMap::new();
-        for (id, rev) in objects {
-            check_id(id)?;
-            let (kind, authority, digest): (String, String, String) = self.0.query_row(
-                "SELECT r.kind, r.authority, j.digest FROM revisions r JOIN journal j ON j.seq=r.seq WHERE r.id=?1 AND r.rev=?2",
-                params![id, rev],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-            let (file, body) = if kind == "document" {
-                let doc = self.resolve_at(id, baseline)?;
-                let mut md = format!("{}\n\n", doc["text"].as_str().unwrap_or_default());
-                for r in doc["resolved"].as_array().into_iter().flatten() {
-                    md += &format!("- `{}.{}` = {} (revision {})\n", r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["value"], r["rev"]);
-                }
-                (format!("{id}.md"), md)
-            } else {
-                (format!("{id}.json"), serde_json::to_string_pretty(&self.get(id, Some(*rev))?.2)? + "\n")
-            };
-            std::fs::write(partial.join(&file), body)?;
-            manifest.insert(file, json!({"id": id, "rev": rev, "kind": kind, "authority": authority, "digest": digest}));
-        }
-        let summary = json!({"head": self.head()?, "baseline": baseline, "files": manifest});
-        std::fs::write(partial.join(".mbos-manifest.json"), serde_json::to_string_pretty(&summary)? + "\n")?;
-        Ok(())
-    }
-
-    /// Rebuild every projection in an empty database by re-applying, and so re-validating,
-    /// each journal record in order.
-    pub fn replay(&self, destination: &mut Store) -> Result<usize> {
-        let mut q = self.0.prepare("SELECT record FROM journal ORDER BY seq")?;
-        let records = q.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
-        let tx = destination.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let occupied: i64 = tx.query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))?;
-        if occupied != 0 {
-            return Err("replay destination must be empty".into());
-        }
-        for raw in &records {
-            apply(&tx, &serde_json::from_str(raw)?)?;
-        }
-        tx.commit()?;
-        Ok(records.len())
-    }
 }
 
 /// Validate one journal record against current projections, append it to the journal and

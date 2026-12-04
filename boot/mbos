@@ -4,6 +4,9 @@ DB=${MBOS_DB:?MBOS data disk not mounted}
 case "${1:-help}" in
 help)
     echo "MBOS | Your model workspace"
+    echo "mbos workspace                    guided interactive menu"
+    echo "mbos status                       model store summary"
+    echo "mbos backup NAME                  verified journal backup"
     echo "mbos list                         list objects"
     echo "mbos create ID                    create data object"
     echo "mbos set ID FIELD VALUE           update a field (number or text)"
@@ -18,6 +21,20 @@ help)
     echo "Actor: MBOS_ACTOR (default: local; declared, not authenticated)"
     echo "mbos render /mnt/data/view [BASELINE]"
     echo "mbos verify | head | replay /mnt/data/rebuilt.db | demo | shutdown"
+    ;;
+workspace) exec /bin/workspace ;;
+backup)
+    NAME=${2:-}
+    case "$NAME" in ""|.*|*[!A-Za-z0-9._-]*) echo "Invalid backup name" >&2; exit 1;; esac
+    mkdir -p /mnt/data/backups
+    DEST="/mnt/data/backups/$NAME.db"
+    [ ! -e "$DEST" ] || { echo "Backup already exists" >&2; exit 1; }
+    TMP=$(mktemp "/mnt/data/backups/.backup.XXXXXX")
+    trap 'rm -f "$TMP" "$TMP-wal" "$TMP-shm"' EXIT
+    mbos-core "$DB" replay "$TMP"
+    mbos-core "$TMP" verify
+    ln "$TMP" "$DEST"
+    echo "MBOS BACKUP OK: $DEST"
     ;;
 demo)
     # Separate repeatable database; never overwrite user data.
