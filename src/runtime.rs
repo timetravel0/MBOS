@@ -55,7 +55,17 @@ fn valid_id(id:&str)->bool{
 fn resource_id(id:&str)->bool{valid_id(id)&&id!=POLICY&&!id.starts_with("runtime-")}
 fn validate_policy(p:&Value)->Result<()>{
     let entries=p["grants"].as_array().ok_or("grants array required")?;
-    if p.as_object().is_none_or(|o|o.keys().any(|k|k!="grants"&&k!="resources"))||entries.len()>10000{return Err("invalid policy".into());}
+    if p.as_object().is_none_or(|o|o.keys().any(|k|!matches!(k.as_str(),"grants"|"resources"|"approvals")))||entries.len()>10000{return Err("invalid policy".into());}
+    // Multi-authority approval (ADR-0019): {"ID":{"required":N,"approvers":[UID,...]}}.
+    if let Some(a)=p.get("approvals"){
+        let a=a.as_object().filter(|a|a.len()<=1000).ok_or("invalid approvals")?;
+        for (id,rule) in a{
+            let list=rule["approvers"].as_array().filter(|l|(1..=32).contains(&l.len())).ok_or("invalid approvers")?;
+            let uids=list.iter().map(|u|u.as_u64().filter(|u|*u<=u32::MAX as u64)).collect::<Option<BTreeSet<_>>>().ok_or("invalid approver UID")?;
+            let required=rule["required"].as_u64().unwrap_or(0);
+            if !resource_id(id)||rule.as_object().is_none_or(|o|o.len()!=2)||uids.len()!=list.len()||required==0||required>uids.len() as u64{return Err("invalid approval rule".into());}
+        }
+    }
     // Host resources opened through `resource-open`: file:NAME/device:NAME {path}, tcp:NAME {address}.
     let resources=match p.get("resources"){None=>&serde_json::Map::new(),Some(r)=>r.as_object().filter(|r|r.len()<=1000).ok_or("invalid resources")?};
     for (name,spec) in resources{
@@ -189,6 +199,23 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
             let status=if s.history(target)?.iter().any(|h|h["payload"]["_runtime_proposal"]==hash){"committed"}
                 else if s.get(target,None)?.0!=r["expected"].as_i64().unwrap_or(-1)||r["policy_generation"]!=json!(generation){"stale"}else{"pending"};
             out.push(json!({"proposal":hash,"target":target,"expected":r["expected"],"status":status}));
+        }
+        return Ok(json!(out));
+    }
+    if op=="proposal-pending"{
+        // Proposals this principal may approve: listed in the object's rule (root: objects without one).
+        let mut out=Vec::new();
+        for full in s.ids("runtime-proposal-")?{
+            let Some(hash)=full.strip_prefix("runtime-proposal-") else{continue;};
+            let (_,_,r)=s.get(&full,None)?;
+            let target=r["target"].as_str().ok_or("invalid proposal")?;
+            let rule=p["approvals"].get(target);
+            if !rule.map_or(admin,|x|x["approvers"].as_array().is_some_and(|l|l.contains(&json!(peer))))||r["uid"]==json!(peer)||!admin&&!allowed(&p,peer,target,"read",generation){continue;}
+            if s.history(target)?.iter().any(|h|h["payload"]["_runtime_proposal"]==hash)||s.get(target,None)?.0!=r["expected"].as_i64().unwrap_or(-1)||r["policy_generation"]!=json!(generation){continue;}
+            // Document payloads name their references: shown only if the approver can read them all.
+            let visible=admin||r["payload"]["refs"].as_array().is_none_or(|refs|refs.iter().all(|x|x["id"].as_str().is_some_and(|d|allowed(&p,peer,d,"read",generation))));
+            let approvals=s.get(&format!("runtime-approval-{hash}"),None).map_or(json!([]),|x|x.2["approvers"].clone());
+            out.push(json!({"proposal":hash,"target":target,"expected":r["expected"],"proposer":r["uid"],"payload":if visible{r["payload"].clone()}else{Value::Null},"approvals":approvals,"required":rule.map_or(json!(1),|x|x["required"].clone())}));
         }
         return Ok(json!(out));
     }
@@ -892,10 +919,13 @@ fn proposal(s:&mut Store,policy:&Value,generation:i64,peer:u32,op:&str,req:&Valu
         if s.authority(&key)?.is_none(){s.put(&key,"data",0,record,ADMIN)?;}
         return Ok(json!({"proposal":hash,"status":"pending"}));
     }
-    if peer!=0{return Err("denied".into());}
     let hash=req["proposal"].as_str().filter(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("denied")?;
     let (_,_,record)=s.get(&format!("runtime-proposal-{hash}"),None)?;
     let id=record["target"].as_str().ok_or("denied")?;
+    // Without a rule only root approves; with one, only listed approvers who can read the object.
+    let rule=policy["approvals"].get(id);
+    let listed=|r:&Value|r["approvers"].as_array().is_some_and(|l|l.contains(&json!(peer)));
+    if !rule.map_or(peer==0,listed)||peer!=0&&!allowed(policy,peer,id,"read",generation){return Err("denied".into());}
     let expected=record["expected"].as_i64().ok_or("denied")?;
     let (rev,kind,current)=s.get(id,None)?;
     let proposer=record["uid"].as_u64().ok_or("denied")? as u32;
@@ -908,13 +938,29 @@ fn proposal(s:&mut Store,policy:&Value,generation:i64,peer:u32,op:&str,req:&Valu
         [&current,&record["payload"]].iter().all(|doc|doc["refs"].as_array().is_some_and(|refs|refs.iter().all(|r|r["rev"].is_null()&&r["id"].as_str().is_some_and(|dst|allowed(&effective,proposer,dst,"read",generation)))))
     }else{true};
     let valid=matches!(target_kind,"data"|"document")&&kind==target_kind&&rev==expected&&record["policy_generation"]==generation&&deps_allowed&&allowed(&effective,proposer,id,"read",generation)&&allowed(&effective,proposer,id,"propose",generation);
-    if op=="proposal-review"{return Ok(json!({"status":if valid{"pending"}else{"stale"},"proposal":hash,"plan":record,"current":current,"head":s.head()?}));}
-    if !valid||req["head"]!=s.head()?{return Err("stale proposal".into());}
+    let approvals_key=format!("runtime-approval-{hash}");
+    let (approvals_rev,mut approvers)=match s.get(&approvals_key,None){Ok((r,_,v))=>(r,v["approvers"].as_array().cloned().unwrap_or_default()),Err(_)=>(0,Vec::new())};
+    if op=="proposal-review"{return Ok(json!({"status":if valid{"pending"}else{"stale"},"proposal":hash,"plan":record,"current":current,"head":s.head()?,"approvals":approvers,"required":rule.map(|r|r["required"].clone())}));}
     let mut next=record["payload"].clone();
-    // The approver (root) is the journal actor; the proposer is in the linked proposal record.
     next["_runtime_proposal"]=json!(hash);
-    let next_rev=s.put(id,target_kind,expected,next,&principal(peer))?;
-    Ok(json!({"status":"committed","proposal":hash,"rev":next_rev}))
+    let Some(rule)=rule else{
+        if !valid||req["head"]!=s.head()?{return Err("stale proposal".into());}
+        // The approver (root) is the journal actor; the proposer is in the linked proposal record.
+        let next_rev=s.put(id,target_kind,expected,next,&principal(peer))?;
+        return Ok(json!({"status":"committed","proposal":hash,"rev":next_rev}));
+    };
+    // The proposal binds the object revision and the policy generation: any change makes it stale.
+    if !valid{return Err("stale proposal".into());}
+    if peer==proposer{return Err("denied".into());}
+    if !approvers.contains(&json!(peer)){
+        approvers.push(json!(peer));
+        s.put(&approvals_key,"data",approvals_rev,json!({"proposal":hash,"approvers":approvers}),ADMIN)?;
+    }
+    let required=rule["required"].as_u64().ok_or("invalid rule")? as usize;
+    if approvers.len()<required{return Ok(json!({"status":"pending","proposal":hash,"approvals":approvers.len(),"required":required}));}
+    // Committed by the broker under the policy's rule; who approved is in runtime-approval-HASH.
+    let next_rev=s.put(id,target_kind,expected,next,ADMIN)?;
+    Ok(json!({"status":"committed","proposal":hash,"rev":next_rev,"approvals":approvers.len()}))
 }
 
 pub fn client(socket:&Path,request:&str)->Result<()>{

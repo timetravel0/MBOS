@@ -451,6 +451,24 @@ cleared). `user-list` shows users and open sessions; `runtime-session-log` (read
 `model-admin` `history`) records enrollments, logins, logouts, expiries and revocations, never
 tokens. A broker restart logs everyone out. While a page is open it polls every 2 s, which keeps the session alive.
 
+### Approvals by more than one person
+
+By default only the administrator console approves proposals. To require, for example, two of
+alice, bob and the local UID 61001 for changes to `contract`, add `approvals` to the policy:
+
+```sh
+mbos runtime '{"op":"policy-replace","expected":7,"policy":{"grants":[...],
+  "approvals":{"contract":{"required":2,"approvers":[62001,62002,61001]}}}}'
+```
+
+Approvers need a `read` grant on the object. They see the proposals waiting for them in "To
+approve" on the page (or `proposal-pending`) and approve with `proposal-approve`. The proposer
+cannot approve their own proposal, each approver counts once, and root approves only if listed.
+When enough approvals are recorded the broker commits the change (journal actor
+`runtime-admin`); who approved is in `runtime-approval-HASH`. Any change to the object or to the
+policy makes the proposal stale, including approvals already given. The administrator can still
+change the object directly or rewrite the policy: approvals constrain proposals, not root.
+
 Tests: host `cargo test --locked --test web gateway_only_forwards_to_the_broker`; Linux
 `sudo python3 tools/runtime_acceptance.py` (marker `MBOS RUNTIME WEB GATEWAY PASS`); guest
 `python3 boot/secure_smoke.py` (marker `MBOS SECURE WEB GATEWAY PASS`).

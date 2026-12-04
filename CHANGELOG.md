@@ -212,3 +212,9 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - First start generates a self-signed certificate for `localhost` and `127.0.0.1` (rcgen); the key is written 0600 in a 0700 directory and read as root before dropping to UID 61900. `MBOS WEB TLS SHA256` prints the fingerprint; an administrator certificate in the same directory replaces it.
 - The guest uses `/mnt/data/secure-tls`; `run.sh` prints the https URL. The `Origin` check follows the scheme.
 - Tests: `gateway_serves_tls_with_a_generated_pinned_certificate` (host), `MBOS WEB TLS PASS` (Linux, sessions now over HTTPS), `secure_smoke.py` pins the console fingerprint and checks plain HTTP is not served.
+
+## v0.4.x criterion 3: multi-authority approvals
+- Policy key `approvals`: per object, `required` and `approvers` (UIDs, 1–32, unique; required ≤ approvers). Objects without a rule keep root-only approval.
+- `proposal-approve` by a listed approver with read on the object records the approval in `runtime-approval-HASH`; at `required` distinct approvers (proposer excluded) the broker commits as `runtime-admin`. Proposals stay bound to the object revision and policy generation.
+- `proposal-pending` lists what a principal may approve; document payloads are hidden if they reference objects the approver cannot read. The page has a "To approve" section.
+- Covered by `MBOS MULTI-AUTHORITY APPROVAL PASS`.

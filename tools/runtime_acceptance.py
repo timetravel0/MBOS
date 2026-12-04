@@ -264,6 +264,50 @@ def main():
                 tokens=(first["session"],second,third)
                 assert not any(t in json.dumps(log) for t in tokens) and pw not in json.dumps(request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-user-alice"}}))
                 print("MBOS WEB SESSIONS PASS")
+                # v0.4.x criterion 3: two of {alice, bob, uid 61001} approve changes to "contract".
+                bob=request(sock,{"op":"user-create","user":"bob","uid":62002})["result"]["invite"]
+                bob=sweb("","session-enroll",user="bob",invite=bob,password="bob's long password")["result"]["session"]
+                alice=sweb("","session-login",user="alice",password=pw+"!")["result"]["session"]
+                assert request(sock,{"op":"create","id":"contract","expected":0,"payload":{"amount":100}})["ok"]
+                rule={"contract":{"required":2,"approvers":[62001,62002,61001]}}
+                for bad in ({"contract":{"required":3,"approvers":[1,1,2]}},{"contract":{"required":0,"approvers":[1]}},{"runtime-policy":{"required":1,"approvers":[1]}},{"contract":{"required":4,"approvers":[1,2,3]}}):
+                    gen=request(sock,{"op":"policy"})["result"]["generation"]
+                    assert not request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":grants,"approvals":bad}})["ok"],bad
+                g2=grants+[{"uid":u,"id":"contract","op":"read"} for u in (61001,61002,62001,62002)]+[{"uid":61001,"id":"contract","op":"propose"}]
+                def set_policy():
+                    gen=request(sock,{"op":"policy"})["result"]["generation"]
+                    assert request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":g2,"approvals":rule}})["ok"]
+                set_policy()
+                def submit(amount):
+                    rev=request(sock,{"op":"read","id":"contract"})["result"]["rev"]
+                    return as_uid(61001,sock,db,{"op":"proposal-submit","id":"contract","expected":rev,"payload":{"amount":amount}})["response"]["result"]["proposal"]
+                prop=submit(200)
+                assert not request(sock,{"op":"proposal-review","proposal":prop})["ok"] # root is not a listed approver
+                assert not request(sock,{"op":"proposal-approve","proposal":prop,"head":"0"*64})["ok"]
+                assert not as_uid(61001,sock,db,{"op":"proposal-approve","proposal":prop})["response"]["ok"] # not one's own
+                assert not as_uid(61002,sock,db,{"op":"proposal-approve","proposal":prop})["response"]["ok"] # can read, not listed
+                todo=sweb(alice,"proposal-pending")["result"]
+                assert [(x["proposal"],x["payload"],x["approvals"],x["required"]) for x in todo]==[(prop,{"amount":200},[],2)],todo
+                assert sweb(alice,"proposal-approve",proposal=prop)["result"]=={"status":"pending","proposal":prop,"approvals":1,"required":2}
+                assert sweb(alice,"proposal-approve",proposal=prop)["result"]["approvals"]==1 # counts once
+                assert request(sock,{"op":"read","id":"contract"})["result"]["payload"]=={"amount":100}
+                done=sweb(bob,"proposal-approve",proposal=prop)["result"]
+                assert done["status"]=="committed" and done["approvals"]==2,done
+                last=request(sock,{"op":"history","id":"contract"})["result"][-1]
+                assert last["payload"]["amount"]==200 and last["actor"]=="runtime-admin" and last["payload"]["_runtime_proposal"]==prop,last
+                who=request(sock,{"op":"model-admin","request":{"op":"get","id":f"runtime-approval-{prop}"}})["result"]
+                assert who[2]["approvers"]==[62001,62002],who # get returns [rev, kind, payload]
+                assert sweb(alice,"proposal-pending")["result"]==[]
+                # Stale after a direct change to the object, and after a policy change.
+                prop=submit(300);sweb(alice,"proposal-approve",proposal=prop)
+                rev=request(sock,{"op":"read","id":"contract"})["result"]["rev"]
+                assert request(sock,{"op":"write","id":"contract","expected":rev,"payload":{"amount":150}})["ok"]
+                assert not sweb(bob,"proposal-approve",proposal=prop)["ok"]
+                prop=submit(400);sweb(alice,"proposal-approve",proposal=prop)
+                set_policy()
+                assert not sweb(bob,"proposal-approve",proposal=prop)["ok"]
+                assert request(sock,{"op":"read","id":"contract"})["result"]["payload"]=={"amount":150}
+                print("MBOS MULTI-AUTHORITY APPROVAL PASS")
             finally:
                 gw.terminate();gw.wait(timeout=5)
             # T-08 / v0.4 criterion 1: a stalling client must not block others.

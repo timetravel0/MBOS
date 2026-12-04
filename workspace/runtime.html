@@ -23,9 +23,10 @@ pre{white-space:pre-wrap;background:#f1f3f6;padding:8px;border-radius:6px;min-he
 <section><h2>Services <small>(desired / observed, from the journal)</small></h2><table><thead><tr><th>Service</th><th>Desired</th><th>Observed</th><th>Rev</th></tr></thead><tbody id="services"></tbody></table><p id="servicesNote"></p></section>
 <section><h2>My capabilities</h2><table><tbody id="caps"></tbody></table></section>
 <section><h2>Objects I can read</h2><table><tbody id="objects"></tbody></table><pre id="object"></pre></section>
-<section><h2>Propose a change</h2><p>Approval stays on the administrator console.</p>
+<section><h2>Propose a change</h2><p>Approved by the administrator console, or by the approvers the policy lists for that object.</p>
 <input id="pid" placeholder="object id"><input id="pexp" placeholder="expected revision" inputmode="numeric">
 <textarea id="pbody" rows="3" placeholder='data: {"value":1} · document: new text'></textarea><button id="propose">Submit proposal</button><pre id="presult"></pre></section>
+<section><h2>To approve</h2><table><thead><tr><th>Object</th><th>Proposed by</th><th>Change</th><th>Approvals</th><th></th></tr></thead><tbody id="pending"></tbody></table><pre id="aresult"></pre></section>
 <section><h2>My proposals</h2><table><thead><tr><th>Object</th><th>Based on rev</th><th>Status</th></tr></thead><tbody id="proposals"></tbody></table></section>
 </main>
 <script>
@@ -43,14 +44,17 @@ async function load(){
   const me=await call("identity");$("who").textContent=(me.user?me.user+", ":"")+"uid "+me.uid+" (policy generation "+me.policy_generation+")";
   rows($("caps"),(await call("my-capabilities")).map(g=>[text("td",g.op),text("td",g.id)]));
   rows($("objects"),(await call("list")).map(o=>{const td=document.createElement("td"),b=text("button","open"),h=text("button","history");b.onclick=()=>open(o.id,o.kind);h.onclick=()=>history(o.id);td.append(b," ",h);return [text("td",o.id),text("td",o.kind),td]}));
-  await services();await proposals()}
+  await services();await proposals();await pending()}
+async function pending(){try{rows($("pending"),(await call("proposal-pending")).map(p=>{const b=text("button","approve"),td=document.createElement("td");
+  b.onclick=async()=>{try{$("aresult").textContent=JSON.stringify(await call("proposal-approve",{proposal:p.proposal}),null,2)}catch(e){$("aresult").textContent=e.message}pending();proposals()};td.append(b);
+  return [text("td",p.target),text("td","uid "+p.proposer),text("td",p.payload===null?"(references you cannot read)":JSON.stringify(p.payload.text??p.payload)),text("td",p.approvals.length+" / "+p.required),td]}))}catch(e){}}
 async function proposals(){try{rows($("proposals"),(await call("proposal-mine")).map(p=>[text("td",p.target),text("td",p.expected),text("td",p.status,p.status==="committed"?"running":p.status==="stale"?"failed":"blocked")]))}catch(e){}}
 async function history(id){try{$("object").textContent=(await call("history",{id})).map(r=>`rev ${r.rev} · ${r.actor} · ${new Date(r.ts).toLocaleString()}`+(r.payload?" · "+JSON.stringify(r.payload):"")).join("\n")}catch(e){$("object").textContent=e.message}}
 async function open(id,kind){try{const v=kind==="document"?(await call("render",{id})).text:JSON.stringify(await call("read",{id}),null,2);$("object").textContent=v}catch(e){$("object").textContent=e.message}}
 let timer=null;
 async function start(t){token=t;$("loginError").textContent="";try{await load()}catch(e){token="";$("loginError").textContent=e.message;return}
   $("login").classList.add("hidden");$("app").classList.remove("hidden");$("logout").classList.remove("hidden");
-  timer=setInterval(async()=>{try{await call("identity")}catch(e){return stop("Session ended: log in again.")}services();proposals()},2000)}
+  timer=setInterval(async()=>{try{await call("identity")}catch(e){return stop("Session ended: log in again.")}services();proposals();pending()},2000)}
 function stop(msg){clearInterval(timer);token="";$("app").classList.add("hidden");$("logout").classList.add("hidden");$("login").classList.remove("hidden");$("loginError").textContent=msg||""}
 async function session(op,args){try{const s=await call(op,args);await start(s.session)}catch(e){$("loginError").textContent=e.message==="Denied by the broker"?"Wrong user name, password or invite code.":e.message}}
 $("signin").onclick=()=>session("session-login",{user:$("user").value.trim(),password:$("password").value});
