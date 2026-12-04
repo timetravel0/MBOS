@@ -69,7 +69,7 @@ fn handle(s:&mut TcpStream,db:&str,token:&str)->Result<()>{
     let result=(||->Result<Value>{
         let payload:Value=serde_json::from_slice(&r.body)?;
         let mut store=Store::open(db)?;
-        dispatch(&mut store,&payload)
+        mbos::model_api::dispatch(&mut store,&payload,"local")
     })();
     match result{Ok(v)=>answer(s,200,v)?,Err(e)=>{
         let msg=e.to_string();
@@ -79,23 +79,3 @@ fn handle(s:&mut TcpStream,db:&str,token:&str)->Result<()>{
     Ok(())
 }
 
-fn dispatch(s:&mut Store,p:&Value)->Result<Value>{
-    let str_arg=|key:&str|p[key].as_str().ok_or_else(||format!("Missing {key}"));
-    let rev=||p["expected"].as_i64().ok_or("Missing expected revision");
-    // Single local actor. The browser never chooses actor identity.
-    let actor="local";
-    Ok(match str_arg("op")?{
-        "list"=>s.list()?,
-        "get"=>json!(s.get(str_arg("id")?,p["revision"].as_i64())?),
-        "put"=>json!(s.put(str_arg("id")?,str_arg("kind")?,rev()?,p["payload"].clone(),actor)?),
-        "template"=>json!(s.put(str_arg("id")?,"document",rev()?,mbos::template_payload(str_arg("text")?)?,actor)?),
-        "resolve"=>s.resolve_at(str_arg("id")?,p["baseline"].as_str())?,
-        "impact"=>json!(s.impact(str_arg("id")?)?),
-        "history"=>json!(s.history(str_arg("id")?)?),
-        "baselines"=>s.list_baselines()?,
-        "baseline"=>s.baseline(str_arg("name")?,actor)?,
-        "restore"=>json!(s.restore(str_arg("id")?,p["revision"].as_i64().ok_or("Missing restore revision")?,rev()?,actor)?),
-        "verify"=>s.verify()?,
-        _=>return Err("Unknown operation".into()),
-    })
-}

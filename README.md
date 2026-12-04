@@ -135,7 +135,21 @@ Open http://127.0.0.1:8080 on the host. Copy the temporary token printed after M
 
 The interface is a dependency-free responsive HTML/CSS/JS prototype served by the Rust core. The model API accepts only explicit operations and expected revisions. The browser never accesses SQLite or chooses its actor. One local actor, ephemeral 256-bit token, same-origin checks, bounded HTTP requests, no CORS, no LAN binding. HTTP is unencrypted and intended only for a trusted local host. Do not forward the port or expose it to the LAN. This is not production authentication; multiuser identities, sessions, TLS, rate limiting and authorization policies are future gates. For offline boot use `MBOS_WEB=0 bash run.sh`; change the local port with MBOS_WEB_PORT=8081.
 
-Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected marker MBOS WEB GUEST PASS. Browser manual acceptance as above; no browser automation yet. Existing ModelFS and boot regression tests remain mandatory. Candidate CI pending.
+Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected marker MBOS WEB GUEST PASS. Browser manual acceptance as above; no browser automation yet. Existing ModelFS and boot regression tests remain mandatory. Host and QEMU API verified at e464f40: [host run 19](https://github.com/timetravel0/MBOS/actions/runs/47267793345), [boot run 13](https://github.com/timetravel0/MBOS/actions/runs/47267793344).
+
+## v0.2.1 candidate — browser acceptance and portability
+
+The Model API now lives in src/model_api.rs, independent of the HTTP transport, but still relies on Store/SQLite. Actor is supplied by the trusted caller, never the JSON request. Host test: `cargo test --locked --test model_api`. Browser test (Linux, Python 3 and Chromium prerequisites):
+
+```sh
+cargo build --locked
+python3 -m venv /tmp/mbos-browser
+/tmp/mbos-browser/bin/pip install playwright==1.51.0
+/tmp/mbos-browser/bin/python -m playwright install --with-deps chromium
+/tmp/mbos-browser/bin/python workspace/browser_test.py
+```
+
+Expected MBOS BROWSER PASS: login, create and edit data, insert a document reference, save, update source, observe new resolved text, mobile-width layout and verify journal. CI pending for this candidate. LAN remains disabled. Independent kernel design and staged acceptance gates are in [ADR-0009](docs/adr/0009-kernel-independence.md).
 
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)

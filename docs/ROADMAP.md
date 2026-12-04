@@ -7,14 +7,14 @@
 - v0.1.3: consistent file projections, guided workspace and verified backups; evaluate live model filesystem.
 - v0.1.4: model-native documents with inline live/pinned references and plain-text/file rendering; live filesystem remains separate.
 - v0.1.5: read-only live Linux FUSE ModelFS; write-back remains gated on transaction semantics.
-- v0.2.0: local graphical Workspace and allowlisted model API (candidate).
-- v0.2.1: browser end-to-end verification and UX polish.
+- v0.2.0: local graphical Workspace and allowlisted model API (host and QEMU CI verified at e464f40).
+- v0.2.1: browser end-to-end verification, transport-independent Model API and UX polish (candidate).
 - v0.2.2: authenticated LAN mode with TLS, sessions, actor mapping and policy checks; no LAN exposure before these gates.
 - v0.2.3+: export/import, evidence links, relationship graph and system management.
 - v0.3: workspace editor and impact views. Static read-only file view (`render`) implemented early on branch `asot-core`; a live FUSE view with write-back through `put` is the next candidate.
 - v0.4: constrained executable behavior and reconciliation.
 - v0.5: agent adapters, provenance and approval boundaries.
-- v0.6: independent x86-64 boot experiment in QEMU, portable core integration.
+- v0.6: independent x86-64 kernel research track, staged conformance against Linux-backed model services; see ADR-0009.
 - v1.0: research release contingent on measured acceptance criteria.
 
 No dates or performance guarantees. Compare with plain files plus Git for task completion, stale references and recovery correctness before expanding scope.

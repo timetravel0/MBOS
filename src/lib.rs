@@ -4,6 +4,8 @@
 //! (`revisions`, `refs`, `baselines`) is a projection derived from it by [`apply`] and can be
 //! rebuilt from scratch with [`Store::replay`].
 
+pub mod model_api;
+
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

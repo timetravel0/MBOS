@@ -64,3 +64,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Rust allowlisted Model API, temporary console token, local-only QEMU port forwarding and offline mode.
 - Responsive browser UI: object editor, template editor with reference picker, preview, impact, history/restore, baselines and journal verify.
 - Host and real guest HTTP acceptance tests; no LAN exposure or multiuser claim. CI pending.
+
+## Step 10 — Browser acceptance and kernel portability (candidate)
+- Extract transport-independent API with caller-supplied actor; add authority regression test.
+- Add Chromium browser acceptance, fix reference-picker asynchronous selection race.
+- Record staged dedicated-kernel direction in ADR-0009. No kernel implementation yet; CI pending.

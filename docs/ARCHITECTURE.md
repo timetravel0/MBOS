@@ -26,3 +26,6 @@ The v0.1.1 appliance uses a Linux kernel, BusyBox initramfs and statically linke
 
 ## Representations (implemented)
 `render` projects the model into a read-only directory: data as JSON, documents as Markdown with resolved references, plus a manifest tying every file to a revision, authority and journal digest. Files are a representation, never a source of truth ([ADR-0006](adr/0006-file-projection.md)). A live FUSE view is the planned successor.
+
+## Kernel portability
+The model API dispatch is separated from the HTTP adapter in src/model_api.rs. It still uses Store and SQLite. See [ADR-0009](adr/0009-kernel-independence.md) for staged platform boundaries and independent kernel acceptance gates.

@@ -5,9 +5,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Browser acceptance
+        run: |
+          cargo build --locked
+          python3 -m venv /tmp/mbos-browser
+          /tmp/mbos-browser/bin/pip install playwright==1.51.0
+          /tmp/mbos-browser/bin/python -m playwright install --with-deps chromium
+          /tmp/mbos-browser/bin/python workspace/browser_test.py
