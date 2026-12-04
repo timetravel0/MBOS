@@ -59,3 +59,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Read-only FUSE 3 mount /model, per-open snapshots, direct I/O and disabled lookup caches.
 - Engine-only resolution with no shell interpolation; optional mount and clean unmount.
 - Engine and actual guest mount tests; CI pending. No database schema change.
+
+## Step 9 — Local graphical Workspace candidate
+- Rust allowlisted Model API, temporary console token, local-only QEMU port forwarding and offline mode.
+- Responsive browser UI: object editor, template editor with reference picker, preview, impact, history/restore, baselines and journal verify.
+- Host and real guest HTTP acceptance tests; no LAN exposure or multiuser claim. CI pending.

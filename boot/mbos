@@ -64,6 +64,6 @@ demo)
     mbos-core "$D" impact budget
     echo "MBOS DEMO OK: $D"
     ;;
-shutdown) if grep -q ' /model ' /proc/mounts; then umount /model; fi; sync; umount /mnt/data; poweroff -f ;;
+shutdown) if [ -f /run/mbos-web.pid ]; then kill "$(cat /run/mbos-web.pid)" 2>/dev/null || true; sleep 1; fi; if grep -q ' /model ' /proc/mounts; then umount /model; fi; sync; umount /mnt/data; poweroff -f ;;
 *) exec mbos-core "$DB" "$@" ;;
 esac

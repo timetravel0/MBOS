@@ -1,3 +1,4 @@
+mod web;
 use mbos::{Result, Store};
 use serde_json::{json, Value};
 
@@ -8,6 +9,7 @@ fn run()->Result<()> {
         println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay. See README for arguments.");
         return Ok(());
     }
+    if arg(1)?=="serve" { return web::serve(arg(0)?,arg(2)?); }
     let mut store=Store::open(arg(0)?)?;
     // ponytail: declared identity, not authenticated; replace with OS user or keys when R-010 needs real security.
     let actor=std::env::var("MBOS_ACTOR").unwrap_or_else(|_|"local".into());

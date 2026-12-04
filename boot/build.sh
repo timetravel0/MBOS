@@ -17,7 +17,7 @@ if [[ -d /lib/modules/$KREL ]]; then
     mkdir -p "$ROOT/lib/modules"
     MODROOT="/lib/modules/$KREL"
     mkdir -p "$ROOT$MODROOT"
-    for module in virtio_pci virtio_blk ext4 fuse; do
+    for module in virtio_pci virtio_blk ext4 fuse virtio_net; do
         deps=$(modprobe --set-version "$KREL" --show-depends "$module") || { echo "Cannot resolve $module for $KREL"; exit 1; }
         while read -r action path rest; do
             [[ "$action" == insmod ]] || continue
@@ -35,7 +35,7 @@ if [[ -d /lib/modules/$KREL ]]; then
     find "$ROOT$MODROOT" -type f -name "*.ko.xz" -exec unxz {} +
     depmod -b "$ROOT" "$KREL"
 fi
-for app in ln rm mktemp modprobe sh mount umount mkdir cat echo sleep poweroff sync ls touch mdev grep printf basename; do ln -s busybox "$ROOT/bin/$app"; done
+for app in ip kill ln rm mktemp modprobe sh mount umount mkdir cat echo sleep poweroff sync ls touch mdev grep printf basename; do ln -s busybox "$ROOT/bin/$app"; done
 cp target/x86_64-unknown-linux-musl/release/mbos "$ROOT/bin/mbos-core"
 if readelf -l "$ROOT/bin/mbos-core" | grep -q 'Requesting program interpreter'; then echo "MBOS must be statically linked"; exit 1; fi
 # Build the small FUSE adapter against the host libfuse3; copy its exact runtime ABI.

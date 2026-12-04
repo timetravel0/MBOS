@@ -120,7 +120,22 @@ mbos shutdown
 
 Expected: first read shows Live 50; frozen 50, second read Live 60; frozen 50. File writes fail with a read-only filesystem error. `/model/price.json` contains latest data. No explicit render is needed. Each open holds a private byte snapshot; a subsequent open observes the new committed state. Directory is flat, Linux-only and read-only. Do not use ModelFS as an authentication boundary; guest is privileged. ModelFS invokes the core per operation; 16 MiB per request limit, not optimized for bulk data. A single file read is consistent; multiple file opens are not a workspace-wide transaction. Use render with a baseline for frozen multi-file exports. No schema change. Mount is opt-in; unmount before shutdown.
 
-Build prerequisites now include libfuse3-dev, fuse3 and pkg-config. `cargo test --locked --test model_files` validates the engine view; `python3 boot/smoke.py` additionally mounts the actual kernel FUSE filesystem, checks live updates, rejects direct writes and reboots. New candidate CI is pending.
+Build prerequisites now include libfuse3-dev, fuse3 and pkg-config. `cargo test --locked --test model_files` validates the engine view; `python3 boot/smoke.py` additionally mounts the actual kernel FUSE filesystem, checks live updates, rejects direct writes and reboots. Verified v0.1.5 at 3ed5030: [host run 18](https://github.com/timetravel0/MBOS/actions/runs/47266095305), [boot run 12](https://github.com/timetravel0/MBOS/actions/runs/47266095310).
+
+## v0.2.0 candidate — Local Graphical Workspace
+
+After candidate CI succeeds, download the corresponding boot artifact and extract all four files. On Ubuntu with QEMU and e2fsprogs installed:
+
+```sh
+sha256sum -c SHA256SUMS
+bash run.sh
+```
+
+Open http://127.0.0.1:8080 on the host. Copy the temporary token printed after MBOS WEB READY in the guest console into the login dialog. Create a Data object called budget with amount 50, then a Document called report. Enable template mode and insert a live reference to budget.amount. Save, change budget to 60, and refresh the report preview. Create a baseline, inspect history and impact, and verify the journal. Shut down via the guest console using `mbos shutdown`.
+
+The interface is a dependency-free responsive HTML/CSS/JS prototype served by the Rust core. The model API accepts only explicit operations and expected revisions. The browser never accesses SQLite or chooses its actor. One local actor, ephemeral 256-bit token, same-origin checks, bounded HTTP requests, no CORS, no LAN binding. HTTP is unencrypted and intended only for a trusted local host. Do not forward the port or expose it to the LAN. This is not production authentication; multiuser identities, sessions, TLS, rate limiting and authorization policies are future gates. For offline boot use `MBOS_WEB=0 bash run.sh`; change the local port with MBOS_WEB_PORT=8081.
+
+Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected marker MBOS WEB GUEST PASS. Browser manual acceptance as above; no browser automation yet. Existing ModelFS and boot regression tests remain mandatory. Candidate CI pending.
 
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)

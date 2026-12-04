@@ -17,7 +17,16 @@ if [[ ! -e "$DISK" ]]; then
     trap - EXIT
 fi
 [[ -f "$DISK" && ! -L "$DISK" ]] || { echo "Data disk must be a regular file"; exit 1; }
-exec qemu-system-x86_64 -machine q35 -cpu max -m "${MBOS_RAM:-512}" -smp 2 -nographic -no-reboot -nic none \
+NET=(-nic none)
+EXTRA=""
+if [[ ${MBOS_WEB:-1} == 1 ]]; then
+    PORT=${MBOS_WEB_PORT:-8080}
+    [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((10#$PORT >= 1024 && 10#$PORT <= 65535)) || { echo "Invalid web port"; exit 1; }
+    NET=(-nic "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$PORT-:8080")
+    EXTRA="mbos.web=1"
+    echo "Workspace URL: http://127.0.0.1:$PORT (console token required)"
+fi
+exec qemu-system-x86_64 -machine q35 -cpu max -m "${MBOS_RAM:-512}" -smp 2 -nographic -no-reboot "${NET[@]}" \
     -kernel vmlinuz -initrd initramfs.cpio.gz \
-    -append 'console=ttyS0 rdinit=/init panic=-1' \
+    -append "console=ttyS0 rdinit=/init panic=-1 $EXTRA" \
     -drive "file=$DISK,format=raw,if=virtio"
