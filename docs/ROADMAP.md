@@ -25,7 +25,7 @@ and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/4729
 | v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Open | Done: `acceptance_v03` (ten documents), browser import review (`browser_test.py`). Missing: a guest test of semantic operations (`web_smoke.py` covers put/template/resolve/verify only) and an automated test that the agent token is denied writes (enforced in `src/web.rs`, untested; earlier listed as done by mistake). Live AI acceptance moved to v0.5 |
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Open | Done: [threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Missing: CI evidence at the commit that adds the threat model. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
-| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 0 of 5 criteria done |
+| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 0 of 6 criteria done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
@@ -40,11 +40,12 @@ and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/4729
 | 3 | Policy enforcement and revocation | R-020, R-022 | Open | Revocation on next request; grants re-checked on replay (ADR-0018); app without grants observed as `denied` | Crash during a policy update (R-022) |
 | 4 | Desired/observed service reconciliation | R-025 | Open | Dependency DAG, real start/stop, state after broker restart | Full [ASC-08](ASOT_CHALLENGE_SUITE.md#asc-08--self-modelling-os) fixture: configuration C with impact preview, injected restart failure recorded in the journal, safe retry, D unaffected. "Observed" today means process alive, not healthy |
 | 5 | Hostile-process ASC-08 gate | R-021 | Open | Another UID cannot read the database file | Hostile workload attempting bypass via filesystem, IPC, network and devices, denied |
+| 6 | Minimal OS differentiation check | R-025, [ADR-0012 gate](adr/0012-secure-model-native-os.md#os-differentiation-gate) | Not started | — | The ASC-08 scenario implemented twice: MBOS, and systemd units + Linux permissions + scripts configured with equal care (not a weak baseline). Measure: how many places define the same policy, which bypass attempts are denied, steps to recover after the injected failure. The result is accepted either way; if MBOS is not measurably better, revisit the differentiator before v0.6. The full comparison (realistic stack, overhead, all ten scenarios) stays in v1.0 |
 
 Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every criterion is tested against; criterion 5 follows its hostile-process plan. Proposed order: (a) ASC-08 fixture → criterion 4; (b) crash during policy update → criterion 3;
 (c) concurrent broker with per-connection limits and `libc` → criterion 1; (d) real sandbox, first
 used by the document parser, talking only to the broker → criterion 2 and R-023; (e) hostile-process
-bypass suite → criterion 5. Critical path: (d) → (e).
+bypass suite → criterion 5; (f) systemd comparison on the ASC-08 fixture → criterion 6. Critical path: (d) → (e).
 
 ## Open decisions (owner)
 
