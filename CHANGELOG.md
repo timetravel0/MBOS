@@ -142,3 +142,6 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## v0.3 RC missing tests
 - `tests/web.rs` `agent_token_is_read_and_preview_only`: the agent token can list, get, read semantic context, trace and preview an import, but put, template, restore, baseline, what-if and import-commit (even of its own previewed plan) are refused, and the journal head is unchanged.
 - `boot/web_smoke.py` now exercises semantic operations inside the guest VM: semantic context, import preview, agent-token denial, reviewed import commit, live render of the imported template, impact and trace. New marker `MBOS WEB GUEST SEMANTIC PASS`.
+
+## Roadmap: web interface to the runtime in v0.4
+- New v0.4 criterion 7: a loopback-only web gateway running as a non-root principal, using the broker like any client, showing services, applications, capabilities, granted objects, history and proposals, and submitting proposals; approval stays on the administrator console. Requires read-only observation grants in the broker and a threat model update. Recorded as owner decision 3.
