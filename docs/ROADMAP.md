@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `448494f` on `master`.
-Latest evidence: [verification run 47305535860](https://github.com/timetravel0/MBOS/actions/runs/47305535860)
-and [boot run 47305535880](https://github.com/timetravel0/MBOS/actions/runs/47305535880), all steps green.
+Last updated at commit `21450a9` on `master`.
+Latest evidence: [verification run 47309946477](https://github.com/timetravel0/MBOS/actions/runs/47309946477)
+and [boot run 47309946383](https://github.com/timetravel0/MBOS/actions/runs/47309946383), all steps green.
 
 ## Milestones
 
@@ -25,7 +25,7 @@ and [boot run 47305535880](https://github.com/timetravel0/MBOS/actions/runs/4730
 | v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Done | Latest evidence above. Host: `acceptance_v03` (ten documents), `agent_token_is_read_and_preview_only`. Guest: `web_smoke.py` marker `MBOS WEB GUEST SEMANTIC PASS` (semantic context, reviewed import, live render, impact, trace, agent denial). Browser: `browser_test.py` import review. Live AI acceptance moved to v0.5 |
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
-| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 1 of 7 criteria done (4) |
+| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 1 of 7 criteria done (4); 7 nearly done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
@@ -41,12 +41,12 @@ and [boot run 47305535880](https://github.com/timetravel0/MBOS/actions/runs/4730
 | 4 | Desired/observed service reconciliation | R-025 | Done | Commit `c76f8f3`: [verification run 47304428745](https://github.com/timetravel0/MBOS/actions/runs/47304428745), marker `MBOS ASC-08 PASS` in `runtime_acceptance.py`. Configuration C changed only through a reviewed preview listing services and documents; unreviewed change refused; injected real restart failure recorded in the journal (`runtime-observed-A`); no restart loop; explicit retry; fixed C restores A; no change recorded for D. Observed state requires a health probe | — |
 | 5 | Hostile-process ASC-08 gate | R-021 | Open | Another UID cannot read the database file | Hostile workload attempting bypass via filesystem, IPC, network and devices, denied: the [hostile-process plan](THREAT_MODEL.md#hostile-process-acceptance-plan-v04-criterion-5) lists the attempts |
 | 6 | Minimal OS differentiation check | R-025, [ADR-0012 gate](adr/0012-secure-model-native-os.md#os-differentiation-gate) | Not started | — | The ASC-08 scenario implemented twice: MBOS, and systemd units + Linux permissions + scripts configured with equal care (not a weak baseline). Measure: how many places define the same policy, which bypass attempts are denied, steps to recover after the injected failure. The result is accepted either way; if MBOS is not measurably better, revisit the differentiator before v0.6. The full comparison (realistic stack, overhead, all ten scenarios) stays in v1.0 |
-| 7 | Web interface to the runtime through a non-root gateway principal | R-020, R-026 | Not started | — | A loopback-only web gateway running under its own UID (for example `uid:61900`) and using the broker socket like any other client; browser login with an ephemeral token as in the development Workspace. It shows what its grants allow: services and applications (desired and observed), its capabilities, granted objects and documents, their history, and proposals. It can submit proposals; approval stays on the administrator console. Needs a broker change: `service-*`, `app-*` and `policy` are root-only today, so add read-only observation behind an explicit grant. Update the [threat model](THREAT_MODEL.md) with the new boundary (browser ↔ gateway: token theft, cross-origin requests, gateway compromise limited to its grants) and its negative tests. No LAN, TLS or multi-user sessions: those stay in v0.4.x |
+| 7 | Web interface to the runtime through a non-root gateway principal | R-020, R-026 | Open | Commit `21450a9`: [verification run 47309946477](https://github.com/timetravel0/MBOS/actions/runs/47309946477) (`MBOS RUNTIME WEB GATEWAY PASS`: gateway process is UID 61900, denied before grant, only reads after it, writes/admin ops denied) and [boot run 47309946383](https://github.com/timetravel0/MBOS/actions/runs/47309946383) (`MBOS SECURE WEB GATEWAY PASS`: browser → guest gateway → broker, grant on the console). Page shows services desired/observed live, capabilities, readable objects and documents, submits proposals. `runtime-services` read grant for observation only. Threat model TB-8, T-23…T-26 | Object history in the page (restricted clients have no history capability yet, see T-16) and a view of submitted proposals and their status. No LAN, TLS or multi-user sessions: v0.4.x |
 
 Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every criterion is tested against; criterion 5 follows its hostile-process plan.
 
-Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) web gateway, first showing ASC-08, then growing
-with each later step → criterion 7; (c) crash during policy update → criterion 3; (d) concurrent broker
+Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) web gateway → criterion 7 (history and proposal views left), then growing
+with each later step; (c) crash during policy update → criterion 3; (d) concurrent broker
 with per-connection limits and `libc` → criterion 1 (also needed once the gateway shares the broker);
 (e) real sandbox, first used by the document parser, talking only to the broker → criterion 2 and
 R-023; (f) hostile-process bypass suite, including the gateway → criterion 5; (g) systemd comparison on

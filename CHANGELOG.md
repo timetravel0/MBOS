@@ -165,3 +165,4 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Broker: grant `{"uid":N,"id":"runtime-services","op":"read"}` allows `service-observe` only; any other op on that pseudo-resource is refused.
 - Secure boot: `MBOS_SECURE=1 MBOS_WEB=1` starts the gateway as UID 61900, forwarded from host loopback only. Threat model: TB-8, ADV-6, T-23…T-26.
 - Tests: `gateway_only_forwards_to_the_broker` (host), `MBOS RUNTIME WEB GATEWAY PASS` (Linux broker), `MBOS SECURE WEB GATEWAY PASS` (guest VM).
+- Fixes found by the guest test: `policy-replace` now accepts the `runtime-services` pseudo-resource; guest `/` and `/run` are 0755 (the initramfs root was 0700, so no non-root process could work in the guest).
