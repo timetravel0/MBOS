@@ -21,3 +21,5 @@ v0.3 candidate is experimental; no production security or independent kernel
 claim. Dedicated kernel remains a parallel research track after defining portable
 resource/capability contracts. Linux support continues until selected runtime
 and security parity is proven. No schedule or performance guarantees.
+
+First v0.3.x runtime increment: UID-authenticated local broker, protected dedicated store and policy-generation read/write checks. Next: isolated service account and workload runner, secure semantic projection, dependency-aware service lifecycle and observed-state reconciliation; ASC-08 remains open.

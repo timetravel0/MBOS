@@ -24,3 +24,5 @@ See [ADR-0012](adr/0012-secure-model-native-os.md). Every change affecting a tru
 | Supply chain | Locked dependencies, SBOM, signed release, vulnerability review | altered artifact rejected |
 
 Current prototype gaps: declared actor is not authenticated; local token scopes are not object-level read isolation; root/host administrator and direct DB access are outside current enforcement; no verified boot, cryptographic principal signatures, authenticated external checkpoint, or production LAN. Keep experimental local status until remedied. No security bypass claims based only on passing unit tests.
+
+Reference monitor candidate: dedicated local AF_UNIX broker, kernel UID credentials, protected storage, journaled grants and revocation on next request. See ADR-0013 for exact threat scope. Legacy semantic workspace remains experimental and separate; not yet complete mediation of MBOS resources.

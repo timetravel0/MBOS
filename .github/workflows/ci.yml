@@ -11,6 +11,10 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Linux reference monitor acceptance
+        run: |
+          cargo build --locked
+          sudo python3 tools/runtime_acceptance.py
       - name: Document extraction fixtures
         run: |
           python3 tools/test_document_extract.py

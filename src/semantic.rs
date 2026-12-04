@@ -50,7 +50,8 @@ pub(crate) fn trace(c:&Connection,id:&str,baseline:Option<&str>,limit:usize)->Re
         let mut links:Vec<(&str,&str,Option<i64>,&str)>=crate::doc_refs(&kind,&p).into_iter().map(|(t,f,r)|(t,f,r,"field")).collect();
         links.extend(crate::ontology::edges(&kind,&p).into_iter().map(|(t,f,r)|(t,f,r,"semantic")));
         if kind=="document"{if let Some(a)=p["source_artifact"].as_str(){links.push((a,"source",Some(1),"provenance"));}}
-        if kind=="import_receipt"{if let Some(a)=p["source_artifact"].as_str(){links.push((a,"source",Some(1),"provenance"));}if let Some(d)=p["plan"]["document_id"].as_str(){links.push((d,"generated",p["document_rev"].as_i64(),"provenance"));}for r in p["revisions"].as_array().into_iter().flatten(){links.push((string(r,"id")?,"imported",r["rev"].as_i64(),"provenance"));}}
+        if kind=="import_receipt"{if let Some(a)=p["source_artifact"].as_str(){links.push((a,"source",Some(1),"provenance"));}
+        if let Some(d)=p["plan"]["document_id"].as_str(){links.push((d,"generated",p["document_rev"].as_i64(),"provenance"));}for r in p["revisions"].as_array().into_iter().flatten(){links.push((string(r,"id")?,"imported",r["rev"].as_i64(),"provenance"));}}
         for (target,label,pin,edge_kind) in links{
             let target_rev=pin.or_else(||manifest.get(target).copied()).ok_or("trace target absent")?;
             if pin.is_some(){pending.push_back((target.to_owned(),target_rev));}
@@ -73,7 +74,8 @@ pub(crate) fn trace(c:&Connection,id:&str,baseline:Option<&str>,limit:usize)->Re
         for i in adjacency.get(&node).into_iter().flatten(){
             let e=&edges[*i];selected.insert(*i);
             let a=endpoint(e,"source","source_rev");let b=endpoint(e,"target","target_rev");
-            if !visited.contains(&a){queue.push_back(a);}if !visited.contains(&b){queue.push_back(b);}
+            if !visited.contains(&a){queue.push_back(a);}
+            if !visited.contains(&b){queue.push_back(b);}
         }
     }
     let nodes:Vec<_>=visited.iter().map(|(i,r)|json!({"id":i,"rev":r})).collect();

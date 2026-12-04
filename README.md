@@ -304,6 +304,23 @@ promotion requires live client acceptance and mixed-format quality evaluation.
 See updated roadmap for remaining gates; do not treat this candidate as
 full ASC-10 compliance or production multiuser security.
 
+## Secure runtime candidate (Linux, isolated test VM only)
+
+```sh
+cargo build --locked
+sudo python3 tools/runtime_acceptance.py
+```
+
+Expected: MBOS RUNTIME UID + ISOLATION + REVOCATION PASS. The test uses a
+fresh temporary private DB, separate Linux UIDs, denial of direct database
+reads, spoofed actor rejection, stale write denial, policy revocation and
+restart. It requires root inside a disposable Linux VM or CI runner.
+No changes to system users or persistent services.
+
+See [ADR-0013](docs/adr/0013-local-reference-monitor.md). This is separate
+from the legacy Workspace and does not provide production security, AI
+sandboxing or complete mediation. Do not expose it on LAN.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

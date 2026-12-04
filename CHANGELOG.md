@@ -93,3 +93,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Fix what-if SQL parameter binding. Schema-derived reconciliation, classification and conflict-checked package composition.
 - Dedicated read/preview agent token, import review panel, preserved template provenance, ten-document deterministic acceptance.
 - Rebaseline roadmap and retain live AI/multi-authority/advanced semantic gates.
+
+## Secure runtime candidate
+- Linux AF_UNIX reference monitor with SO_PEERCRED, protected dedicated storage, deny-by-default journaled UID grants, revocation and root-only policy administration.
+- Hostile UID acceptance fixture and correction of existing semantic Clippy formatting failures. No LAN exposure or kernel replacement.
