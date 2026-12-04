@@ -263,6 +263,28 @@ def main():
                 rc=subprocess.run([str(binary),"runtime-parse",probe],preexec_fn=demote(61950),capture_output=True,timeout=10).returncode
                 assert rc==-31,(probe,rc)
             print("MBOS PARSER SANDBOX PASS")
+            # v0.4 criterion 5: hostile process (tools/hostile_process.py), UID 61666, no grants then one.
+            (base/"hostile.py").write_bytes((ROOT/"tools/hostile_process.py").read_bytes());(base/"hostile.py").chmod(0o644)
+            def uid_of(pid_dir):
+                try:return int((pid_dir/"status").read_text().split("Uid:")[1].split()[0])
+                except (OSError,IndexError,ValueError):return None
+            worker_pid=next(int(d.name) for d in pathlib.Path("/proc").iterdir() if d.name.isdigit() and uid_of(d)==61013) # service D
+            def hostile(granted=None):
+                before=request(sock,{"op":"model-admin","request":{"op":"verify"}})["result"]["head"]
+                r=subprocess.run([sys.executable,str(base/"hostile.py"),str(sock),str(db),str(proc.pid),str(worker_pid),str(binary)]+([granted] if granted else []),preexec_fn=demote(61666),capture_output=True,text=True,timeout=180)
+                assert r.returncode==0,r.stderr[-2000:]
+                results=[json.loads(l) for l in r.stdout.splitlines()]
+                bypassed=[x for x in results if x["threat"]!="control" and not x["denied"]]+[x for x in results if x["threat"]=="control" and x["denied"]]
+                assert not bypassed,bypassed
+                assert request(sock,{"op":"model-admin","request":{"op":"verify"}})["result"]["head"]==before # journal untouched
+                assert request(sock,{"op":"identity"})["ok"] and as_uid(61021,sock,db,{"op":"identity"})["response"]["ok"] # still serving
+                assert os.path.exists(f"/proc/{worker_pid}") # worker alive
+                return len(results)
+            attempts=hostile()
+            gen=request(sock,{"op":"policy"})["result"]
+            assert request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":gen["policy"]["grants"]+[{"uid":61666,"id":"project","op":"read"}]}})["ok"]
+            attempts+=hostile("project")
+            print(f"MBOS HOSTILE PROCESS PASS ({attempts} attempts denied)")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")
         finally:
