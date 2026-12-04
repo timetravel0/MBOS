@@ -375,6 +375,29 @@ tools/runtime_acceptance.py` (`MBOS PARSER SANDBOX PASS`), `python3 boot/secure_
 (`MBOS SECURE PARSER SANDBOX PASS`). Service and application UIDs are limited to 61000–61899;
 61900–61999 are reserved for system principals.
 
+## Host resources through the broker (files, devices, TCP)
+
+The administrator declares host resources in `runtime-policy` next to the grants:
+
+```json
+{"grants":[{"uid":61010,"id":"file:notes","op":"read"},{"uid":61010,"id":"tcp:api","op":"write"}],
+ "resources":{"file:notes":{"path":"/mnt/data/files/notes.txt"},
+              "device:random":{"path":"/dev/urandom"},
+              "tcp:api":{"address":"10.0.2.2:8081"}}}
+```
+
+A local process asks `{"op":"resource-open","id":"file:notes","mode":"read"}` on the broker
+socket. If its UID holds the grant (`read` or `write`; TCP needs `write`), the broker records
+`{uid, resource, mode}` in the journal object `runtime-resource-access` and returns the response
+line with an already-open descriptor attached (`SCM_RIGHTS`; in Python `socket.recv_fds`). Files
+and devices are opened without following a final symlink, under root-owned ancestors, and must
+be a regular file or a character device; read grants give read-only descriptors. Keep governed
+files root-only (mode 0600 in a 0700 directory) so the broker is the only way in. Limits: a
+handed-over descriptor cannot be revoked (stop the process instead); denied requests are not
+journaled; the web gateway refuses `resource-open`; processes MBOS did not start can still open
+their own network sockets (processes it starts cannot: seccomp). Test: `sudo python3
+tools/runtime_acceptance.py` (`MBOS RESOURCE HANDLES PASS`, and the hostile suite).
+
 ## Runtime web gateway (secure profile, browser)
 
 The secure profile can expose a web page for the runtime. The gateway is an ordinary broker

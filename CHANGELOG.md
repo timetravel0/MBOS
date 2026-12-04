@@ -187,3 +187,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## v0.4 criterion 6: minimal comparison with systemd
 - `tools/compare_systemd.py` builds ASC-08 with systemd units, a root-only drop-in and a text runbook, using the same 1 MiB failure; `runtime_acceptance.py` prints the MBOS metrics with the same keys. Method: [docs/COMPARISON.md](docs/COMPARISON.md); results in the ROADMAP.
 - Fix found by the comparison: the observed record changed only with the state, so failed retries left no trace. Records now carry start attempts, and every attempt, including explicit retries, is journaled. The first restart metric had also been read after recovery.
+
+## v0.4 criterion 1: libc and capability handles
+- The runtime uses the `libc` crate instead of hand-written FFI declarations; one `seccomp()` installs both filters.
+- `resource-open`: the policy declares host resources (`file:`, `device:`, `tcp:`); a granted UID receives an opened descriptor (`SCM_RIGHTS`) and the access is journaled in `runtime-resource-access`. The gateway refuses it. Covered by `MBOS RESOURCE HANDLES PASS` and new hostile-suite attempts.
+- Not done: a network namespace for broker-started processes. They already cannot create sockets (seccomp); it becomes necessary when services run arbitrary programs.
