@@ -206,3 +206,9 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Sessions in broker memory: idle 30 min (`MBOS_SESSION_IDLE` can only shorten it), absolute 8 h. `runtime-session-log` journals enrollments, logins, logouts, expiries and revocations, without tokens.
 - Gateway: any bearer that is not the console token is forwarded as a session; a `session` field in the body is discarded. The page has log in, first access with an invite, and log out.
 - Covered by `MBOS WEB SESSIONS PASS` in `runtime_acceptance.py`.
+
+## v0.4.x criterion 2: TLS for the gateway
+- `mbos SOCKET gateway ADDR UID TLS_DIR` serves HTTPS with rustls (ring provider: no C++/cmake in the musl build, no post-quantum key exchange). Without `TLS_DIR` it stays plain HTTP, loopback only (development and host tests).
+- First start generates a self-signed certificate for `localhost` and `127.0.0.1` (rcgen); the key is written 0600 in a 0700 directory and read as root before dropping to UID 61900. `MBOS WEB TLS SHA256` prints the fingerprint; an administrator certificate in the same directory replaces it.
+- The guest uses `/mnt/data/secure-tls`; `run.sh` prints the https URL. The `Origin` check follows the scheme.
+- Tests: `gateway_serves_tls_with_a_generated_pinned_certificate` (host), `MBOS WEB TLS PASS` (Linux, sessions now over HTTPS), `secure_smoke.py` pins the console fingerprint and checks plain HTTP is not served.

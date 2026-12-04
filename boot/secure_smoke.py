@@ -1,5 +1,5 @@
 """Secure boot profile acceptance in QEMU; independent disposable disk."""
-import json,os,pathlib,re,socket,subprocess,tempfile,select,time,urllib.request
+import hashlib,http.client,json,os,pathlib,re,socket,ssl,subprocess,tempfile,select,time,urllib.error,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def wait(p,marker,seconds=90):
     end=time.monotonic()+seconds;buf=b""
@@ -39,11 +39,20 @@ with tempfile.TemporaryDirectory() as d:
         token=rb"MBOS WEB READY \S+ TOKEN ([0-9a-f]{64})"
         p,buf=start({**env,"MBOS_WEB":"1","MBOS_WEB_PORT":str(port)},rb"MBOS SECURE BOOT OK[\s\S]*"+token+rb"|"+token+rb"[\s\S]*MBOS SECURE BOOT OK")
         secret=re.search(token,buf).group(1).decode()  # never printed
-        url=f"http://127.0.0.1:{port}"
+        url=f"https://127.0.0.1:{port}"
+        # Trust on first use: the served certificate must match the fingerprint on the console.
+        fp=re.search(rb"MBOS WEB TLS SHA256 ([0-9A-F:]{95})",buf).group(1).decode()
+        pem=ssl.get_server_certificate(("127.0.0.1",port))
+        assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()==fp.replace(":",""),fp
+        cafile=pathlib.Path(d)/"gateway.pem";cafile.write_text(pem)
+        tls=ssl.create_default_context(cafile=str(cafile))
         def web(op,**kw):
             r=urllib.request.Request(url+"/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json","Origin":url})
-            with urllib.request.urlopen(r,timeout=10) as res:return json.load(res)
-        with urllib.request.urlopen(url,timeout=10) as r:assert b"MBOS Runtime" in r.read()
+            with urllib.request.urlopen(r,timeout=10,context=tls) as res:return json.load(res)
+        with urllib.request.urlopen(url,timeout=10,context=tls) as r:assert b"MBOS Runtime" in r.read()
+        try:urllib.request.urlopen(f"http://127.0.0.1:{port}",timeout=5)
+        except (OSError,http.client.HTTPException):pass
+        else:raise AssertionError("plain HTTP served")
         assert web("identity")["result"]["uid"]==61900
         assert not web("read",id="proof")["ok"]
         gen=int(re.search(rb'"generation": (\d+)',command(p,"mbos runtime '{\"op\":\"policy\"}'",rb'"generation": \d+')).group(1))

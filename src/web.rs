@@ -1,7 +1,7 @@
 //! Local-only prototype HTTP transport. No generic command execution or direct DB writes.
 use mbos::{Result,Store};
 use serde_json::{json,Value};
-use std::{collections::BTreeMap,io::{Read,Write},net::{TcpListener,TcpStream},time::Duration};
+use std::{collections::BTreeMap,io::{Read,Write},net::TcpListener,time::Duration};
 const PAGE:&str=include_str!("../workspace/index.html");
 const RUNTIME_PAGE:&str=include_str!("../workspace/runtime.html");
 /// Where requests go: the development store, or the secure broker socket (gateway mode).
@@ -10,14 +10,40 @@ enum Backend<'a>{Store(&'a str),Broker(&'a str)}
 const MAX_BODY:usize=65536;
 const MAX_HEADER:usize=16384;
 
-pub fn serve(db:&str,address:&str)->Result<()> {Store::open(db)?;run(Backend::Store(db),address)}
+pub fn serve(db:&str,address:&str)->Result<()> {Store::open(db)?;run(Backend::Store(db),address,None)}
 
 /// Runtime web gateway: an ordinary non-root broker client. Started as root, it first drops to
 /// `uid`; it never opens the database and can do only what the broker grants that UID.
-pub fn gateway(socket:&str,address:&str,uid:Option<u32>)->Result<()> {
+/// With `tls_dir` the gateway serves HTTPS: cert.pem and key.pem are read (or generated on first
+/// use) before dropping privileges, so UID 61900 never holds a readable key file.
+pub fn gateway(socket:&str,address:&str,uid:Option<u32>,tls_dir:Option<&str>)->Result<()> {
+    let tls=tls_dir.map(tls_config).transpose()?;
     drop_privileges(uid)?;
     std::os::unix::net::UnixStream::connect(socket)?;
-    run(Backend::Broker(socket),address)
+    run(Backend::Broker(socket),address,tls)
+}
+fn tls_config(dir:&str)->Result<std::sync::Arc<rustls::ServerConfig>>{
+    use rustls::pki_types::{CertificateDer,PrivateKeyDer,pem::PemObject};
+    use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
+    let dir=std::path::Path::new(dir);
+    let (cert,key)=(dir.join("cert.pem"),dir.join("key.pem"));
+    if !cert.exists()&&!key.exists(){
+        // Self-signed, trust on first use: compare the fingerprint printed below with the browser's.
+        std::fs::create_dir_all(dir)?;std::fs::set_permissions(dir,std::fs::Permissions::from_mode(0o700))?;
+        let c=rcgen::generate_simple_self_signed(vec!["localhost".to_owned(),"127.0.0.1".to_owned()])?;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key)?.write_all(c.key_pair.serialize_pem().as_bytes())?;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&cert)?.write_all(c.cert.pem().as_bytes())?;
+    }
+    let certs=CertificateDer::pem_file_iter(&cert).map_err(|e|format!("{e:?}"))?.collect::<std::result::Result<Vec<_>,_>>().map_err(|e|format!("{e:?}"))?;
+    let key=PrivateKeyDer::from_pem_file(&key).map_err(|e|format!("{e:?}"))?;
+    let first=certs.first().ok_or("no certificate in cert.pem")?;
+    use sha2::{Digest,Sha256};
+    println!("MBOS WEB TLS SHA256 {}",Sha256::digest(first).iter().map(|b|format!("{b:02X}")).collect::<Vec<_>>().join(":"));
+    // ring, not aws-lc-rs: no cmake/C++ toolchain in the musl image build. Cost: no post-quantum key exchange.
+    #[allow(deprecated)]
+    let config=rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(certs,key)?;
+    Ok(std::sync::Arc::new(config))
 }
 #[cfg(target_os="linux")]
 fn drop_privileges(uid:Option<u32>)->Result<()>{
@@ -29,9 +55,9 @@ fn drop_privileges(uid:Option<u32>)->Result<()>{
 }
 #[cfg(not(target_os="linux"))]
 fn drop_privileges(uid:Option<u32>)->Result<()>{
-    if uid.is_some(){return Err("UID switching requires Linux".into());}Ok(())
+    if uid.is_some_and(|u|u!=unsafe{libc::geteuid()}){return Err("UID switching requires Linux".into());}Ok(())
 }
-fn run(backend:Backend,address:&str)->Result<()> {
+fn run(backend:Backend,address:&str,tls:Option<std::sync::Arc<rustls::ServerConfig>>)->Result<()> {
     let addr:std::net::SocketAddr=address.parse()?;
     if !addr.ip().is_loopback() && addr.ip().to_string()!="10.0.2.15" {return Err("Only loopback or the isolated QEMU guest address is supported".into());}
     let mut random=[0u8;32];
@@ -44,14 +70,23 @@ fn run(backend:Backend,address:&str)->Result<()> {
     // Agents reach the secure runtime through MCP under their own UID, not the gateway.
     if matches!(backend,Backend::Store(_)){println!("MBOS AGENT TOKEN {agent_token}");}
     std::io::stdout().flush()?;
+    // ponytail: one connection at a time, each bounded by 3 s timeouts; threads if pages get slow.
     for mut stream in listener.incoming().flatten(){
-        let _=handle(&mut stream,backend,&token,&agent_token);
+        if stream.set_read_timeout(Some(Duration::from_secs(3))).is_err()||stream.set_write_timeout(Some(Duration::from_secs(3))).is_err(){continue;}
+        match &tls{
+            None=>{let _=handle(&mut stream,"http",backend,&token,&agent_token);}
+            Some(config)=>{
+                let Ok(conn)=rustls::ServerConnection::new(config.clone()) else{continue;};
+                let mut s=rustls::StreamOwned::new(conn,stream);
+                if handle(&mut s,"https",backend,&token,&agent_token).is_ok(){s.conn.send_close_notify();let _=s.flush();}
+            }
+        }
     }
     Ok(())
 }
 
 struct Request {method:String,path:String,headers:BTreeMap<String,String>,body:Vec<u8>}
-fn request(s:&mut TcpStream)->Result<Request>{
+fn request(s:&mut impl Read)->Result<Request>{
     let mut header=Vec::new();
     while !header.ends_with(b"\r\n\r\n") {
         if header.len()>=MAX_HEADER{return Err("headers too large".into());}
@@ -72,15 +107,13 @@ fn request(s:&mut TcpStream)->Result<Request>{
     let mut body=vec![0;size];s.read_exact(&mut body)?;
     Ok(Request{method:parts[0].into(),path:parts[1].into(),headers,body})
 }
-fn send(s:&mut TcpStream,code:u16,kind:&str,body:&str)->std::io::Result<()>{
+fn send(s:&mut impl Write,code:u16,kind:&str,body:&str)->std::io::Result<()>{
     let status=match code{200=>"OK",400=>"Bad Request",401=>"Unauthorized",403=>"Forbidden",404=>"Not Found",409=>"Conflict",502=>"Bad Gateway",_=>"Internal Server Error"};
     write!(s,"HTTP/1.1 {code} {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",body.len())?;
     s.write_all(body.as_bytes())
 }
-fn answer(s:&mut TcpStream,code:u16,value:Value)->std::io::Result<()>{send(s,code,"application/json; charset=utf-8",&value.to_string())}
-fn handle(s:&mut TcpStream,backend:Backend,token:&str,agent_token:&str)->Result<()>{
-    s.set_read_timeout(Some(Duration::from_secs(3)))?;
-    s.set_write_timeout(Some(Duration::from_secs(3)))?;
+fn answer(s:&mut impl Write,code:u16,value:Value)->std::io::Result<()>{send(s,code,"application/json; charset=utf-8",&value.to_string())}
+fn handle<S:Read+Write>(s:&mut S,scheme:&str,backend:Backend,token:&str,agent_token:&str)->Result<()>{
     let r=match request(s){Ok(r)=>r,Err(_)=>{answer(s,400,json!({"error":"Invalid or oversized request"}))?;return Ok(());}};
     let host=r.headers.get("host").map(String::as_str).unwrap_or("");
     let allowed_host=host.split(':').next().is_some_and(|h|matches!(h,"localhost"|"127.0.0.1"));
@@ -88,7 +121,7 @@ fn handle(s:&mut TcpStream,backend:Backend,token:&str,agent_token:&str)->Result<
     let (page,api)=match backend{Backend::Store(_)=>(PAGE,"/api/model"),Backend::Broker(_)=>(RUNTIME_PAGE,"/api/runtime")};
     if r.method=="GET" && r.path=="/"{send(s,200,"text/html; charset=utf-8",page)?;return Ok(());}
     if r.method!="POST" || r.path!=api{answer(s,404,json!({"error":"Not found"}))?;return Ok(());}
-    if r.headers.get("origin").is_some_and(|o|o!=&format!("http://{host}")) || r.headers.get("sec-fetch-site").is_some_and(|v|v=="cross-site"){
+    if r.headers.get("origin").is_some_and(|o|o!=&format!("{scheme}://{host}")) || r.headers.get("sec-fetch-site").is_some_and(|v|v=="cross-site"){
         answer(s,403,json!({"error":"Cross-origin request denied"}))?;return Ok(());
     }
     let provided=r.headers.get("authorization").and_then(|x|x.strip_prefix("Bearer ")).unwrap_or("");

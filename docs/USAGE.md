@@ -410,8 +410,13 @@ grants to `uid:61900`.
 bash boot/run.sh      # the default; optional MBOS_WEB_PORT, default 8080
 ```
 
-Open http://127.0.0.1:8080 on the host and paste the token printed after `MBOS WEB READY` on
-the console. Until the administrator grants something, the page shows only the gateway's
+Open https://127.0.0.1:8080 on the host. The certificate is self-signed, generated in the guest
+on first boot and kept on the data disk (`/mnt/data/secure-tls`): before accepting the browser
+warning, compare the certificate's SHA-256 fingerprint (in the browser's certificate viewer)
+with the `MBOS WEB TLS SHA256` line on the console. It stays the same across reboots, so the
+check is needed once. To use your own certificate, put `cert.pem` and `key.pem` (mode 0600) in
+that directory before booting; the gateway reads them as root, then drops to UID 61900. Then log
+in, or paste the token printed after `MBOS WEB READY` on the console. Until the administrator grants something, the page shows only the gateway's
 identity. On the console, grant what the browser may see (read the current generation with
 `mbos runtime '{"op":"policy"}'` and pass it as `expected`):
 
@@ -444,8 +449,7 @@ afterwards she logs in with user name and password. Grant her objects exactly as
 the administrator runs `user-disable` (blocks the user) or `user-reset` (new invite, password
 cleared). `user-list` shows users and open sessions; `runtime-session-log` (readable with
 `model-admin` `history`) records enrollments, logins, logouts, expiries and revocations, never
-tokens. A broker restart logs everyone out. Until TLS (v0.4.x criterion 2) the password
-crosses plain HTTP on host loopback only. While a page is open it polls every 2 s, which keeps the session alive.
+tokens. A broker restart logs everyone out. While a page is open it polls every 2 s, which keeps the session alive.
 
 Tests: host `cargo test --locked --test web gateway_only_forwards_to_the_broker`; Linux
 `sudo python3 tools/runtime_acceptance.py` (marker `MBOS RUNTIME WEB GATEWAY PASS`); guest

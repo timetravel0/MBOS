@@ -175,13 +175,21 @@ def main():
             assert observed["A"]["observed"]=="stopped" and observed["D"]["observed"]=="running"
             # v0.4 criterion 7: the web gateway is an ordinary broker client under UID 61900.
             assert subprocess.run([str(binary),str(sock),"gateway","127.0.0.1:0"],capture_output=True,timeout=5).returncode!=0 # root without a UID refused
-            gw=subprocess.Popen([str(binary),str(sock),"gateway","127.0.0.1:0","61900"],stdout=subprocess.PIPE,text=True)
+            # v0.4.x criterion 2: HTTPS with a certificate generated on first start, key read as root.
+            tlsdir=sock.parent/"tls"
+            gw=subprocess.Popen([str(binary),str(sock),"gateway","127.0.0.1:0","61900",str(tlsdir)],stdout=subprocess.PIPE,text=True)
             try:
+                fp=gw.stdout.readline().split()[-1]
                 ready=gw.stdout.readline().split();addr,token=ready[3],ready[5]
+                key=(tlsdir/"key.pem").stat()
+                assert key.st_uid==0 and key.st_mode&0o777==0o600 and (tlsdir.stat().st_mode&0o777)==0o700 # unreadable by UID 61900
+                import hashlib,ssl
+                assert hashlib.sha256(ssl.PEM_cert_to_DER_cert((tlsdir/"cert.pem").read_text())).hexdigest().upper()==fp.replace(":","")
+                tls=ssl.create_default_context(cafile=str(tlsdir/"cert.pem")) # verifies the 127.0.0.1 SAN
                 assert "Uid:\t61900\t61900\t61900\t61900" in pathlib.Path(f"/proc/{gw.pid}/status").read_text() # real, effective, saved, fs
                 def web(op,**kw):
-                    r=urllib.request.Request(f"http://{addr}/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Origin":f"http://{addr}"})
-                    with urllib.request.urlopen(r,timeout=5) as res:return json.load(res)
+                    r=urllib.request.Request(f"https://{addr}/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Origin":f"https://{addr}"})
+                    with urllib.request.urlopen(r,timeout=5,context=tls) as res:return json.load(res)
                 assert web("identity")["result"]["uid"]==61900
                 assert not web("service-observe")["ok"] # no grant yet
                 gen=request(sock,{"op":"policy"})["result"]["generation"]
@@ -206,10 +214,11 @@ def main():
                 assert web("proposal-mine")["result"][0]["status"]=="committed"
                 assert web("history",id="project")["result"][-1]["payload"]["budget"]==1
                 print("MBOS RUNTIME WEB GATEWAY PASS")
+                print("MBOS WEB TLS PASS")
                 # v0.4.x criterion 1 (ADR-0019): web users and broker-verified sessions.
                 def sweb(tok,op,**kw):
-                    r=urllib.request.Request(f"http://{addr}/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+tok,"Content-Type":"application/json","Origin":f"http://{addr}"})
-                    with urllib.request.urlopen(r,timeout=10) as res:return json.load(res)
+                    r=urllib.request.Request(f"https://{addr}/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+tok,"Content-Type":"application/json","Origin":f"https://{addr}"})
+                    with urllib.request.urlopen(r,timeout=10,context=tls) as res:return json.load(res)
                 assert not as_uid(61001,sock,db,{"op":"user-create","user":"alice","uid":62001})["response"]["ok"] # root only
                 assert not request(sock,{"op":"user-create","user":"alice","uid":61001})["ok"] # outside 62000-62999
                 invite=request(sock,{"op":"user-create","user":"alice","uid":62001})["result"]["invite"]

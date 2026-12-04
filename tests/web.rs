@@ -136,3 +136,57 @@ fn gateway_only_forwards_to_the_broker(){
     assert!(!rest.contains("AGENT"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn gateway_serves_tls_with_a_generated_pinned_certificate(){
+    use std::os::unix::{fs::PermissionsExt,net::UnixListener};
+    use std::sync::Arc;
+    use rustls::pki_types::{CertificateDer,ServerName,pem::PemObject};
+    let dir=std::env::temp_dir().join(format!("mbos-tls-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&dir);std::fs::create_dir_all(&dir).unwrap();
+    let (sock,tls)=(dir.join("broker.sock"),dir.join("tls"));
+    let listener=UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move||for conn in listener.incoming().flatten(){
+        let mut line=String::new();
+        if BufReader::new(&conn).read_line(&mut line).unwrap_or(0)==0{continue;}
+        writeln!(&conn,"{}",json!({"ok":true,"result":{"uid":61900}})).unwrap();
+    });
+    let uid=unsafe{libc::geteuid()}.to_string();
+    let start=||{
+        let mut c=Child(Command::new(env!("CARGO_BIN_EXE_mbos")).arg(&sock).args(["gateway","127.0.0.1:0",&uid,tls.to_str().unwrap()]).stdout(Stdio::piped()).spawn().unwrap());
+        let mut out=BufReader::new(c.0.stdout.take().unwrap());
+        let (mut fp,mut ready)=(String::new(),String::new());
+        out.read_line(&mut fp).unwrap();out.read_line(&mut ready).unwrap();
+        let parts=ready.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        (c,fp.trim().strip_prefix("MBOS WEB TLS SHA256 ").unwrap().to_owned(),parts[3].clone(),parts[5].clone())
+    };
+    let (first,fingerprint,_,_)=start();drop(first);
+    let (_child,again,addr,token)=start();
+    assert_eq!(fingerprint,again,"certificate kept across restarts");
+    assert_eq!(std::fs::metadata(tls.join("key.pem")).unwrap().permissions().mode()&0o777,0o600);
+    let der=CertificateDer::from_pem_file(tls.join("cert.pem")).unwrap();
+    let printed=sha2::Sha256::digest(&der).iter().map(|b|format!("{b:02X}")).collect::<Vec<_>>().join(":");
+    assert_eq!(printed,fingerprint);
+    // A client that trusts exactly this certificate verifies it for 127.0.0.1.
+    let mut roots=rustls::RootCertStore::empty();roots.add(der).unwrap();
+    #[allow(deprecated)]
+    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let config=Arc::new(rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth());
+    let https=|origin:&str|->String{
+        let conn=rustls::ClientConnection::new(config.clone(),ServerName::try_from("127.0.0.1").unwrap()).unwrap();
+        let mut s=rustls::StreamOwned::new(conn,TcpStream::connect(&addr).unwrap());
+        let body=r#"{"op":"identity"}"#;
+        write!(s,"POST /api/runtime HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        let mut r=Vec::new();let _=s.read_to_end(&mut r);String::from_utf8_lossy(&r).into_owned()
+    };
+    let ok=https(&format!("https://{addr}"));
+    assert!(ok.starts_with("HTTP/1.1 200")&&ok.contains("61900"),"{ok}");
+    assert!(https(&format!("http://{addr}")).starts_with("HTTP/1.1 403"),"origin must be https");
+    // Plain HTTP on the TLS port gets no HTTP answer.
+    let mut plain=TcpStream::connect(&addr).unwrap();
+    plain.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    write!(plain,"GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+    let mut r=Vec::new();let _=plain.read_to_end(&mut r);
+    assert!(!String::from_utf8_lossy(&r).contains("MBOS Runtime"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

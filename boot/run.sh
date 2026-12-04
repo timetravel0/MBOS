@@ -30,7 +30,7 @@ if [[ ${MBOS_SECURE:-1} == 1 ]]; then
     # The runtime web gateway is a non-root broker client, reachable only from host loopback.
     if [[ ${MBOS_WEB:-1} == 1 ]]; then
         web_port; EXTRA="$EXTRA mbos.web=1"
-        echo "Secure runtime profile with web gateway: http://127.0.0.1:$PORT (console token required)"
+        echo "Secure runtime profile with web gateway: https://127.0.0.1:$PORT (check the certificate fingerprint printed on the console)"
     else
         echo "Secure runtime profile: local console only, no networking"
     fi
