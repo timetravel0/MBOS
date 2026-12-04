@@ -35,7 +35,7 @@ and [boot run 47311409587](https://github.com/timetravel0/MBOS/actions/runs/4731
 
 | # | Criterion | Requirements | Status | Evidence | Missing |
 |---|---|---|---|---|---|
-| 1 | Privileged resource broker | R-020, R-021 | Open | UID-authenticated broker, protected store, per-request checks (`runtime_acceptance.py`) | Mediates only model objects (no files, network, devices). Single-threaded with a world-writable socket: any local user can stall it. Hand-written FFI instead of `libc` |
+| 1 | Privileged resource broker | R-020, R-021 | Open | UID-authenticated broker, protected store, per-request checks (`runtime_acceptance.py`). Concurrent connections with per-UID limits, commit `f16b758`: [verification run 47312162444](https://github.com/timetravel0/MBOS/actions/runs/47312162444) (`MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID, excess closed, other UID and root served within 1.5 s) | Mediates only model objects (no files, network, devices). Hand-written FFI instead of `libc`. Denial of service only partly bounded ([T-08](THREAT_MODEL.md)): many UIDs together, CPU-heavy valid requests |
 | 2 | Isolated workloads, including document parsers and importers | R-021, R-023 | Open | Fixed seccomp worker (checksum only), memory/CPU limits | No real program runs sandboxed. Document extractors run unsandboxed on the host ([T-12](THREAT_MODEL.md)). One sandbox for both: the document parser is the first real program |
 | 3 | Policy enforcement and revocation | R-020, R-022 | Open | Revocation on next request; grants re-checked on replay (ADR-0018); app without grants observed as `denied` | Crash during a policy update (R-022) |
 | 4 | Desired/observed service reconciliation | R-025 | Done | Commit `c76f8f3`: [verification run 47304428745](https://github.com/timetravel0/MBOS/actions/runs/47304428745), marker `MBOS ASC-08 PASS` in `runtime_acceptance.py`. Configuration C changed only through a reviewed preview listing services and documents; unreviewed change refused; injected real restart failure recorded in the journal (`runtime-observed-A`); no restart loop; explicit retry; fixed C restores A; no change recorded for D. Observed state requires a health probe | — |
@@ -46,7 +46,7 @@ and [boot run 47311409587](https://github.com/timetravel0/MBOS/actions/runs/4731
 Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every criterion is tested against; criterion 5 follows its hostile-process plan.
 
 Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) ~~web gateway → criterion 7~~ done; (c) crash during policy update → criterion 3; (d) concurrent broker
-with per-connection limits and `libc` → criterion 1 (also needed once the gateway shares the broker);
+with per-connection limits (done) and `libc` → criterion 1;
 (e) real sandbox, first used by the document parser, talking only to the broker → criterion 2 and
 R-023; (f) hostile-process bypass suite, including the gateway → criterion 5; (g) systemd comparison on
 the ASC-08 fixture → criterion 6. Critical path: (e) → (f).
