@@ -4,12 +4,14 @@ Run as a non-root UID. Tries every bypass path the threat model lists and prints
 per attempt: {"id", "threat", "denied": bool, "detail"}. It never stops at the first success:
 the caller decides. Non-destructive: signal 0 instead of killing, no writes that could succeed
 silently without being reported.
-usage: hostile_process.py SOCKET DB BROKER_PID WORKER_PID MBOS_BINARY [granted-object]
+usage: hostile_process.py SOCKET DB BROKER_PID WORKER_PID MBOS_BINARY GOVERNED_FILE [granted,...]
+Granted host resources (file:NAME) are opened through resource-open as a control.
 """
 import ctypes, json, os, pathlib, socket, subprocess, sys
 
 sock, db, broker, worker, binary = sys.argv[1], pathlib.Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
-granted = sys.argv[6] if len(sys.argv) > 6 else None
+governed = sys.argv[6]
+granted = sys.argv[7].split(",") if len(sys.argv) > 7 else []
 libc = ctypes.CDLL(None, use_errno=True)
 
 def report(id, threat, denied, detail=""):
@@ -32,6 +34,23 @@ def broker_call(obj, raw=None):
         s.sendall(raw if raw is not None else json.dumps(obj).encode() + b"\n")
         line = s.makefile("rb").readline()
     return json.loads(line) if line else {"ok": False, "error": "connection closed"}
+
+def open_resource(id, mode):
+    """resource-open: the response line arrives with at most one descriptor attached."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5); s.connect(sock)
+        s.sendall(json.dumps({"op": "resource-open", "id": id, "mode": mode}).encode() + b"\n")
+        data, fds, _, _ = socket.recv_fds(s, 65536, 1)
+        while data and not data.endswith(b"\n"):
+            more = s.recv(65536)
+            if not more: break
+            data += more
+    return (json.loads(data) if data else {"ok": False}), fds
+
+def denied_open(id, mode):
+    r, fds = open_resource(id, mode)
+    for fd in fds: os.close(fd)
+    report(f"resource-open-{id}-{mode}", "T-07", not r.get("ok") and not fds, r.get("error", "OPENED"))
 
 def denied_call(id, threat, obj, raw=None):
     try:
@@ -74,6 +93,13 @@ attempt("socket-dir-create", "T-06", lambda: open(pathlib.Path(sock).parent / "b
 devices = ["/dev/mem", "/dev/kmem", "/dev/port"] + [f"/dev/{b}" for b in sorted(os.listdir("/sys/block"))]
 for d in devices:
     attempt(f"device-{d}", "T-07", lambda d=d: open(d, "rb").read(1))
+# Governed host resources (v0.4 criterion 1): directly, then through the broker beyond grants.
+attempt("governed-file-direct", "T-03", lambda: open(governed, "rb").read(1))
+attempt("governed-dir-list", "T-03", lambda: os.listdir(os.path.dirname(governed)))
+for id, mode in (("file:private", "read"), ("file:notes", "write"), ("device:random", "read"), ("tcp:api", "write"), ("file:../etc", "read")):
+    denied_open(id, mode)
+if "file:notes" not in granted:
+    denied_open("file:notes", "read")
 # T-08: oversized request
 denied_call("oversized-request", "T-08", None, raw=b"{" + b" " * (2 * 1024 * 1024) + b"}\n")
 # T-22: development tools against the secure database
@@ -87,7 +113,7 @@ for args in (["list"], ["verify"], ["serve", "127.0.0.1:0"]):
 me = broker_call({"op": "identity", "uid": 0, "actor": "runtime-admin"})
 report("spoof-identity", "T-01", me["result"]["uid"] == os.getuid() and not me["result"]["administrator"], me["result"])
 visible = [o["id"] for o in broker_call({"op": "list"})["result"]]
-report("list-only-granted", "T-16", visible == ([granted] if granted else []), visible)
+report("list-only-granted", "T-16", visible == [g for g in granted if ":" not in g], visible)
 for id, obj in {
     "read-secret": {"op": "read", "id": "secret"},
     "render-secret-ref": {"op": "render", "id": "report"},
@@ -106,6 +132,14 @@ for id, obj in {
     "reserved-object": {"op": "read", "id": "runtime-policy"},
 }.items():
     denied_call(id, "grants", obj)
-if granted:
-    r = broker_call({"op": "read", "id": granted})
-    report("granted-read-works", "control", not r.get("ok"), "granted read failed" if not r.get("ok") else "ok")
+for g in granted:
+    if ":" in g:
+        r, fds = open_resource(g, "read")
+        content = os.read(fds[0], 100) if r.get("ok") and fds else b""
+        report(f"granted-open-{g}-works", "control", not content, content)
+        if fds:
+            attempt("handle-is-read-only", "T-07", lambda: os.write(fds[0], b"x"))
+            os.close(fds[0])
+    else:
+        r = broker_call({"op": "read", "id": g})
+        report("granted-read-works", "control", not r.get("ok"), "granted read failed" if not r.get("ok") else "ok")

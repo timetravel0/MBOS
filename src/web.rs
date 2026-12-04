@@ -100,6 +100,8 @@ fn handle(s:&mut TcpStream,backend:Backend,token:&str,agent_token:&str)->Result<
         // Forward as-is; the broker authenticates this process's UID and decides.
         let reply=(||->Result<Value>{
             let payload:Value=serde_json::from_slice(&r.body)?;
+            // A descriptor cannot cross HTTP; refuse instead of holding handles in the gateway.
+            if payload["op"]=="resource-open"{return Ok(json!({"ok":false,"error":"resource handles are local only"}));}
             let mut b=std::os::unix::net::UnixStream::connect(socket)?;
             b.set_read_timeout(Some(Duration::from_secs(3)))?;
             b.write_all(format!("{payload}\n").as_bytes())?;

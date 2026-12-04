@@ -1,5 +1,5 @@
 """Linux-only OS isolation acceptance; run as root in disposable CI/VM."""
-import json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
+import json, os, pathlib, re, socket, subprocess, sys, tempfile, threading, time, urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=ROOT/"target/debug/mbos"
 def request(path,obj):
@@ -289,21 +289,54 @@ def main():
                 try:return int((pid_dir/"status").read_text().split("Uid:")[1].split()[0])
                 except (OSError,IndexError,ValueError):return None
             worker_pid=next(int(d.name) for d in pathlib.Path("/proc").iterdir() if d.name.isdigit() and uid_of(d)==61013) # service D
+            # Governed host resources: root-only files, a device and a local TCP service.
+            files=base/"files";files.mkdir(mode=0o700)
+            (files/"notes.txt").write_text("governed notes\n");(files/"private.txt").write_text("private\n")
+            for f in files.iterdir():f.chmod(0o600)
+            api=socket.socket();api.bind(("127.0.0.1",0));api.listen()
+            def pong():
+                while True:
+                    c,_=api.accept();c.sendall(b"pong");c.close()
+            threading.Thread(target=pong,daemon=True).start()
+            resources={"file:notes":{"path":str(files/"notes.txt")},"file:private":{"path":str(files/"private.txt")},
+                "device:random":{"path":"/dev/urandom"},"tcp:api":{"address":f"127.0.0.1:{api.getsockname()[1]}"}}
+            gen=request(sock,{"op":"policy"})["result"]
+            assert request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":gen["policy"]["grants"],"resources":resources}})["ok"]
+            def catalog():return [x for x in request(sock,{"op":"model-admin","request":{"op":"list"}})["result"] if x["id"]!="runtime-resource-access"]
             def hostile(granted=None):
-                before=request(sock,{"op":"model-admin","request":{"op":"verify"}})["result"]["head"]
-                r=subprocess.run([sys.executable,str(script),str(sock),str(db),str(proc.pid),str(worker_pid),str(binary)]+([granted] if granted else []),preexec_fn=demote(61666),capture_output=True,text=True,timeout=180)
+                before=catalog()
+                r=subprocess.run([sys.executable,str(script),str(sock),str(db),str(proc.pid),str(worker_pid),str(binary),str(files/"notes.txt")]+([granted] if granted else []),preexec_fn=demote(61666),capture_output=True,text=True,timeout=180)
                 assert r.returncode==0,r.stderr[-2000:]
                 results=[json.loads(l) for l in r.stdout.splitlines()]
                 bypassed=[x for x in results if x["threat"]!="control" and not x["denied"]]+[x for x in results if x["threat"]=="control" and x["denied"]]
                 assert not bypassed,bypassed
-                assert request(sock,{"op":"model-admin","request":{"op":"verify"}})["result"]["head"]==before # journal untouched
+                assert catalog()==before # nothing changed except the resource access log
                 assert request(sock,{"op":"identity"})["ok"] and as_uid(61021,sock,db,{"op":"identity"})["response"]["ok"] # still serving
                 assert os.path.exists(f"/proc/{worker_pid}") # worker alive
                 return len(results)
             attempts=hostile()
             gen=request(sock,{"op":"policy"})["result"]
-            assert request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":gen["policy"]["grants"]+[{"uid":61666,"id":"project","op":"read"}]}})["ok"]
-            attempts+=hostile("project")
+            access=lambda:request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-resource-access"}})
+            assert not access()["ok"] or access()["result"]==[] # no granted open yet: nothing journaled
+            gen=request(sock,{"op":"policy"})["result"]
+            assert request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":gen["policy"]["grants"]+[{"uid":61666,"id":"project","op":"read"},{"uid":61666,"id":"file:notes","op":"read"}],"resources":resources}})["ok"]
+            attempts+=hostile("project,file:notes")
+            log=[h["payload"] for h in access()["result"]]
+            assert log==[{"uid":61666,"resource":"file:notes","mode":"read"}],log # exactly the granted open
+            # Administrator: device and outbound TCP through handles; invalid resources refused.
+            def root_open(id,mode):
+                with socket.socket(socket.AF_UNIX) as c:
+                    c.connect(str(sock));c.sendall(json.dumps({"op":"resource-open","id":id,"mode":mode}).encode()+b"\n")
+                    data,fds,_,_=socket.recv_fds(c,65536,1)
+                return json.loads(data),fds
+            r,fds=root_open("device:random","read");assert r["ok"] and len(os.read(fds[0],16))==16;os.close(fds[0])
+            r,fds=root_open("tcp:api","write");assert r["ok"];peer=socket.socket(fileno=fds[0]);assert peer.recv(4)==b"pong";peer.close()
+            r,fds=root_open("tcp:api","read");assert not r["ok"] and not fds
+            gen=request(sock,{"op":"policy"})["result"]
+            for bad in ({"file:x":{"path":"relative"}},{"file:x":{"path":"/a/../etc/shadow"}},{"disk:x":{"path":"/dev/vda"}},{"tcp:x":{"address":"example.com:80"}}):
+                assert not request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":[],"resources":bad}})["ok"],bad
+            assert not request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":[{"uid":61666,"id":"file:notes","op":"propose"}],"resources":resources}})["ok"]
+            print("MBOS RESOURCE HANDLES PASS")
             print(f"MBOS HOSTILE PROCESS PASS ({attempts} attempts denied)")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")

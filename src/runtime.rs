@@ -51,12 +51,23 @@ fn valid_id(id:&str)->bool{
 fn resource_id(id:&str)->bool{valid_id(id)&&id!=POLICY&&!id.starts_with("runtime-")}
 fn validate_policy(p:&Value)->Result<()>{
     let entries=p["grants"].as_array().ok_or("grants array required")?;
-    if p.as_object().is_none_or(|o|o.len()!=1)||entries.len()>10000{return Err("invalid policy".into());}
+    if p.as_object().is_none_or(|o|o.keys().any(|k|k!="grants"&&k!="resources"))||entries.len()>10000{return Err("invalid policy".into());}
+    // Host resources opened through `resource-open`: file:NAME/device:NAME {path}, tcp:NAME {address}.
+    let resources=match p.get("resources"){None=>&serde_json::Map::new(),Some(r)=>r.as_object().filter(|r|r.len()<=1000).ok_or("invalid resources")?};
+    for (name,spec) in resources{
+        let (kind,_)=name.split_once(':').filter(|(_,r)|valid_id(r)).ok_or("invalid resource name")?;
+        let ok=spec.as_object().is_some_and(|o|o.len()==1)&&match kind{
+            "file"|"device"=>spec["path"].as_str().is_some_and(|x|x.starts_with('/')&&!x.split('/').any(|c|c==".."||c==".")),
+            "tcp"=>spec["address"].as_str().is_some_and(|x|x.parse::<std::net::SocketAddr>().is_ok()),
+            _=>false};
+        if !ok{return Err("invalid resource".into());}
+    }
     let mut seen=BTreeSet::new();
     for g in entries{
         let uid=g["uid"].as_u64().filter(|x|*x>0&&*x<=u32::MAX as u64).ok_or("invalid principal UID")?;
-        let id=g["id"].as_str().filter(|x|resource_id(x)||*x==SERVICES_VIEW).ok_or("invalid resource id")?;
-        let op=g["op"].as_str().filter(|x|matches!(*x,"read"|"write"|"propose")&&(id!=SERVICES_VIEW||*x=="read")).ok_or("invalid capability")?;
+        let host=|x:&str|resources.contains_key(x);
+        let id=g["id"].as_str().filter(|x|resource_id(x)||*x==SERVICES_VIEW||host(x)).ok_or("invalid resource id")?;
+        let op=g["op"].as_str().filter(|x|matches!(*x,"read"|"write"|"propose")&&(id!=SERVICES_VIEW||*x=="read")&&(!host(id)||*x!="propose")).ok_or("invalid capability")?;
         if g.as_object().is_none_or(|o|o.len()!=3)||!seen.insert((uid,id,op)){return Err("invalid or duplicate grant".into());}
     }
     Ok(())
@@ -145,6 +156,17 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         if !(admin||op=="service-observe"&&allowed(&p,peer,SERVICES_VIEW,"read",generation)){return Err("denied".into());}
         return services.dispatch(s,op,req);
     }
+    if op=="resource-open"{
+        // Authorize and journal; the connection thread opens the handle and passes the descriptor.
+        let id=req["id"].as_str().ok_or("denied")?;
+        let mode=req["mode"].as_str().filter(|m|matches!(*m,"read"|"write")).ok_or("denied")?;
+        let spec=p["resources"].get(id).cloned().ok_or("denied")?;
+        if !admin&&!allowed(&p,peer,id,mode,generation){return Err("denied".into());}
+        // ponytail: granted opens only; denials are not journaled (unbounded growth from any local UID).
+        let rev=s.get(RESOURCE_LOG,None).map_or(0,|x|x.0);
+        s.put(RESOURCE_LOG,"data",rev,json!({"uid":peer,"resource":id,"mode":mode}),ADMIN)?;
+        return Ok(json!({"resource":id,"mode":mode,"spec":spec}));
+    }
     if op=="proposal-mine"{
         // A principal's own proposals and their status, as proposal-review would judge them.
         let mut out=Vec::new();
@@ -171,7 +193,7 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         validate_policy(&req["policy"])?;
         for g in req["policy"]["grants"].as_array().ok_or("invalid policy")?{
             let id=g["id"].as_str().ok_or("invalid id")?;
-            if id==SERVICES_VIEW{continue;} // pseudo-resource, validated by validate_policy
+            if id==SERVICES_VIEW||req["policy"]["resources"].get(id).is_some(){continue;} // validated by validate_policy
             if !matches!(s.get(id,None)?.1.as_str(),"data"|"ontology"|"instance"|"document"){return Err("unsupported resource kind".into());}
         }
         let rev=s.put(POLICY,"data",req["expected"].as_i64().ok_or("expected generation required")?,req["policy"].clone(),ADMIN)?;
@@ -367,10 +389,53 @@ fn serve_connection(mut stream:UnixStream,peer:u32,jobs:&std::sync::mpsc::Sender
         writeln!(stream,"{response}")?;return Ok(());
     }
     let (reply,answer)=std::sync::mpsc::channel();
+    let open=request["op"]=="resource-open";
     jobs.send((peer,request,reply)).map_err(|_|"broker stopped")?;
     let response=answer.recv_timeout(Duration::from_secs(10))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    if open&&response["ok"]==true{
+        let r=&response["result"];
+        return match open_resource(r["resource"].as_str().unwrap_or(""),&r["spec"],r["mode"].as_str().unwrap_or("")){
+            Ok(fd)=>send_with_fd(&stream,format!("{response}\n").as_bytes(),fd.as_raw_fd()),
+            Err(_)=>{writeln!(stream,"{}",json!({"ok":false,"error":"resource unavailable"}))?;Ok(())}
+        };
+    }
     writeln!(stream,"{response}")?;Ok(())
+}
+const RESOURCE_LOG:&str="runtime-resource-access";
+/// Opens a governed host resource. Files and devices: no symlink as last component, trusted
+/// (root-owned, not writable by others) ancestors, and the expected file type after opening.
+fn open_resource(id:&str,spec:&Value,mode:&str)->Result<std::os::fd::OwnedFd>{
+    use std::os::unix::fs::{FileTypeExt,OpenOptionsExt};
+    let kind=id.split(':').next().unwrap_or("");
+    if kind=="tcp"{
+        if mode!="write"{return Err("tcp requires write".into());}
+        let address:std::net::SocketAddr=spec["address"].as_str().ok_or("invalid address")?.parse()?;
+        return Ok(std::net::TcpStream::connect_timeout(&address,Duration::from_secs(2))?.into());
+    }
+    let path=Path::new(spec["path"].as_str().ok_or("invalid path")?);
+    trusted_path(path.parent().ok_or("invalid path")?)?;
+    let f=std::fs::OpenOptions::new().read(true).write(mode=="write").custom_flags(libc::O_NOFOLLOW|libc::O_NOCTTY).open(path)?;
+    let t=f.metadata()?.file_type();
+    if !(kind=="file"&&t.is_file()||kind=="device"&&t.is_char_device()){return Err("unexpected file type".into());}
+    Ok(f.into())
+}
+/// Sends `data` with one descriptor attached (SCM_RIGHTS); the caller keeps and closes its copy.
+fn send_with_fd(stream:&UnixStream,data:&[u8],fd:i32)->Result<()>{
+    let mut iov=libc::iovec{iov_base:data.as_ptr() as *mut libc::c_void,iov_len:data.len()};
+    let mut control=[0u64;4]; // aligned, larger than CMSG_SPACE(4)
+    let mut msg:libc::msghdr=unsafe{std::mem::zeroed()};
+    msg.msg_iov=&mut iov;msg.msg_iovlen=1;
+    msg.msg_control=control.as_mut_ptr().cast();msg.msg_controllen=unsafe{libc::CMSG_SPACE(4)} as _;
+    // SAFETY: msg points at live buffers; CMSG_FIRSTHDR is non-null as controllen >= CMSG_SPACE(4).
+    let sent=unsafe{
+        let c=libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level=libc::SOL_SOCKET;(*c).cmsg_type=libc::SCM_RIGHTS;(*c).cmsg_len=libc::CMSG_LEN(4) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<i32>(),fd);
+        libc::sendmsg(stream.as_raw_fd(),&msg,libc::MSG_NOSIGNAL)
+    };
+    if sent<0{return Err(std::io::Error::last_os_error().into());}
+    (&*stream).write_all(&data[sent as usize..])?;Ok(())
 }
 
 const SERVICE_PREFIX:&str="runtime-service-";

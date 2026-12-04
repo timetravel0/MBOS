@@ -123,6 +123,8 @@ fn gateway_only_forwards_to_the_broker(){
     let (code,body)=post(addr,"/api/runtime",token,r#"{"op":"service-observe"}"#);
     assert_eq!(code,200,"{body}");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["result"]["seen"]["op"],"service-observe");
+    let (_,body)=post(addr,"/api/runtime",token,r#"{"op":"resource-open","id":"file:notes","mode":"read"}"#);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["ok"],false,"{body}");
     // No agent token in gateway mode: agents use MCP under their own UID.
     drop(child);
     let mut rest=String::new();out.read_to_string(&mut rest).unwrap();
