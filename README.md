@@ -561,3 +561,10 @@ At commit `ee5d118` on Linux x86-64 (GitHub Actions, stable Rust):
 
 
 The v0.1.3 build includes only the dependency closure of virtio_pci, virtio_blk and ext4 rather than copying the entire module tree. Kernel module compatibility and the smaller initramfs must be validated by the boot workflow. The guided menu is single-line text input, not a full-screen editor.
+
+## Verification evidence — branch `asot-core` at a92ecdd
+
+First fully green CI since d850c6e. Commits d850c6e–a1861be had failing CI (Browser acceptance, then Clippy on Linux), so the reference monitor acceptance did not run after f9b7cfb, and `boot/secure_smoke.py` never ran because of a YAML folding error in `boot.yml`.
+- [MBOS verification run 47294676781](https://github.com/timetravel0/MBOS/actions/runs/47294676781): cargo test, Clippy (`-D warnings`), Linux reference monitor acceptance (`tools/runtime_acceptance.py`), document extraction fixtures and Playwright browser acceptance all passed.
+- [MBOS boot image run 47294676758](https://github.com/timetravel0/MBOS/actions/runs/47294676758): boot + persistence, guest Workspace API and secure runtime boot smoke tests all passed.
+- Browser acceptance was flaky (about 1 failure in 8 locally); after the fix it passed 15 of 15 local runs.

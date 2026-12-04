@@ -115,3 +115,9 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## v0.4 native execution integration candidate
 - Bounded worker computation, manifest-scoped app-call, local UID graphical client, mediated file projection, document proposals and approval ceiling recheck.
 - Expanded acceptance fixtures; general workload sandbox, guest graphical login and full release gates still open.
+
+## Fix — CI green again (383e0d3, a92ecdd)
+- Clippy failed on Linux only (`src/runtime.rs`): `[b'R']` instead of `*b"R"`, and `read`/`write` declared with `u8` pointers instead of `c_void`. Because Clippy runs before the reference monitor acceptance, that test had not run since f9b7cfb.
+- `boot.yml` folded two commands into one YAML plain scalar, so `secure_smoke.py` was passed as an ignored argument to `web_smoke.py` and never ran. It is now its own step and passes.
+- Workspace: a save re-selected its object after refreshing even if the user had moved to another object meanwhile. Saves now show "Saving…" and re-select only if navigation did not change.
+- The browser test waited for status "Saved" that was already set by the previous save (flaky, about 1 run in 8); it now waits for the new revision.
