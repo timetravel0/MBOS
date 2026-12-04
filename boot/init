@@ -37,6 +37,9 @@ if grep -q 'mbos.secure=1' /proc/cmdline; then
             # Non-root principal uid:61900; sees only what runtime-policy grants it.
             # HTTPS; the certificate is generated once on the data disk, read as root before the drop.
             LAN=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^mbos\.lan=//p')
+            # LAN clients keep their real source address (QEMU slirp), so replies need a route back.
+            # restrict=on still blocks every connection the guest itself opens.
+            [ -n "$LAN" ] && ip route add default via 10.0.2.2
             mbos-core "$MBOS_SOCKET" gateway 10.0.2.15:8080 61900 /mnt/data/secure-tls $LAN &
             echo "$!" > /run/mbos-web.pid
             echo 'Runtime web gateway runs as uid 61900. Grant it, e.g. runtime-services read.'
