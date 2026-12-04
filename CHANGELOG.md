@@ -111,3 +111,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## Unified v0.4 candidate
 - Secure network-off guest profile, root semantic operations through broker, native app manifests and ceiling, worker CPU/address-space bounds, periodic reconciliation, five local client roles.
 - Integrated host/guest acceptance fixtures, no manual intermediate testing. General application sandbox, secure graphical session and full resource mediation remain open.
+
+## v0.4 native execution integration candidate
+- Bounded worker computation, manifest-scoped app-call, local UID graphical client, mediated file projection, document proposals and approval ceiling recheck.
+- Expanded acceptance fixtures; general workload sandbox, guest graphical login and full release gates still open.

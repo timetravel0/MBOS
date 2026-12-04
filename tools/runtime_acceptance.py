@@ -81,12 +81,24 @@ def main():
             preview=request(sock,{"op":"app-preview","id":"explorer","expected":0,"payload":manifest})["result"]
             assert request(sock,{"op":"app-put","id":"explorer","expected":0,"payload":manifest,"head":preview["head"],"approval":preview["approval"]})["ok"]
             assert as_uid(61021,sock,db,{"op":"read","id":"project"})["response"]["ok"]
+            computed=as_uid(61021,sock,db,{"op":"app-call","app":"explorer","request":{"op":"read","id":"project"}})["response"]
+            assert computed["ok"] and computed["result"]["isolated_compute"]["bytes"]>0
+            assert not as_uid(61021,sock,db,{"op":"app-call","app":"explorer","request":{"op":"read","id":"secret"}})["response"]["ok"]
+            assert as_uid(61021,sock,db,{"op":"file-read","name":"project.json"})["response"]["ok"]
+            assert not as_uid(61021,sock,db,{"op":"file-read","name":"secret.json"})["response"]["ok"]
             assert not as_uid(61021,sock,db,{"op":"read","id":"secret"})["response"]["ok"]
             assert request(sock,{"op":"policy-replace","expected":8,"policy":{"grants":[]}})["ok"]
             assert not as_uid(61021,sock,db,{"op":"read","id":"project"})["response"]["ok"]
             assert request(sock,{"op":"service-reconcile"})["result"]["explorer"]["observed"]=="denied"
             assert request(sock,{"op":"model-admin","request":{"op":"verify"}})["ok"]
             assert not as_uid(61021,sock,db,{"op":"model-admin","request":{"op":"verify"}})["response"]["ok"]
+            assert request(sock,{"op":"policy-replace","expected":9,"policy":{"grants":[{"uid":61001,"id":"report","op":"read"},{"uid":61001,"id":"report","op":"propose"},{"uid":61001,"id":"secret","op":"read"}]}})["ok"]
+            dp=as_uid(61001,sock,db,{"op":"proposal-submit","id":"report","expected":1,"text":"Revised {{secret:value}}"})["response"]
+            assert dp["ok"]
+            ph=dp["result"]["proposal"]
+            review=request(sock,{"op":"proposal-review","proposal":ph})["result"]
+            assert request(sock,{"op":"proposal-approve","proposal":ph,"head":review["head"]})["ok"]
+            assert as_uid(61001,sock,db,{"op":"file-read","name":"report.md"})["response"]["result"]["body"]=="Revised 9000"
             # Dependency-governed actual worker processes.
             def service(id,expected,payload):
                 preview=request(sock,{"op":"service-preview","id":id,"expected":expected,"payload":payload})

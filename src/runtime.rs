@@ -98,6 +98,22 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     let (generation,p)=policy(s)?;
     let admin=peer==0;
     let p=if admin{p}else{restrict_app_policy(s,peer,p)?};
+    if op=="file-read"{
+        let name=req["name"].as_str().ok_or("denied")?;
+        let (id,ext)=name.rsplit_once('.').ok_or("denied")?;
+        if !resource_id(id){return Err("denied".into());}
+        let mapped=match ext{"md"=>"render","json"=>"read",_=>return Err("denied".into())};
+        let result=dispatch(s,services,peer,&json!({"op":mapped,"id":id}))?;
+        let body=if ext=="md"{result["text"].as_str().ok_or("denied")?.to_owned()}else{serde_json::to_string_pretty(&result["payload"])?};
+        return Ok(json!({"body":body}));
+    }
+    if op=="identity"{
+        return Ok(json!({"uid":peer,"administrator":admin,"policy_generation":generation}));
+    }
+    if op=="my-capabilities"{
+        let grants=p["grants"].as_array().ok_or("denied")?;
+        return Ok(json!(grants.iter().filter(|g|g["uid"].as_u64()==Some(peer as u64)).collect::<Vec<_>>()));
+    }
     if op=="model-admin"{
         if !admin{return Err("denied".into());}
         let request=&req["request"];
@@ -110,6 +126,29 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         }
         // Model API calls are still broker-owned; no database handles leave the process.
         return mbos::model_api::dispatch(s,request,ADMIN);
+    }
+    if op=="app-call"{
+        let app_id=req["app"].as_str().ok_or("denied")?;
+        service_key(app_id)?;
+        let (_,_,a)=s.get(&format!("{APP_PREFIX}{app_id}"),None)?;
+        let app_uid=a["manifest"]["uid"].as_u64().ok_or("denied")? as u32;
+        if !admin&&peer!=app_uid{return Err("denied".into());}
+        if a["desired"]!=true||!app_grants(s,&a)?||!services.running(app_id)?{return Err("denied".into());}
+        let call=&req["request"];
+        let operation=call["op"].as_str().ok_or("denied")?;
+        let entry=a["manifest"]["entry"].as_str().ok_or("denied")?;
+        let permitted=match entry{
+            "model-explorer"=>matches!(operation,"read"|"semantic-read"),
+            "document-studio"=>operation=="render",
+            "ai-control-center"=>matches!(operation,"read"|"semantic-read"|"render"),
+            _=>false
+        };
+        if !permitted{return Err("denied".into());}
+        // Even administrator diagnostics use the application's actual UID policy.
+        let result=dispatch(s,services,app_uid,call)?;
+        let bytes=serde_json::to_vec(&result)?;
+        let computed=services.compute(app_id,&bytes)?;
+        return Ok(json!({"result":result,"isolated_compute":computed}));
     }
     if op.starts_with("app-"){
         if !admin{return Err("denied".into());}
@@ -143,6 +182,7 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
             let Some(id)=v["id"].as_str().filter(|id|resource_id(id)) else{continue;};
             if !admin&&!allowed(&p,peer,id,"read",generation){continue;}
             if admin||v["kind"]=="data"{visible.push(v.clone());}
+            else{visible.push(json!({"id":id,"kind":v["kind"]}));}
         }
         return Ok(json!(visible));
     }
@@ -375,7 +415,8 @@ impl Services{
             Ok(())
         });}
         let mut child=cmd.spawn()?;
-        let ready=(||->Result<()> {let out=child.stdout.as_mut().ok_or("missing worker readiness pipe")?;let mut fd=PollFd{fd:out.as_raw_fd(),events:1,revents:0};if unsafe{poll(&mut fd,1,2000)}!=1{return Err("worker readiness timeout".into());}let mut b=[0];out.read_exact(&mut b)?;if b!=[b'R']{return Err("worker isolation not established".into());}Ok(())})();
+        let ready=(||->Result<()> {let out=child.stdout.as_mut().ok_or("missing worker readiness pipe")?;let mut fd=PollFd{fd:out.as_raw_fd(),events:1,revents:0};if unsafe{poll(&mut fd,1,2000)}!=1{return Err("worker readiness timeout".into());}
+    let mut b=[0];out.read_exact(&mut b)?;if b!=[b'R']{return Err("worker isolation not established".into());}Ok(())})();
         if let Err(e)=ready{let _=child.kill();let _=child.wait();return Err(e);}
         self.children.insert(id.to_owned(),child);Ok(())
     }
@@ -457,12 +498,26 @@ pub fn worker()->Result<()>{
     let program=Program{len:filter.len() as u16,filter:filter.as_ptr()};
     unsafe extern "C"{fn read(fd:i32,buf:*mut u8,len:usize)->isize;fn write(fd:i32,buf:*const u8,len:usize)->isize;fn _exit(status:i32)->!;}
     if unsafe{prctl(38,1usize,0usize,0usize,0usize)}!=0||unsafe{prctl(22,2usize,&program as *const Program)}!=0{return Err("seccomp setup failed".into());}
+    fn raw_read(mut b:&mut [u8])->bool{
+        while !b.is_empty(){let n=unsafe{read(0,b.as_mut_ptr(),b.len())};if n<=0{return false;}b=&mut b[n as usize..];}true
+    }
     // Avoid Rust runtime calls after installing the filter.
     unsafe{
         if write(1,b"R".as_ptr(),1)!=1{_exit(1);}
-        let mut b=[0u8;1];
-        while read(0,b.as_mut_ptr(),1)>0{}
-        _exit(0);
+        let mut header=[0u8;4];
+        let mut buf=[0u8;32768];
+        loop{
+            if !raw_read(&mut header){_exit(0);}
+            let len=u32::from_le_bytes(header) as usize;
+            if len>buf.len(){_exit(2);}
+            let data=&mut buf[..len];
+            if !raw_read(data){_exit(3);}
+            let mut checksum=2166136261u32;
+            let mut lines=0u32;
+            for byte in data.iter(){checksum=(checksum^u32::from(*byte)).wrapping_mul(16777619);if *byte==b'\n'{lines+=1;}}
+            let mut out=[0u8;12];out[..4].copy_from_slice(&(len as u32).to_le_bytes());out[4..8].copy_from_slice(&checksum.to_le_bytes());out[8..].copy_from_slice(&lines.to_le_bytes());
+            if write(1,out.as_ptr(),out.len())!=out.len() as isize{_exit(4);}
+        }
     }
 }
 #[cfg(not(target_arch="x86_64"))]
@@ -475,11 +530,36 @@ fn proposal(s:&mut Store,policy:&Value,generation:i64,peer:u32,op:&str,req:&Valu
         let id=req["id"].as_str().filter(|x|resource_id(x)).ok_or("denied")?;
         if peer==0||!allowed(policy,peer,id,"read",generation)||!allowed(policy,peer,id,"propose",generation){return Err("denied".into());}
         let (rev,kind,_)=s.get(id,None)?;
-        if kind!="data"||req["expected"].as_i64()!=Some(rev){return Err("denied".into());}
-        let v=req["payload"].as_object().ok_or("denied")?;
-        if v.keys().any(|k|k.starts_with("_runtime_"))||v.values().any(|v|v.is_array()||v.is_object()){return Err("denied".into());}
+        if req["expected"].as_i64()!=Some(rev){return Err("denied".into());}
+        let payload=match kind.as_str(){
+            "data"=>{
+                let v=req["payload"].as_object().ok_or("denied")?;
+                if v.keys().any(|k|k.starts_with("_runtime_"))||v.values().any(|v|v.is_array()||v.is_object()){return Err("denied".into());}
+                req["payload"].clone()
+            }
+            "document"=>{
+                let text=req["text"].as_str().ok_or("denied")?;
+                let mut next=mbos::template_payload(text)?;
+                let (_,_,old)=s.get(id,None)?;
+                // Author must be authorized for both old and proposed dependencies,
+                // to avoid using editing as an oracle for inaccessible resources.
+                for doc in [&old,&next]{
+                    for r in doc["refs"].as_array().ok_or("denied")?{
+                        let dst=r["id"].as_str().filter(|x|resource_id(x)).ok_or("denied")?;
+                        if !r["rev"].is_null()||!allowed(policy,peer,dst,"read",generation){return Err("denied".into());}
+                        let (_,k,v)=s.get(dst,None)?;
+                        let field=r["field"].as_str().ok_or("denied")?;
+                        let value=if k=="instance"{v["properties"].get(field.strip_prefix("properties.").ok_or("denied")?)}else if k=="data"{v.get(field)}else{None}.ok_or("denied")?;
+                        if value.is_array()||value.is_object(){return Err("denied".into());}
+                    }
+                }
+                for k in ["source_artifact","source_sha256","import_plan"]{if let Some(v)=old.get(k){next[k]=v.clone();}}
+                next
+            }
+            _=>return Err("denied".into())
+        };
         let (generation,_,_)=s.get(POLICY,None)?;
-        let record=json!({"uid":peer,"target":id,"expected":rev,"policy_generation":generation,"payload":v});
+        let record=json!({"uid":peer,"target":id,"kind":kind,"expected":rev,"policy_generation":generation,"payload":payload});
         let hash=Sha256::digest(serde_json::to_vec(&record)?).iter().map(|b|format!("{b:02x}")).collect::<String>();
         let key=format!("runtime-proposal-{hash}");
         if s.authority(&key)?.is_none(){s.put(&key,"data",0,record,ADMIN)?;}
@@ -495,13 +575,18 @@ fn proposal(s:&mut Store,policy:&Value,generation:i64,peer:u32,op:&str,req:&Valu
     let committed=s.history(id)?.iter().any(|r|r["payload"]["_runtime_proposal"]==hash);
     if committed{return Ok(json!({"status":"committed","proposal":hash}));}
     let (generation,_,_)=s.get(POLICY,None)?;
-    let valid=kind=="data"&&rev==expected&&record["policy_generation"]==generation&&allowed(policy,proposer,id,"read",generation)&&allowed(policy,proposer,id,"propose",generation);
+    let effective=restrict_app_policy(s,proposer,policy.clone())?;
+    let target_kind=record["kind"].as_str().unwrap_or("data");
+    let deps_allowed=if target_kind=="document"{
+        [&current,&record["payload"]].iter().all(|doc|doc["refs"].as_array().is_some_and(|refs|refs.iter().all(|r|r["rev"].is_null()&&r["id"].as_str().is_some_and(|dst|allowed(&effective,proposer,dst,"read",generation)))))
+    }else{true};
+    let valid=matches!(target_kind,"data"|"document")&&kind==target_kind&&rev==expected&&record["policy_generation"]==generation&&deps_allowed&&allowed(&effective,proposer,id,"read",generation)&&allowed(&effective,proposer,id,"propose",generation);
     if op=="proposal-review"{return Ok(json!({"status":if valid{"pending"}else{"stale"},"proposal":hash,"plan":record,"current":current,"head":s.head()?}));}
     if !valid||req["head"]!=s.head()?{return Err("stale proposal".into());}
     let mut next=record["payload"].clone();
     next["_runtime_uid"]=json!(peer);
     next["_runtime_proposal"]=json!(hash);
-    let next_rev=s.put(id,"data",expected,next,ADMIN)?;
+    let next_rev=s.put(id,target_kind,expected,next,ADMIN)?;
     Ok(json!({"status":"committed","proposal":hash,"rev":next_rev}))
 }
 
@@ -582,5 +667,35 @@ impl Services{
         if req["head"]!=head||req["approval"]!=approval{return Err("stale application preview".into());}
         let rev=s.put(&key,"data",expected,v.clone(),ADMIN)?;
         Ok(json!({"revision":rev,"observed":self.reconcile(s)?}))
+    }
+}
+
+impl Services{
+    fn compute(&mut self,id:&str,bytes:&[u8])->Result<Value>{
+        if bytes.len()>32768{return Err("isolated computation input too large".into());}
+        let result=(||->Result<Value>{
+            let c=self.children.get_mut(id).ok_or("worker unavailable")?;
+            let input=c.stdin.as_mut().ok_or("worker input unavailable")?;
+            let output=c.stdout.as_mut().ok_or("worker output unavailable")?;
+            let mut frame=Vec::with_capacity(bytes.len()+4);
+            frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes());frame.extend_from_slice(bytes);
+            // Single outstanding request, poll before each small pipe write.
+            let deadline=Instant::now()+Duration::from_secs(2);
+            for chunk in frame.chunks(1024){
+                let ms=deadline.checked_duration_since(Instant::now()).ok_or("worker deadline")?.as_millis().min(2000) as i32;
+                let mut fd=PollFd{fd:input.as_raw_fd(),events:4,revents:0};
+                if unsafe{poll(&mut fd,1,ms)}!=1||fd.revents&4==0{return Err("worker input timeout".into());}
+                input.write_all(chunk)?;
+            }
+            let mut fd=PollFd{fd:output.as_raw_fd(),events:1,revents:0};
+            let ms=deadline.checked_duration_since(Instant::now()).ok_or("worker deadline")?.as_millis().min(2000) as i32;
+            if unsafe{poll(&mut fd,1,ms)}!=1||fd.revents&1==0{return Err("worker output timeout".into());}
+            let mut out=[0u8;12];output.read_exact(&mut out)?;
+            let n=u32::from_le_bytes(out[..4].try_into()?);
+            if n as usize!=bytes.len(){return Err("worker framing mismatch".into());}
+            Ok(json!({"bytes":n,"checksum":u32::from_le_bytes(out[4..8].try_into()?),"newlines":u32::from_le_bytes(out[8..].try_into()?)}))
+        })();
+        if result.is_err(){self.stop(id)?;}
+        result
     }
 }

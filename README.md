@@ -365,6 +365,23 @@ integrated fixture only in a disposable Linux VM after implementation:
 sudo python3 tools/runtime_acceptance.py; python3 boot/secure_smoke.py.
 See ADR-0016 for exact scope and remaining release gates.
 
+## Local secure graphical Workspace candidate
+
+On an existing authenticated Linux desktop, with Python Tk installed and a
+running protected broker, launch under a granted non-root UID:
+
+```sh
+python3 tools/secure_workspace.py /absolute/path/broker.sock
+```
+
+The client never opens SQLite or uses HTTP. Model Explorer, Document Studio,
+System Manager, Security Center and AI Control Center expose restricted
+operations. Administrator provisioning and approval stay on the trusted
+console. The guest still has a serial console, not a graphical login.
+The app-call operation runs a bounded fixed computation in the isolated
+worker; arbitrary executable applications remain unsupported.
+See ADR-0017. No manual intermediate tests executed.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

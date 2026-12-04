@@ -32,3 +32,5 @@ ADR-0014 adds conservative all-reference authorization for current document rend
 ADR-0015: fixed x86-64 worker syscall allowlist, readiness before running status, separate scoped agent proposals, and portable generation-aware capability predicate. Offline signature verification is not secure boot. External agents remain outside worker sandbox; no root credentials or arbitrary execution exposed by MCP.
 
 ADR-0016 adds a separate network-off secure boot profile and manifest capability ceiling. Root-only semantic API is not a multiuser solution. RLIMIT and seccomp apply to fixed workers; external agents/clients are not sandboxed by these controls. Do not expose legacy Workspace or ModelFS against the protected database.
+
+ADR-0017: app-call is a bounded fixed computation under existing worker seccomp; local GUI uses authenticated OS UID and is not itself sandboxed. Document proposals recheck dependencies and current app ceiling at approval. File projection is broker-mediated, not a FUSE mount. No LAN exposure or production isolation claim.
