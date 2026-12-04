@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `cc470e3` on branch `asot-core` (not yet merged into `master`).
-Latest evidence: [verification run 47295895234](https://github.com/timetravel0/MBOS/actions/runs/47295895234)
-and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/47295895086), all steps green.
+Last updated at commit `3c332b3` on branch `asot-core` (not yet merged into `master`).
+Latest evidence: [verification run 47299136990](https://github.com/timetravel0/MBOS/actions/runs/47299136990)
+and [boot run 47299137102](https://github.com/timetravel0/MBOS/actions/runs/47299137102), all steps green.
 
 ## Milestones
 
@@ -24,7 +24,7 @@ and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/4729
 | v0.0.1 | Architecture baseline | Docs, requirement IDs, ADRs | Done | `docs/`, ADR-0001…0002 |
 | v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Open | Done: `acceptance_v03` (ten documents), browser import review (`browser_test.py`). Missing: a guest test of semantic operations (`web_smoke.py` covers put/template/resolve/verify only) and an automated test that the agent token is denied writes (enforced in `src/web.rs`, untested; earlier listed as done by mistake). Live AI acceptance moved to v0.5 |
-| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Open | Done: [threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Missing: CI evidence at the commit that adds the threat model. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
+| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
 | **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 0 of 6 criteria done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
