@@ -1,5 +1,5 @@
 """Linux-only OS isolation acceptance; run as root in disposable CI/VM."""
-import json, os, pathlib, socket, subprocess, sys, tempfile, time
+import json, os, pathlib, socket, subprocess, sys, tempfile, time, urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=ROOT/"target/debug/mbos"
 def request(path,obj):
@@ -154,6 +154,31 @@ def main():
             proc=start()
             observed=request(sock,{"op":"service-observe"})["result"]
             assert observed["A"]["observed"]=="stopped" and observed["D"]["observed"]=="running"
+            # v0.4 criterion 7: the web gateway is an ordinary broker client under UID 61900.
+            assert subprocess.run([str(binary),str(sock),"gateway","127.0.0.1:0"],capture_output=True,timeout=5).returncode!=0 # root without a UID refused
+            gw=subprocess.Popen([str(binary),str(sock),"gateway","127.0.0.1:0","61900"],stdout=subprocess.PIPE,text=True)
+            try:
+                ready=gw.stdout.readline().split();addr,token=ready[3],ready[5]
+                assert "Uid:\t61900\t61900\t61900\t61900" in pathlib.Path(f"/proc/{gw.pid}/status").read_text() # real, effective, saved, fs
+                def web(op,**kw):
+                    r=urllib.request.Request(f"http://{addr}/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Origin":f"http://{addr}"})
+                    with urllib.request.urlopen(r,timeout=5) as res:return json.load(res)
+                assert web("identity")["result"]["uid"]==61900
+                assert not web("service-observe")["ok"] # no grant yet
+                gen=request(sock,{"op":"policy"})["result"]["generation"]
+                assert not request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":[{"uid":61900,"id":"runtime-services","op":"write"}]}})["ok"]
+                grants=[{"uid":61900,"id":"runtime-services","op":"read"},{"uid":61900,"id":"project","op":"read"},{"uid":61900,"id":"project","op":"propose"}]
+                assert request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":grants}})["ok"]
+                seen=web("service-observe")["result"]
+                assert seen["D"]["observed"]=="running" and seen["A"]["observed"]=="stopped",seen
+                project=web("read",id="project")["result"]
+                assert web("proposal-submit",id="project",expected=project["rev"],payload={"budget":1})["ok"]
+                for op,kw in (("write",dict(id="project",expected=project["rev"],payload={"budget":2})),("service-reconcile",{}),("service-config-preview",dict(id="C",expected=2,payload={"memory_mib":1})),("policy",{}),("proposal-approve",{}),("read",dict(id="runtime-services")),("model-admin",dict(request={"op":"verify"}))):
+                    assert not web(op,**kw)["ok"],op
+                assert request(sock,{"op":"read","id":"project"})["result"]["rev"]==project["rev"] # nothing written
+                print("MBOS RUNTIME WEB GATEWAY PASS")
+            finally:
+                gw.terminate();gw.wait(timeout=5)
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")
         finally:

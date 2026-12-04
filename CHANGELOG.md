@@ -158,3 +158,10 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 
 ## License
 - Apache-2.0 approved by the owner: `LICENSE`, `Cargo.toml` `license`, `docs/LICENSING.md` with dependency licenses.
+
+## v0.4 criterion 7: runtime web gateway
+- `mbos SOCKET gateway ADDRESS [UID]`: the web server in gateway mode forwards each request to the broker socket; started as root it drops to the given UID first (Linux). No database access, no agent token, `/api/model` absent.
+- New page `workspace/runtime.html`: identity, services (desired/observed from the journal, live), capabilities, readable objects and documents, proposal submission.
+- Broker: grant `{"uid":N,"id":"runtime-services","op":"read"}` allows `service-observe` only; any other op on that pseudo-resource is refused.
+- Secure boot: `MBOS_SECURE=1 MBOS_WEB=1` starts the gateway as UID 61900, forwarded from host loopback only. Threat model: TB-8, ADV-6, T-23…T-26.
+- Tests: `gateway_only_forwards_to_the_broker` (host), `MBOS RUNTIME WEB GATEWAY PASS` (Linux broker), `MBOS SECURE WEB GATEWAY PASS` (guest VM).

@@ -1,5 +1,5 @@
 """Secure boot profile acceptance in QEMU; independent disposable disk."""
-import os,pathlib,subprocess,tempfile,select,time
+import json,os,pathlib,re,socket,subprocess,tempfile,select,time,urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def wait(p,marker,seconds=90):
     end=time.monotonic()+seconds;buf=b""
@@ -8,24 +8,43 @@ def wait(p,marker,seconds=90):
             data=os.read(p.stdout.fileno(),4096)
             if not data:break
             buf+=data
-            if marker in buf:return buf
+            if re.search(marker,buf):return buf
     raise AssertionError("Missing "+repr(marker)+": "+buf[-5000:].decode(errors="replace"))
 def command(p,line,marker):
     p.stdin.write((line+"\n").encode());p.stdin.flush()
     return wait(p,marker,20)
 with tempfile.TemporaryDirectory() as d:
     env={**os.environ,"MBOS_SECURE":"1","MBOS_WEB":"0","MBOS_DISK":str(pathlib.Path(d)/"secure.img")}
-    def start():
-        p=subprocess.Popen(["bash",str(ROOT/"boot/run.sh")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env)
-        wait(p,b"MBOS SECURE BOOT OK");return p
-    p=start()
+    def start(e=env,marker=b"MBOS SECURE BOOT OK"):
+        p=subprocess.Popen(["bash",str(ROOT/"boot/run.sh")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=e)
+        return p,wait(p,marker)
+    p,_=start()
     try:
         command(p,"mbos runtime '{\"op\":\"create\",\"id\":\"proof\",\"expected\":0,\"payload\":{\"value\":271828}}'",b'"ok": true')
         command(p,"mbos runtime '{\"op\":\"read\",\"id\":\"proof\"}'",b'"value": 271828')
         p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
-        p=start()
+        p,_=start()
         command(p,"mbos runtime '{\"op\":\"read\",\"id\":\"proof\"}'",b'"value": 271828')
         p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
         print("MBOS SECURE BOOT + PERSISTENCE PASS")
+        # Runtime web gateway in the guest (v0.4 criterion 7), reached from host loopback only.
+        with socket.socket() as t:t.bind(("127.0.0.1",0));port=t.getsockname()[1]
+        token=rb"MBOS WEB READY \S+ TOKEN ([0-9a-f]{64})"
+        p,buf=start({**env,"MBOS_WEB":"1","MBOS_WEB_PORT":str(port)},rb"MBOS SECURE BOOT OK[\s\S]*"+token+rb"|"+token+rb"[\s\S]*MBOS SECURE BOOT OK")
+        secret=re.search(token,buf).group(1).decode()  # never printed
+        url=f"http://127.0.0.1:{port}"
+        def web(op,**kw):
+            r=urllib.request.Request(url+"/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json","Origin":url})
+            with urllib.request.urlopen(r,timeout=10) as res:return json.load(res)
+        with urllib.request.urlopen(url,timeout=10) as r:assert b"MBOS Runtime" in r.read()
+        assert web("identity")["result"]["uid"]==61900
+        assert not web("read",id="proof")["ok"]
+        gen=int(re.search(rb'"generation": (\d+)',command(p,"mbos runtime '{\"op\":\"policy\"}'",rb'"generation": \d+')).group(1))
+        command(p,"mbos runtime '{\"op\":\"policy-replace\",\"expected\":%d,\"policy\":{\"grants\":[{\"uid\":61900,\"id\":\"proof\",\"op\":\"read\"},{\"uid\":61900,\"id\":\"runtime-services\",\"op\":\"read\"}]}}'"%gen,b'"ok": true')
+        assert web("read",id="proof")["result"]["payload"]=={"value":271828}
+        assert web("service-observe")["ok"]
+        assert not web("write",id="proof",expected=1,payload={"value":1})["ok"]
+        p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
+        print("MBOS SECURE WEB GATEWAY PASS")
     finally:
         if p.poll() is None:p.kill();p.wait()

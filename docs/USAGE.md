@@ -355,6 +355,37 @@ integrated fixture only in a disposable Linux VM after implementation:
 sudo python3 tools/runtime_acceptance.py; python3 boot/secure_smoke.py.
 See ADR-0016 for exact scope and remaining release gates.
 
+## Runtime web gateway (secure profile, browser)
+
+The secure profile can expose a web page for the runtime. The gateway is an ordinary broker
+client running as UID 61900: it never opens the database and sees only what `runtime-policy`
+grants to `uid:61900`.
+
+```sh
+MBOS_SECURE=1 MBOS_WEB=1 bash boot/run.sh      # optional MBOS_WEB_PORT, default 8080
+```
+
+Open http://127.0.0.1:8080 on the host and paste the token printed after `MBOS WEB READY` on
+the console. Until the administrator grants something, the page shows only the gateway's
+identity. On the console, grant what the browser may see (read the current generation with
+`mbos runtime '{"op":"policy"}'` and pass it as `expected`):
+
+```sh
+mbos runtime '{"op":"policy-replace","expected":1,"policy":{"grants":[
+  {"uid":61900,"id":"runtime-services","op":"read"},
+  {"uid":61900,"id":"budget","op":"read"},{"uid":61900,"id":"budget","op":"propose"}]}}'
+```
+
+`runtime-services` + `read` allows observing services (desired and observed state from the
+journal) and nothing else. The page shows services (refreshed every 2 s), the gateway's
+capabilities, readable objects and documents, and submits proposals; approval stays on the
+console (`proposal-review`, `proposal-approve`). Single principal for everyone using the page: no per-user sessions, no TLS, no
+LAN (v0.4.x).
+
+Tests: host `cargo test --locked --test web gateway_only_forwards_to_the_broker`; Linux
+`sudo python3 tools/runtime_acceptance.py` (marker `MBOS RUNTIME WEB GATEWAY PASS`); guest
+`python3 boot/secure_smoke.py` (marker `MBOS SECURE WEB GATEWAY PASS`).
+
 ## Local secure graphical Workspace
 
 On an existing authenticated Linux desktop, with Python Tk installed and a

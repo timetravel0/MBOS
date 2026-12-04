@@ -17,6 +17,8 @@ under UIDs 61000–61999, local clients (`mbos runtime`, `tools/secure_workspace
 `tools/native_workspace.py`, `tools/mbos_runtime_mcp.py`) and the host-side import tools
 (`tools/document_extract.py`, `tools/semantic_planner.py`).
 
+Also in scope: the optional runtime web gateway (TB-8).
+
 Out of scope: the **development profile** (CLI with `MBOS_ACTOR`, Workspace HTTP API, ModelFS).
 It uses declared identities and is not a security boundary ([ADR-0018](adr/0018-single-identity-model.md)).
 
@@ -43,6 +45,7 @@ It uses declared identities and is not a security boundary ([ADR-0018](adr/0018-
 | TB-5 | AI agent ↔ broker | MCP bridge under the agent's own non-root UID; read, render, propose only |
 | TB-6 | Build host, QEMU host ↔ guest | Kernel, modules and initramfs built on the host; `SHA256SUMS` |
 | TB-7 | Administrator console ↔ broker | Root serial console; root maps to `runtime-admin` |
+| TB-8 | Browser ↔ runtime web gateway | Optional (`MBOS_SECURE=1 MBOS_WEB=1`). HTTP on the guest NIC, forwarded only from host `127.0.0.1`; ephemeral 256-bit token printed on the console; the gateway (`mbos SOCKET gateway ADDR 61900`) drops to UID 61900 and forwards each request to the broker as that UID |
 
 ## Adversaries
 
@@ -52,6 +55,7 @@ It uses declared identities and is not a security boundary ([ADR-0018](adr/0018-
 | ADV-2 | Compromised worker: code execution inside a running worker | Only the syscalls the seccomp filter allows (`read` fd 0, `write` fd 1, `exit`, `exit_group`, `rt_sigreturn`); it controls what it returns to the broker |
 | ADV-3 | Malicious document | Crafted PDF, DOCX or XLSX: parser exploits, zip/XML bombs, prompt injection in text |
 | ADV-4 | Misbehaving AI agent | Legitimate UID and grants through MCP; tries to read beyond grants, infer hidden data, or get its proposals applied without review |
+| ADV-6 | Hostile web page or local process on the host | Make the user's browser send requests to the gateway (CSRF, DNS rebinding); connect to the forwarded port from the host |
 | ADV-5 | Offline attacker with a copy of the data disk | Read and modify the disk image while MBOS is not running; restore an older copy |
 
 **Trusted** (not defended against): root in the guest, the host and QEMU, the Linux kernel,
@@ -87,6 +91,10 @@ present, incomplete or untested) · **Open** (no control).
 | T-19 | TB-2 | 5 | Read protected data from the disk image | None: the disk is not encrypted | **Open** | Accepted for the prototype; record before any LAN or multi-user claim |
 | T-20 | TB-6 | — | Tampered boot bundle | `SHA256SUMS` checked by `run.sh` (integrity only); optional signature check `tools/verify_bundle.sh` with an independently provisioned key | Partial | No secure boot, anti-rollback or signing in CI (R-024, R-027) |
 | T-21 | TB-6 | — | Compromised dependency | `Cargo.lock` with `--locked` builds | Partial | No SBOM, dependency review or signed release (R-027) |
+| T-23 | TB-8 | 6 | Cross-site request or DNS rebinding drives the gateway | `Host` must be `localhost`/`127.0.0.1`; `Origin` must match; `Sec-Fetch-Site: cross-site` refused; bearer token required (not a cookie); CSP `default-src 'none'` | Partial | Token, origin and path checks in `tests/web.rs`; no browser-driven CSRF test |
+| T-24 | TB-8 | 6 | Steal or guess the token | 256-bit random token, constant-time comparison, shown only on the console; host loopback only | Partial | A host process able to read the QEMU console output gets the token: the host is trusted |
+| T-25 | TB-8, TB-1 | 1, 6 | Compromised gateway acts beyond its role | The gateway is UID 61900 with no special status: the broker applies that UID's grants. It never opens the database. `runtime-services` grants only `service-observe`, read-only; a write grant on it is refused | Mitigated | `runtime_acceptance.py` `MBOS RUNTIME WEB GATEWAY PASS`: process UID 61900, denied before grant, write/reconcile/config/policy/approve/model-admin denied after grant, nothing written |
+| T-26 | TB-8 | 6 | One browser identity for every person using the page | Single principal (UID 61900) per gateway; no per-user sessions | **Open** | By design until v0.4.x (authenticated multi-user sessions, TLS) |
 | T-22 | TB-1 | 1 | Use development-profile tools (web, ModelFS, CLI) on the secure database | The secure profile does not start them; the guest `mbos` wrapper only forwards to the broker; DAC blocks non-root access to the database | Partial | Missing: explicit negative test |
 
 ## Hostile-process acceptance plan (v0.4 criterion 5)

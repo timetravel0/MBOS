@@ -8,7 +8,7 @@ fn run()->Result<()> {
     let a:Vec<String>=std::env::args().skip(1).collect();
     let arg=|i:usize| a.get(i).map(String::as_str).ok_or("missing argument");
     if a.is_empty() || matches!(a.first().map(String::as_str),Some("--help"|"help")) {
-        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay. See README for arguments.");
+        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay, serve ADDRESS. Secure runtime web gateway: mbos BROKER_SOCKET gateway ADDRESS [UID]. See docs/USAGE.md for arguments.");
         return Ok(());
     }
     #[cfg(target_os="linux")]
@@ -18,6 +18,7 @@ fn run()->Result<()> {
     #[cfg(target_os="linux")]
     if arg(1)?=="runtime-serve" {return runtime::serve(std::path::Path::new(arg(0)?),std::path::Path::new(arg(2)?));}
     if arg(1)?=="serve" { return web::serve(arg(0)?,arg(2)?); }
+    if arg(1)?=="gateway" { return web::gateway(arg(0)?,arg(2)?,a.get(3).map(|u|u.parse()).transpose()?); }
     let mut store=Store::open(arg(0)?)?;
     // ponytail: declared identity, not authenticated; replace with OS user or keys when R-010 needs real security.
     let actor=std::env::var("MBOS_ACTOR").unwrap_or_else(|_|"local".into());

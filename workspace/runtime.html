@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MBOS Runtime</title>
+<style>
+body{font:15px system-ui,sans-serif;margin:0;background:#f6f7f9;color:#1d2330}
+header{background:#1d2330;color:#fff;padding:14px 20px}header h1{margin:0;font-size:20px}header p{margin:4px 0 0;opacity:.8}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;padding:16px}
+section{background:#fff;border:1px solid #dde1e7;border-radius:8px;padding:14px}h2{margin:0 0 10px;font-size:16px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px;border-bottom:1px solid #eef0f3}
+.running{color:#167a3a}.failed,.denied{color:#b42318}.blocked,.stopped{color:#8a6100}
+input,textarea,button{font:inherit;padding:6px;margin:3px 0;box-sizing:border-box}input,textarea{width:100%}
+pre{white-space:pre-wrap;background:#f1f3f6;padding:8px;border-radius:6px;min-height:20px}
+#login{max-width:420px;margin:60px auto}.hidden{display:none}#status{font-weight:600}
+</style></head><body>
+<header><h1>MBOS Runtime</h1><p>Secure profile. Every request goes through the broker as <span id="who">…</span>. <span id="status"></span></p></header>
+<section id="login"><h2>Connect</h2><p>Paste the token printed after <code>MBOS WEB READY</code> on the MBOS console.</p>
+<input id="token" type="password" autocomplete="off"><button id="connect">Connect</button></section>
+<main id="app" class="hidden">
+<section><h2>Services <small>(desired / observed, from the journal)</small></h2><table><thead><tr><th>Service</th><th>Desired</th><th>Observed</th><th>Rev</th></tr></thead><tbody id="services"></tbody></table><p id="servicesNote"></p></section>
+<section><h2>My capabilities</h2><table><tbody id="caps"></tbody></table></section>
+<section><h2>Objects I can read</h2><table><tbody id="objects"></tbody></table><pre id="object"></pre></section>
+<section><h2>Propose a change</h2><p>Approval stays on the administrator console.</p>
+<input id="pid" placeholder="object id"><input id="pexp" placeholder="expected revision" inputmode="numeric">
+<textarea id="pbody" rows="3" placeholder='data: {"value":1} · document: new text'></textarea><button id="propose">Submit proposal</button><pre id="presult"></pre></section>
+</main>
+<script>
+let token="";const $=id=>document.getElementById(id);
+const text=(tag,v,cls)=>{const e=document.createElement(tag);e.textContent=v;if(cls)e.className=cls;return e};
+async function call(op,args={}){
+  const r=await fetch("/api/runtime",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:JSON.stringify({op,...args})});
+  const v=await r.json();if(!r.ok)throw new Error(v.error||r.status);if(!v.ok)throw new Error("Denied by the broker");return v.result}
+function rows(tbody,list){tbody.replaceChildren(...list.map(cells=>{const tr=document.createElement("tr");cells.forEach(c=>tr.append(c));return tr}))}
+async function services(){
+  try{const s=await call("service-observe");$("servicesNote").textContent="";
+    rows($("services"),Object.entries(s).map(([id,v])=>[text("td",id),text("td",v.desired?"running":"stopped"),text("td",v.observed,v.observed),text("td",v.revision)]))}
+  catch(e){rows($("services"),[]);$("servicesNote").textContent="Not visible: needs a read grant on runtime-services."}}
+async function load(){
+  const me=await call("identity");$("who").textContent="uid "+me.uid+" (policy generation "+me.policy_generation+")";
+  rows($("caps"),(await call("my-capabilities")).map(g=>[text("td",g.op),text("td",g.id)]));
+  rows($("objects"),(await call("list")).map(o=>{const b=text("button","open");b.onclick=()=>open(o.id,o.kind);return [text("td",o.id),text("td",o.kind),(()=>{const td=document.createElement("td");td.append(b);return td})()]}));
+  await services()}
+async function open(id,kind){try{const v=kind==="document"?(await call("render",{id})).text:JSON.stringify(await call("read",{id}),null,2);$("object").textContent=v}catch(e){$("object").textContent=e.message}}
+$("connect").onclick=async()=>{token=$("token").value.trim();try{await load();$("login").classList.add("hidden");$("app").classList.remove("hidden");setInterval(services,2000)}catch(e){alert(e.message)}};
+$("propose").onclick=async()=>{const id=$("pid").value.trim(),expected=Number($("pexp").value),body=$("pbody").value;let args={id,expected};
+  try{args.payload=JSON.parse(body)}catch{args.text=body}
+  try{$("presult").textContent=JSON.stringify(await call("proposal-submit",args),null,2)}catch(e){$("presult").textContent=e.message}};
+</script></body></html>

@@ -68,8 +68,8 @@ fn validate_policy(p:&Value)->Result<()>{
     let mut seen=BTreeSet::new();
     for g in entries{
         let uid=g["uid"].as_u64().filter(|x|*x>0&&*x<=u32::MAX as u64).ok_or("invalid principal UID")?;
-        let id=g["id"].as_str().filter(|x|resource_id(x)).ok_or("invalid resource id")?;
-        let op=g["op"].as_str().filter(|x|matches!(*x,"read"|"write"|"propose")).ok_or("invalid capability")?;
+        let id=g["id"].as_str().filter(|x|resource_id(x)||*x==SERVICES_VIEW).ok_or("invalid resource id")?;
+        let op=g["op"].as_str().filter(|x|matches!(*x,"read"|"write"|"propose")&&(id!=SERVICES_VIEW||*x=="read")).ok_or("invalid capability")?;
         if g.as_object().is_none_or(|o|o.len()!=3)||!seen.insert((uid,id,op)){return Err("invalid or duplicate grant".into());}
     }
     Ok(())
@@ -154,7 +154,8 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         return services.app(s,op,req);
     }
     if op.starts_with("service-"){
-        if !admin{return Err("denied".into());}
+        // Read-only observation for a principal granted read on SERVICES_VIEW (e.g. the web gateway).
+        if !admin&&!(op=="service-observe"&&allowed(&p,peer,SERVICES_VIEW,"read",generation)){return Err("denied".into());}
         return services.dispatch(s,op,req);
     }
     if matches!(op,"proposal-submit"|"proposal-review"|"proposal-approve"){
@@ -326,6 +327,8 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
 const SERVICE_PREFIX:&str="runtime-service-";
 const APP_PREFIX:&str="runtime-app-";
 const OBSERVED_PREFIX:&str="runtime-observed-";
+/// Pseudo-resource: a read grant on it allows `service-observe` and nothing else.
+const SERVICES_VIEW:&str="runtime-services";
 fn approval_of(v:&Value)->Result<String>{
     use sha2::{Digest,Sha256};
     Ok(Sha256::digest(serde_json::to_vec(v)?).iter().map(|b|format!("{b:02x}")).collect())

@@ -86,3 +86,46 @@ fn agent_token_is_read_and_preview_only(){
     drop(child);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn post(addr:&str,path:&str,token:&str,body:&str)->(u16,String){
+    let mut s=TcpStream::connect(addr).unwrap();
+    write!(s,"POST {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    let mut r=String::new();s.read_to_string(&mut r).unwrap();
+    let (h,b)=r.split_once("\r\n\r\n").unwrap();
+    (h.split_whitespace().nth(1).unwrap().parse().unwrap(),b.to_owned())
+}
+#[test]
+fn gateway_only_forwards_to_the_broker(){
+    use std::os::unix::net::UnixListener;
+    let dir=std::env::temp_dir().join(format!("mbos-gw-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock=dir.join("broker.sock");
+    let listener=UnixListener::bind(&sock).unwrap();
+    // Fake broker: echoes each request line as {"ok":true,"result":{"seen":request}}.
+    std::thread::spawn(move||for conn in listener.incoming().flatten(){
+        let mut line=String::new();
+        if BufReader::new(&conn).read_line(&mut line).unwrap_or(0)==0{continue;}
+        let seen:Value=serde_json::from_str(&line).unwrap();
+        writeln!(&conn,"{}",json!({"ok":true,"result":{"seen":seen}})).unwrap();
+    });
+    let mut child=Child(Command::new(env!("CARGO_BIN_EXE_mbos")).arg(&sock).args(["gateway","127.0.0.1:0"]).stdout(Stdio::piped()).spawn().unwrap());
+    let mut out=BufReader::new(child.0.stdout.take().unwrap());
+    let mut ready=String::new();out.read_line(&mut ready).unwrap();
+    let parts=ready.split_whitespace().collect::<Vec<_>>();
+    let (addr,token)=(parts[3],parts[5]);
+    let mut page=String::new();
+    let mut s=TcpStream::connect(addr).unwrap();
+    write!(s,"GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+    s.read_to_string(&mut page).unwrap();
+    assert!(page.contains("MBOS Runtime"));
+    assert_eq!(post(addr,"/api/runtime","wrong",r#"{"op":"identity"}"#).0,401);
+    assert_eq!(post(addr,"/api/model",token,r#"{"op":"list"}"#).0,404);
+    let (code,body)=post(addr,"/api/runtime",token,r#"{"op":"service-observe"}"#);
+    assert_eq!(code,200,"{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["result"]["seen"]["op"],"service-observe");
+    // No agent token in gateway mode: agents use MCP under their own UID.
+    drop(child);
+    let mut rest=String::new();out.read_to_string(&mut rest).unwrap();
+    assert!(!rest.contains("AGENT"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
