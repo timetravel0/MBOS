@@ -48,7 +48,7 @@ Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every 
 Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) ~~web gateway → criterion 7~~ done; (c) ~~crash during policy update → criterion 3~~ done; (d) concurrent broker
 with per-connection limits (done) and `libc` → criterion 1;
 (e) ~~real sandbox, first used by the document parser → criterion 2 and R-023~~ done; (f) ~~hostile-process bypass suite → criterion 5~~ done; (g) systemd comparison on
-the ASC-08 fixture → criterion 6. Critical path: (e) → (f).
+the ASC-08 fixture → criterion 6. Remaining: (g), then the rest of (d).
 
 ## Decisions
 
