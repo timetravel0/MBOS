@@ -369,10 +369,10 @@ def main():
             def timed(uid,ops,seconds=0):return subprocess.Popen([sys.executable,str(timing),str(sock),json.dumps(ops),str(seconds)],preexec_fn=demote(uid),stdout=subprocess.PIPE,text=True)
             heavy=[{"op":"list"},{"op":"proposal-mine"},{"op":"my-capabilities"},{"op":"read","id":"load-04000"}]
             single=json.loads(timed(61201,heavy).communicate(timeout=300)[0])
-            quiet=json.loads(timed(61021,[{"op":"identity"}],3).communicate(timeout=60)[0])["identity"][0]
+            quiet=json.loads(timed(61021,[{"op":"identity"}],3).communicate(timeout=60)[0])["identity"]
             attackers=[timed(61201,[{"op":"list"}],8) for _ in range(8)]
             time.sleep(1)
-            loaded=json.loads(timed(61021,[{"op":"identity"}],5).communicate(timeout=120)[0])["identity"][0]
+            loaded=json.loads(timed(61021,[{"op":"identity"}],5).communicate(timeout=120)[0])["identity"]
             root_t=time.monotonic()
             with socket.socket(socket.AF_UNIX) as c:
                 c.settimeout(120);c.connect(str(sock));c.sendall(b'{"op":"identity"}\n');root_ok=json.loads(c.makefile("rb").readline() or b"{}").get("ok")
@@ -381,7 +381,11 @@ def main():
             print("BROKER_LOAD "+json.dumps({"objects":N,"grants":len(grants),"create_seconds":round(created,1),
                 "worst_single_request_seconds":single,"identity_worst_idle":quiet,
                 "identity_worst_under_8_list_loops":loaded,"root_identity_under_load":root_loaded}))
-            assert all(v[1] for v in single.values()),single
+            # Stated bounds (debug build, CI runner): every heavy request answered within 2 s; another
+            # UID and root served within 1.5 s while one UID loops the heaviest request on 8 connections.
+            assert all(v[1] and v[0]<2 for v in single.values()),single
+            assert loaded[0]<1.5 and loaded[1] and root_loaded[0]<1.5 and root_loaded[1],(loaded,root_loaded)
+            print("MBOS BROKER LOAD PASS")
             print(f"MBOS HOSTILE PROCESS PASS ({attempts} attempts denied)")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")

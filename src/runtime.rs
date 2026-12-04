@@ -76,10 +76,17 @@ fn validate_policy(p:&Value)->Result<()>{
     }
     Ok(())
 }
+thread_local!{static POLICY_CACHE:std::cell::RefCell<Option<(i64,Value)>>=const{std::cell::RefCell::new(None)};}
+/// The validated policy, parsed once per revision: revisions are immutable and only this
+/// broker writes the database.
 fn policy(s:&Store)->Result<(i64,Value)>{
+    let current=s.rev(POLICY)?.ok_or("missing policy")?;
+    if let Some(hit)=POLICY_CACHE.with(|c|c.borrow().clone().filter(|(r,_)|*r==current)){return Ok(hit);}
     let (rev,kind,p)=s.get(POLICY,None)?;
     if kind!="data"||s.authority(POLICY)?.as_deref()!=Some(ADMIN){return Err("invalid policy authority".into());}
-    validate_policy(&p)?;Ok((rev,p))
+    validate_policy(&p)?;
+    POLICY_CACHE.with(|c|*c.borrow_mut()=Some((rev,p.clone())));
+    Ok((rev,p))
 }
 fn allowed(p:&Value,uid:u32,id:&str,op:&str,generation:i64)->bool{
     use mbos::capability::{Grant,Request,Operation,permits};
@@ -174,8 +181,8 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     if op=="proposal-mine"{
         // A principal's own proposals and their status, as proposal-review would judge them.
         let mut out=Vec::new();
-        for x in s.list()?.as_array().ok_or("invalid catalog")?{
-            let Some(hash)=x["id"].as_str().and_then(|i|i.strip_prefix("runtime-proposal-")) else{continue;};
+        for full in s.ids("runtime-proposal-")?{
+            let Some(hash)=full.strip_prefix("runtime-proposal-") else{continue;};
             let (_,_,r)=s.get(&format!("runtime-proposal-{hash}"),None)?;
             if r["uid"].as_u64()!=Some(u64::from(peer)){continue;}
             let target=r["target"].as_str().ok_or("invalid proposal")?;
@@ -206,13 +213,20 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     if op=="list"{
         let list=s.list()?;
         let mut visible=Vec::new();
-        // Candidates from this UID's own read grants, each still confirmed by `allowed`:
+        // One pass over the grants, each decided by `permits` exactly as `allowed` would:
         // linear in objects plus grants instead of objects times grants.
-        let readable:BTreeSet<&str>=p["grants"].as_array().into_iter().flatten()
-            .filter(|g|g["uid"].as_u64()==Some(u64::from(peer))&&g["op"]=="read").filter_map(|g|g["id"].as_str()).collect();
+        let readable:BTreeSet<&str>={
+            use mbos::capability::{Grant,Request,Operation,permits};
+            let active=u64::try_from(generation).unwrap_or(0);
+            p["grants"].as_array().into_iter().flatten().filter_map(|g|{
+                let id=g["id"].as_str()?;
+                let ok=g["uid"].as_u64()==Some(u64::from(peer))&&g["op"]=="read"&&permits(Grant{principal:peer,resource:id,operation:Operation::Read,generation:active},Request{principal:peer,resource:id,operation:Operation::Read,generation:active},active);
+                ok.then_some(id)
+            }).collect()
+        };
         for v in list.as_array().ok_or("invalid catalog")?{
             let Some(id)=v["id"].as_str().filter(|id|resource_id(id)) else{continue;};
-            if !(admin||readable.contains(id)&&allowed(&p,peer,id,"read",generation)){continue;}
+            if !(admin||readable.contains(id)){continue;}
             if admin||v["kind"]=="data"{visible.push(v.clone());}
             else{visible.push(json!({"id":id,"kind":v["kind"]}));}
         }
@@ -352,16 +366,29 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
     let (jobs,queue)=std::sync::mpsc::channel::<Job>();
     std::thread::spawn(move||accept(listener,jobs));
     let mut next=Instant::now();
+    // Pending jobs per UID. Root first, then one job per UID in turn: a UID with many queued
+    // (expensive) requests delays another UID by at most one of its requests.
+    let mut pending:BTreeMap<u32,std::collections::VecDeque<Job>>=BTreeMap::new();
+    let mut last=0u32;
     loop{
         if Instant::now()>=next{if services.reconcile(&mut s,false).is_err(){services=Services::default();}next=Instant::now()+Duration::from_secs(2);}
-        match queue.recv_timeout(next.saturating_duration_since(Instant::now())){
-            Ok((peer,request,reply))=>{
-                let response=match dispatch(&mut s,&mut services,peer,&request){Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
-                let _=reply.send(response);
+        if pending.is_empty(){
+            match queue.recv_timeout(next.saturating_duration_since(Instant::now())){
+                Ok(job)=>pending.entry(job.0).or_default().push_back(job),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,
+                Err(e)=>return Err(e.into()),
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}
-            Err(e)=>return Err(e.into()),
         }
+        while let Ok(job)=queue.try_recv(){pending.entry(job.0).or_default().push_back(job);}
+        let uid=if pending.contains_key(&0){0}else{
+            pending.range(last.saturating_add(1)..).next().or_else(||pending.iter().next()).map(|(u,_)|*u).ok_or("empty queue")?
+        };
+        let jobs=pending.get_mut(&uid).ok_or("empty queue")?;
+        let (peer,request,reply)=jobs.pop_front().ok_or("empty queue")?;
+        if jobs.is_empty(){pending.remove(&uid);}
+        if uid!=0{last=uid;}
+        let response=match dispatch(&mut s,&mut services,peer,&request){Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
+        let _=reply.send(response);
     }
 }
 type Job=(u32,Value,std::sync::mpsc::Sender<Value>);
@@ -478,16 +505,16 @@ fn service_key(id:&str)->Result<String>{
 }
 fn definitions(s:&Store)->Result<BTreeMap<String,(i64,Value)>>{
     let mut out=BTreeMap::new();
-    for x in s.list()?.as_array().ok_or("invalid catalog")?{
-        if let Some(id)=x["id"].as_str().and_then(|id|id.strip_prefix(SERVICE_PREFIX)){
+    for full in s.ids(SERVICE_PREFIX)?{
+        if let Some(id)=full.strip_prefix(SERVICE_PREFIX){
             let (r,k,v)=s.get(&service_key(id)?,None)?;
             if k!="data"||s.authority(&service_key(id)?)?.as_deref()!=Some(ADMIN){return Err("invalid service authority".into());}
             validate_service(&v)?;
             out.insert(id.to_owned(),(r,v));
         }
     }
-    for x in s.list()?.as_array().ok_or("invalid catalog")?{
-        if let Some(id)=x["id"].as_str().and_then(|id|id.strip_prefix(APP_PREFIX)){
+    for full in s.ids(APP_PREFIX)?{
+        if let Some(id)=full.strip_prefix(APP_PREFIX){
             let (r,k,v)=s.get(&format!("{APP_PREFIX}{id}"),None)?;
             if k!="data"||s.authority(&format!("{APP_PREFIX}{id}"))?.as_deref()!=Some(ADMIN){return Err("invalid app authority".into());}
             mbos::native_app::validate(&v["manifest"])?;
@@ -902,9 +929,8 @@ pub fn client(socket:&Path,request:&str)->Result<()>{
 }
 
 fn restrict_app_policy(s:&Store,uid:u32,mut p:Value)->Result<Value>{
-    for x in s.list()?.as_array().ok_or("invalid catalog")?{
-        let Some(id)=x["id"].as_str().filter(|i|i.starts_with(APP_PREFIX)) else{continue;};
-        let (_,_,v)=s.get(id,None)?;
+    for id in s.ids(APP_PREFIX)?{
+        let (_,_,v)=s.get(&id,None)?;
         if v["manifest"]["uid"].as_u64()!=Some(uid as u64){continue;}
         let caps=v["manifest"]["capabilities"].as_array().ok_or("invalid app manifest")?;
         let grants=p["grants"].as_array_mut().ok_or("invalid policy")?;
@@ -926,8 +952,8 @@ impl Services{
     fn app(&mut self,s:&mut Store,op:&str,req:&Value)->Result<Value>{
         if op=="app-list"{
             let mut out=Vec::new();
-            for x in s.list()?.as_array().ok_or("invalid catalog")?{
-                if let Some(id)=x["id"].as_str().and_then(|i|i.strip_prefix(APP_PREFIX)){
+            for full in s.ids(APP_PREFIX)?{
+                if let Some(id)=full.strip_prefix(APP_PREFIX){
                     let (rev,_,v)=s.get(&format!("{APP_PREFIX}{id}"),None)?;
                     out.push(json!({"id":id,"rev":rev,"definition":v,"observed":if self.running(id)?{"running"}else{"stopped"}}));
                 }

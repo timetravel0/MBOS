@@ -143,6 +143,17 @@ impl Store {
         Ok(json!(rows.collect::<std::result::Result<Vec<_>,_>>()?))
     }
 
+    /// Ids of existing objects starting with `prefix`, in order; uses the primary-key index.
+    pub fn ids(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut q = self.0.prepare("SELECT DISTINCT id FROM revisions WHERE id >= ?1 AND substr(id,1,length(?1)) = ?1 ORDER BY id")?;
+        let rows = q.query_map([prefix], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+    /// Latest revision number of `id`, without reading its payload.
+    pub fn rev(&self, id: &str) -> Result<Option<i64>> {
+        Ok(self.0.query_row("SELECT MAX(rev) FROM revisions WHERE id=?", [id], |r| r.get(0))?)
+    }
+
     /// Current authority of `id`, or `None` if the object does not exist.
     pub fn authority(&self, id: &str) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT authority FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [id], |r| r.get(0)).optional()?)
