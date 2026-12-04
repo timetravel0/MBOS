@@ -11,6 +11,7 @@ Implemented: SHA-256 hash-chained journal with `verify` (ADR-0005). This detects
 Implemented: object IDs restricted to a safe character set (no path separators, no leading dot) because IDs become file names in rendered views (ADR-0006).
 
 ## Mandatory Secure-by-Design development gate
+Threat model for the secure runtime profile: [THREAT_MODEL](THREAT_MODEL.md).
 See [ADR-0012](adr/0012-secure-model-native-os.md). Every change affecting a trust boundary must document assets, adversaries, data flows, abuse cases, enforcement location, failure behavior and negative acceptance tests. Production/remote claims are prohibited until the corresponding gates pass.
 
 | Boundary | Required control | Negative evidence |

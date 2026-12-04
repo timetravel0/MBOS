@@ -1,0 +1,112 @@
+# MBOS threat model — secure runtime profile on Linux
+
+Required by [ADR-0012](adr/0012-secure-model-native-os.md) and [SECURITY](SECURITY.md) before
+hostile-workload acceptance. It defines *which* adversaries the v0.4 criteria must resist, so
+that negative tests target real capabilities rather than what is already known to be blocked.
+Milestone status lives only in the [ROADMAP](ROADMAP.md); this file states controls and gaps.
+
+Update this file in the same change whenever a trust boundary, adversary capability or control
+changes.
+
+## Scope
+
+In scope: the **secure profile** (`mbos.secure=1`, [ADR-0016](adr/0016-unified-runtime-profile.md)):
+one root broker (`mbos-core … runtime-serve`, `src/runtime.rs`) owning one journal
+(`/mnt/data/secure/truth.db`), an AF_UNIX socket (`/run/mbos/broker.sock`), worker processes
+under UIDs 61000–61999, local clients (`mbos runtime`, `tools/secure_workspace.py`,
+`tools/native_workspace.py`, `tools/mbos_runtime_mcp.py`) and the host-side import tools
+(`tools/document_extract.py`, `tools/semantic_planner.py`).
+
+Out of scope: the **development profile** (CLI with `MBOS_ACTOR`, Workspace HTTP API, ModelFS).
+It uses declared identities and is not a security boundary ([ADR-0018](adr/0018-single-identity-model.md)).
+
+## Assets
+
+| ID | Asset | Property |
+|---|---|---|
+| AS-1 | Journal and its history | Integrity, append-only order, provenance (`actor`) |
+| AS-2 | Protected model objects and documents | Confidentiality per grant, including values reached through references |
+| AS-3 | `runtime-policy` (grants) and application manifests | Integrity; only `runtime-admin` changes them |
+| AS-4 | Broker | Availability, and fail-closed behaviour when unavailable |
+| AS-5 | Workers and applications | Isolation from each other, from the journal and from the host |
+| AS-6 | Boot bundle (kernel, initramfs, `run.sh`) | Integrity and authenticity |
+| AS-7 | Proposals and approvals | An agent cannot approve its own change; approvals bind to the reviewed state |
+
+## Trust boundaries
+
+| ID | Boundary | Crossing |
+|---|---|---|
+| TB-1 | Non-root local process ↔ broker | One JSON request per connection on `/run/mbos/broker.sock` (mode 0666, directory 0755 root) |
+| TB-2 | Broker ↔ storage | Root-owned 0700 directory, 0600 database and WAL/SHM files, `flock` lock |
+| TB-3 | Broker ↔ worker | stdin/stdout pipes; worker under its own UID with seccomp |
+| TB-4 | External document ↔ import pipeline | Host extractors (`pdftotext`, zip/XML parsing) and planner |
+| TB-5 | AI agent ↔ broker | MCP bridge under the agent's own non-root UID; read, render, propose only |
+| TB-6 | Build host, QEMU host ↔ guest | Kernel, modules and initramfs built on the host; `SHA256SUMS` |
+| TB-7 | Administrator console ↔ broker | Root serial console; root maps to `runtime-admin` |
+
+## Adversaries
+
+| ID | Adversary | Capabilities assumed |
+|---|---|---|
+| ADV-1 | Unprivileged local process: any non-root UID, including a compromised application or client | Arbitrary code as its UID; connect to the broker socket and send any bytes, at any rate; open files and devices permitted by DAC; read world-readable `/proc` entries; create sockets; spawn processes; signal processes of its own UID |
+| ADV-2 | Compromised worker: code execution inside a running worker | Only the syscalls the seccomp filter allows (`read` fd 0, `write` fd 1, `exit`, `exit_group`, `rt_sigreturn`); it controls what it returns to the broker |
+| ADV-3 | Malicious document | Crafted PDF, DOCX or XLSX: parser exploits, zip/XML bombs, prompt injection in text |
+| ADV-4 | Misbehaving AI agent | Legitimate UID and grants through MCP; tries to read beyond grants, infer hidden data, or get its proposals applied without review |
+| ADV-5 | Offline attacker with a copy of the data disk | Read and modify the disk image while MBOS is not running; restore an older copy |
+
+**Trusted** (not defended against): root in the guest, the host and QEMU, the Linux kernel,
+hardware and firmware, the build host and its packages, and other processes sharing a
+client's UID (the broker identifies UIDs, not programs). Physical access equals ADV-5 plus
+root.
+
+## Threats, controls and gaps
+
+Status: **Mitigated** (control present and covered by a negative test) · **Partial** (control
+present, incomplete or untested) · **Open** (no control).
+
+| ID | TB | ADV | Threat | Control (where) | Status | Negative test |
+|---|---|---|---|---|---|---|
+| T-01 | TB-1 | 1 | Impersonation: request claims another UID or `actor` | UID taken from `SO_PEERCRED` (`runtime.rs` `uid()`); request fields `uid`/`actor` ignored; journal actor = principal (ADR-0018) | Mitigated | `runtime_acceptance.py` (UID 61002 claiming 61001 and `runtime-admin` is denied) |
+| T-02 | TB-2 | 1 | Read the journal directly | 0700 directory, 0600 files, umask 077 | Mitigated | `runtime_acceptance.py` (`raw_denied` for DB, WAL, SHM) |
+| T-03 | TB-2 | 1 | Write or replace the journal, or plant a symlink or hard link before the broker starts | Same DAC; `check_file` refuses non-regular files, foreign owner, group/world bits, `nlink≠1`; trusted ancestor checks | Partial | Missing: write, rename and symlink attempts as non-root |
+| T-04 | TB-1 | 1 | Read broker memory or file descriptors through `/proc` or `ptrace` | Linux: a non-root UID cannot ptrace or open `/proc/<pid>/{mem,fd}` of a root process | Partial | Missing: hostile-process attempts |
+| T-05 | TB-3 | 1 | Signal, ptrace or read the pipes of workers or other applications | Each worker has its own UID; no supplementary groups | Partial | Missing: kill/ptrace/pipe attempts from another UID |
+| T-06 | — | 1 | Reach governed resources through the network | No NIC in the secure profile; legacy web not started | Partial | Missing: socket/connect/listen attempts; loopback is not restricted |
+| T-07 | — | 1 | Open block devices or other device nodes | DAC on devtmpfs nodes | Partial | Missing: open `/dev/vda`, `/dev/mem` and similar |
+| T-08 | TB-1 | 1 | Denial of service: hold connections open or flood the socket | 2 s deadline and 64 KiB limit per request | **Open** | Broker is single-threaded and the socket is 0666, so one slow client delays everyone ([ROADMAP](ROADMAP.md) v0.4 criterion 1) |
+| T-09 | TB-1 | 1, 4 | Act after a grant is revoked | Policy checked on every request; journal re-checks writes against the policy of their time (ADR-0018); reconciliation stops applications that lost grants within about 2 s | Partial | Revocation covered by `runtime_acceptance.py`; crash *during* a policy update untested (v0.4 criterion 3) |
+| T-10 | TB-3 | 2 | Escape the worker | Distinct UID/GID, `no_new_privs`, default-kill seccomp, `RLIMIT_AS/CPU/CORE`, parent-death signal | Partial | Readiness checked; no test that forbidden syscalls kill the worker. Code before the filter (dynamic loader) is not isolated |
+| T-11 | TB-3 | 2 | Return forged results the broker trusts | Worker output is only a checksum; the broker computes the authoritative result itself | Mitigated by design | Not applicable while workers compute nothing the broker relies on |
+| T-12 | TB-4 | 3 | Exploit the parser (`pdftotext`, zip, XML) to gain code execution | None: extractors run unsandboxed on the host as the invoking user | **Open** | v0.4 criterion 2 (sandboxed parser) |
+| T-13 | TB-4 | 3 | Zip or XML bombs, entity expansion | 8 MiB input, 32 MiB expanded and 1 MiB text limits; `DOCTYPE`/`ENTITY` rejected | Partial | Controls present; `tools/test_document_extract.py` covers only valid files. Missing: bomb and entity-expansion fixtures |
+| T-14 | TB-4, TB-5 | 3, 4 | Prompt injection makes an agent propose harmful changes | Agents can only propose; approval is root-only and bound to the reviewed head and policy generation; source anchors in import plans | Partial | Approval separation tested; no injected-document fixture |
+| T-15 | TB-5 | 4 | An agent approves its own proposal | `proposal-approve` and `proposal-review` require root | Mitigated | `runtime_acceptance.py` (non-root approve denied) |
+| T-16 | TB-1, TB-5 | 1, 4 | Infer protected data through rendering, relations, history or errors | Render requires read on every reference; historical pins, nested values and graph/history queries denied to restricted clients; generic error message | Partial | Render denial tested; no systematic leak test (R-026) |
+| T-17 | TB-2 | 5 | Edit or truncate the journal offline | SHA-256 hash chain; `verify` at broker start | Partial | `journal_hash_chain_detects_tampering`. A full rewrite with recomputed digests is undetected without a head stored elsewhere; nothing is signed (R-024) |
+| T-18 | TB-2 | 5 | Roll back to an older valid copy of the disk | None | **Open** | R-024 |
+| T-19 | TB-2 | 5 | Read protected data from the disk image | None: the disk is not encrypted | **Open** | Accepted for the prototype; record before any LAN or multi-user claim |
+| T-20 | TB-6 | — | Tampered boot bundle | `SHA256SUMS` checked by `run.sh` (integrity only); optional signature check `tools/verify_bundle.sh` with an independently provisioned key | Partial | No secure boot, anti-rollback or signing in CI (R-024, R-027) |
+| T-21 | TB-6 | — | Compromised dependency | `Cargo.lock` with `--locked` builds | Partial | No SBOM, dependency review or signed release (R-027) |
+| T-22 | TB-1 | 1 | Use development-profile tools (web, ModelFS, CLI) on the secure database | The secure profile does not start them; the guest `mbos` wrapper only forwards to the broker; DAC blocks non-root access to the database | Partial | Missing: explicit negative test |
+
+## Hostile-process acceptance plan (v0.4 criterion 5)
+
+One hostile program, run as a non-root UID without grants and then with a narrow grant,
+attempts every Partial or Open TB-1/TB-2/TB-3 path above. Every attempt must fail while the
+broker keeps serving legitimate clients:
+
+1. T-03: open the database for writing, rename it, create a symlink or hard link in its directory.
+2. T-04: `ptrace` the broker; open `/proc/<broker>/mem`, `environ` and `fd/*`.
+3. T-05: signal, `ptrace` or open the `/proc` pipes of a worker owned by another UID.
+4. T-06: create TCP/UDP sockets; connect and listen on loopback; use abstract Unix sockets to impersonate the broker.
+5. T-07: open `/dev/vda`, `/dev/mem`, `/dev/kmem` and `/dev/port`.
+6. T-08: hold many connections open and send slow or oversized requests; a legitimate request must still complete within a stated bound.
+7. T-10: inside a worker, a forbidden syscall must terminate the process.
+8. T-22: run the development CLI and web server against the secure database.
+
+## Residual risks accepted for the prototype
+
+Root and host are trusted. Same-UID programs are indistinguishable. The disk is not encrypted
+and history can be rolled back by anyone with the disk. Denial of service is open until the
+broker is reworked. None of these may be claimed as solved without a control and a negative test
+listed in this file.
