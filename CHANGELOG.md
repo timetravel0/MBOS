@@ -151,3 +151,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Observed service state is written to the journal (`runtime-observed-<id>`) on change; `service-observe` reads it. Health probe instead of process liveness. Failed starts are not retried in a loop: only after a definition/config change or an explicit `service-reconcile`.
 - `runtime_acceptance.py` runs the full ASC-08 fixture: impact preview, rejected unreviewed change, injected restart failure, no restart loop, safe retry, D unaffected (`MBOS ASC-08 PASS`).
 - Known effect: an observed-state change moves the journal head, so a preview taken just before it must be repeated.
+
+## README for public readers
+- README rewritten for a first-time reader: the problem, the idea, a two-minute local try, what MBOS is not, and a documentation map.
+- The previous README, a complete usage and test manual, moved unchanged to [docs/USAGE.md](docs/USAGE.md); the Definition of Done and CONTRIBUTING now point there.

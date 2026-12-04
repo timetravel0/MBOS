@@ -2,7 +2,7 @@
 
 **This file is the only authoritative source for milestones, exit criteria and status.**
 Other documents link here and never restate milestone definitions or status (CI enforces this
-for README headings). History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
+for headings in README, CONTRIBUTING and docs). History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
 requirement definitions in [REQUIREMENTS](REQUIREMENTS.md), scenarios in the
 [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md).
 
@@ -79,8 +79,7 @@ Agreed with the owner on 2026-12-04. They replace the two open questions previou
 ## Definition of Done
 
 Download → Build → Run → Test → Verify. A milestone is Done only when every exit criterion has:
-supported environments, exact commands, expected outputs and failure cases (in README usage
-sections), requirement IDs, known limitations and CI evidence for the exact commit (in this file).
+supported environments, exact commands, expected outputs and failure cases (in [USAGE](USAGE.md)), requirement IDs, known limitations and CI evidence for the exact commit (in this file).
 Bootable milestones also need image checksums, emulator commands, expected console output and
 shutdown instructions. No status without evidence.
 
