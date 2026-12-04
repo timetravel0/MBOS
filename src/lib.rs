@@ -22,6 +22,16 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// Stored in `PRAGMA user_version`. Databases from other versions are refused, never migrated.
 pub const SCHEMA: i64 = 4;
 
+/// Principal that owns runtime objects; root maps to it (ADR-0018).
+pub const ADMIN: &str = "runtime-admin";
+/// Policy object whose grants let other principals write objects they do not own (ADR-0018).
+pub const POLICY: &str = "runtime-policy";
+
+/// Journal actor for an authenticated Linux UID: root is the administrator, others `uid:N`.
+pub fn principal(uid: u32) -> String {
+    if uid == 0 { ADMIN.to_owned() } else { format!("uid:{uid}") }
+}
+
 /// `prev` of the first journal record.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -405,7 +415,9 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     if prev_kind != kind {
                         return Err("type is immutable".into());
                     }
-                    if actor != current {
+                    // ADR-0018: a non-authority may write (not restore or transfer) only with a
+                    // write grant in the administrator's policy, as it stands at this point.
+                    if actor != current && !(op == "put" && current == ADMIN && granted(tx, actor, id, "write")?) {
                         return Err(format!("actor '{actor}' is not the authority for '{id}' (authority: '{current}')").into());
                     }
                     if op == "transfer" && serde_json::from_str::<Value>(prev_payload)? != *payload {
@@ -484,6 +496,20 @@ fn check_id(id: &str) -> Result<()> {
         && !id.starts_with('.')
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     if ok { Ok(()) } else { Err(format!("invalid object id '{id}'").into()) }
+}
+
+/// Does the latest administrator-owned policy grant `op` on `id` to `actor` (`uid:N`)?
+fn granted(c: &Connection, actor: &str, id: &str, op: &str) -> Result<bool> {
+    let Some(uid) = actor.strip_prefix("uid:").and_then(|n| n.parse::<u64>().ok()) else { return Ok(false) };
+    let policy: Option<(String, String)> = c
+        .query_row("SELECT authority, payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [POLICY], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((authority, raw)) = policy else { return Ok(false) };
+    if authority != ADMIN {
+        return Ok(false);
+    }
+    let p: Value = serde_json::from_str(&raw)?;
+    Ok(p["grants"].as_array().is_some_and(|g| g.iter().any(|g| g["uid"].as_u64() == Some(uid) && g["id"] == id && g["op"] == op)))
 }
 
 fn head(c: &Connection) -> Result<String> {

@@ -10,8 +10,7 @@ use std::collections::{BTreeSet,BTreeMap};
 use std::process::{Child,Command,Stdio};
 use std::os::unix::process::CommandExt;
 
-const POLICY:&str="runtime-policy";
-const ADMIN:&str="runtime-admin";
+use mbos::{ADMIN,POLICY,principal};
 const MAX:usize=65536;
 #[repr(C)]
 struct Limit{current:u64,max:u64}
@@ -245,12 +244,10 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
             if op=="write"&&s.get(id,None).map_err(|_|"denied")?.1!="data"{return Err("denied".into());}
             let v=&req["payload"];
             if !v.is_object()||v.as_object().is_some_and(|o|o.values().any(|x|x.is_array()||x.is_object())){return Err("flat scalar payload required".into());}
-            // Broker remains authoritative; authenticated UID is recorded inside the
-            // privileged journal payload as metadata, not trusted client input.
-            let mut payload=v.clone();
-            if payload.as_object().is_some_and(|o|o.keys().any(|k|k.starts_with("_runtime_"))){return Err("reserved property".into());}
-            payload["_runtime_uid"]=json!(peer);
-            let rev=s.put(id,"data",expected,payload,ADMIN)?;
+            if v.as_object().is_some_and(|o|o.keys().any(|k|k.starts_with("_runtime_"))){return Err("reserved property".into());}
+            // ADR-0018: the authenticated principal is the journal actor; the engine re-checks
+            // the write grant in apply, so replay verifies it too.
+            let rev=s.put(id,"data",expected,v.clone(),&principal(peer))?;
             Ok(json!({"rev":rev,"generation":generation}))
         }
         _=>Err("denied".into()),
@@ -584,9 +581,9 @@ fn proposal(s:&mut Store,policy:&Value,generation:i64,peer:u32,op:&str,req:&Valu
     if op=="proposal-review"{return Ok(json!({"status":if valid{"pending"}else{"stale"},"proposal":hash,"plan":record,"current":current,"head":s.head()?}));}
     if !valid||req["head"]!=s.head()?{return Err("stale proposal".into());}
     let mut next=record["payload"].clone();
-    next["_runtime_uid"]=json!(peer);
+    // The approver (root) is the journal actor; the proposer is in the linked proposal record.
     next["_runtime_proposal"]=json!(hash);
-    let next_rev=s.put(id,target_kind,expected,next,ADMIN)?;
+    let next_rev=s.put(id,target_kind,expected,next,&principal(peer))?;
     Ok(json!({"status":"committed","proposal":hash,"rev":next_rev}))
 }
 

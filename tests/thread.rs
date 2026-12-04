@@ -231,3 +231,39 @@ fn detects_digest_column_tampering(){
     assert!(Store::open(&path).unwrap().verify().unwrap_err().to_string().contains("digest column mismatch"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn policy_grant_lets_a_principal_write_with_its_own_identity(){
+    use mbos::{ADMIN,POLICY,principal};
+    let mut s=Store::open(":memory:").unwrap();
+    assert_eq!(principal(0),ADMIN);
+    assert_eq!(principal(61001),"uid:61001");
+    s.put("project","data",0,json!({"budget":50000}),ADMIN).unwrap();
+    // No policy yet: a non-authority cannot write.
+    assert!(s.put("project","data",1,json!({"budget":1}),"uid:61001").is_err());
+    s.put(POLICY,"data",0,json!({"grants":[{"uid":61001,"id":"project","op":"write"}]}),ADMIN).unwrap();
+    assert_eq!(s.put("project","data",1,json!({"budget":60000}),"uid:61001").unwrap(),2);
+    // The journal records the real author; the object keeps its authority; payload is clean.
+    let h=s.history("project").unwrap();
+    assert_eq!((h[1]["actor"].as_str(),h[1]["authority"].as_str()),(Some("uid:61001"),Some(ADMIN)));
+    assert_eq!(s.get("project",None).unwrap().2,json!({"budget":60000}));
+    // Grants are exact: other principals, restore and transfer are refused.
+    assert!(s.put("project","data",2,json!({"budget":2}),"uid:61002").is_err());
+    assert!(s.restore("project",1,2,"uid:61001").is_err());
+    assert!(s.transfer("project",2,"uid:61001","uid:61001").is_err());
+    // Revocation applies to later writes; replay re-checks each write against the policy of its time.
+    s.put(POLICY,"data",1,json!({"grants":[]}),ADMIN).unwrap();
+    assert!(s.put("project","data",2,json!({"budget":3}),"uid:61001").is_err());
+    let mut dest=Store::open(":memory:").unwrap();
+    assert_eq!(s.replay(&mut dest).unwrap(),4);
+    assert!(s.verify().is_ok());
+}
+
+#[test]
+fn policy_not_owned_by_administrator_grants_nothing(){
+    use mbos::{ADMIN,POLICY};
+    let mut s=Store::open(":memory:").unwrap();
+    s.put("project","data",0,json!({"budget":1}),ADMIN).unwrap();
+    s.put(POLICY,"data",0,json!({"grants":[{"uid":7,"id":"project","op":"write"}]}),"uid:7").unwrap();
+    assert!(s.put("project","data",1,json!({"budget":2}),"uid:7").is_err());
+}

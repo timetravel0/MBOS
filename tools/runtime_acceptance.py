@@ -45,7 +45,9 @@ def main():
             assert not b["response"]["ok"] and b["raw_denied"]
             assert not as_uid(61001,sock,db,{"op":"policy-replace","expected":2,"policy":{"grants":[]}})["response"]["ok"]
             assert as_uid(61001,sock,db,{"op":"write","id":"project","expected":1,"payload":{"budget":60000}})["response"]["ok"]
-            assert request(sock,{"op":"read","id":"project"})["result"]["payload"]["_runtime_uid"]==61001
+            # ADR-0018: the authenticated UID is the journal actor; the payload stays clean.
+            assert request(sock,{"op":"read","id":"project"})["result"]["payload"]=={"budget":60000}
+            assert request(sock,{"op":"model-admin","request":{"op":"history","id":"project"}})["result"][1]["actor"]=="uid:61001"
             assert not as_uid(61001,sock,db,{"op":"write","id":"project","expected":1,"payload":{"budget":999}})["response"]["ok"]
             assert request(sock,{"op":"policy-replace","expected":2,"policy":{"grants":[]}})["ok"]
             assert not as_uid(61001,sock,db,{"op":"read","id":"project"})["response"]["ok"]

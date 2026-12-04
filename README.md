@@ -568,3 +568,7 @@ First fully green CI since d850c6e. Commits d850c6e–a1861be had failing CI (Br
 - [MBOS verification run 47294676781](https://github.com/timetravel0/MBOS/actions/runs/47294676781): cargo test, Clippy (`-D warnings`), Linux reference monitor acceptance (`tools/runtime_acceptance.py`), document extraction fixtures and Playwright browser acceptance all passed.
 - [MBOS boot image run 47294676758](https://github.com/timetravel0/MBOS/actions/runs/47294676758): boot + persistence, guest Workspace API and secure runtime boot smoke tests all passed.
 - Browser acceptance was flaky (about 1 failure in 8 locally); after the fix it passed 15 of 15 local runs.
+
+## Identity (ADR-0018)
+
+Every journal record names its real author in `actor`. In the secure profile this is the Linux UID authenticated by the broker (`uid:N`, root = `runtime-admin`). Writes by non-owners require a `write` grant in `runtime-policy`, and `verify`/`replay` re-check them against the policy in force at that point. Check with `cargo test --test thread policy_` and, on Linux as root, `sudo python3 tools/runtime_acceptance.py` (expects the history of `project` to show actor `uid:61001`). The development profile (CLI, web, ModelFS) uses declared identities and is not a security boundary.

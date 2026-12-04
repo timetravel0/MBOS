@@ -121,3 +121,10 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `boot.yml` folded two commands into one YAML plain scalar, so `secure_smoke.py` was passed as an ignored argument to `web_smoke.py` and never ran. It is now its own step and passes.
 - Workspace: a save re-selected its object after refreshing even if the user had moved to another object meanwhile. Saves now show "Saving…" and re-select only if navigation did not change.
 - The browser test waited for status "Saved" that was already set by the previous save (flaky, about 1 run in 8); it now waits for the new revision.
+
+## One identity model (ADR-0018)
+- The journal `actor` is now always the real principal: `uid:N` for authenticated Linux users, `runtime-admin` for root.
+- `apply` accepts a write by a non-authority only with a `write` grant in the administrator-owned `runtime-policy`, so replay and `verify` check delegated writes against the policy of their time.
+- Removed `_runtime_uid` from payloads. Proposals keep `_runtime_proposal`.
+- New library items: `mbos::ADMIN`, `mbos::POLICY`, `mbos::principal(uid)`.
+- Tests: `policy_grant_lets_a_principal_write_with_its_own_identity`, `policy_not_owned_by_administrator_grants_nothing`. Runtime acceptance now checks the journal actor (`uid:61001`) and a clean payload.
