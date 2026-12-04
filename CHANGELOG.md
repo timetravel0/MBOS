@@ -102,3 +102,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Conservative protected document projections, root-only typed provisioning, absolute request deadline and trusted path checks.
 - Journaled desired service state, dependency preview, head-bound commit, actual fixed UID worker processes, observation and restart reconciliation.
 - Expanded hostile-process fixture and responsive Workspace overflow correction. Full sandbox and independent kernel remain open.
+
+## Governed runtime integrated candidate
+- Scoped typed reads, durable agent proposals with root review and stale-generation denial, UID MCP bridge.
+- Fixed-worker x86-64 seccomp allowlist and readiness, exact service-preview binding, allocation-free capability contract, offline signed bundle verifier.
+- Full secure OS and kernel gates remain open; no manual intermediate tests.

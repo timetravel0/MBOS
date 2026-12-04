@@ -28,3 +28,5 @@ Current prototype gaps: declared actor is not authenticated; local token scopes 
 Reference monitor candidate: dedicated local AF_UNIX broker, kernel UID credentials, protected storage, journaled grants and revocation on next request. See ADR-0013 for exact threat scope. Legacy semantic workspace remains experimental and separate; not yet complete mediation of MBOS resources.
 
 ADR-0014 adds conservative all-reference authorization for current document rendering and a fixed-worker service lifecycle. Restricted historical and graph queries remain denied. Root-owned binary and path ancestry checked; absolute request deadline bounds one slow client, but aggregate denial of service remains open. See [ADR-0014](adr/0014-model-native-service-runtime.md).
+
+ADR-0015: fixed x86-64 worker syscall allowlist, readiness before running status, separate scoped agent proposals, and portable generation-aware capability predicate. Offline signature verification is not secure boot. External agents remain outside worker sandbox; no root credentials or arbitrary execution exposed by MCP.

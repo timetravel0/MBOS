@@ -60,11 +60,26 @@ def main():
             assert not as_uid(61001,sock,db,{"op":"render","id":"report"})["response"]["ok"]
             assert request(sock,{"op":"policy-replace","expected":4,"policy":{"grants":[{"uid":61001,"id":"report","op":"read"},{"uid":61001,"id":"secret","op":"read"}]}})["ok"]
             assert as_uid(61001,sock,db,{"op":"render","id":"report"})["response"]["result"]["text"]=="Budget 9000"
+            # Proposal authority is separated from execution.
+            grants=[{"uid":61001,"id":"project","op":"read"},{"uid":61001,"id":"project","op":"propose"}]
+            assert request(sock,{"op":"policy-replace","expected":5,"policy":{"grants":grants}})["ok"]
+            proposal=as_uid(61001,sock,db,{"op":"proposal-submit","id":"project","expected":2,"payload":{"budget":70000}})["response"]["result"]["proposal"]
+            assert not as_uid(61001,sock,db,{"op":"proposal-approve","proposal":proposal})["response"]["ok"]
+            review=request(sock,{"op":"proposal-review","proposal":proposal})["result"]
+            assert review["status"]=="pending"
+            approved={"op":"proposal-approve","proposal":proposal,"head":review["head"]}
+            assert request(sock,approved)["ok"]
+            assert request(sock,approved)["result"]["status"]=="committed"
+            assert request(sock,{"op":"read","id":"project"})["result"]["payload"]["budget"]==70000
+            stale=as_uid(61001,sock,db,{"op":"proposal-submit","id":"project","expected":3,"payload":{"budget":80000}})["response"]["result"]["proposal"]
+            review=request(sock,{"op":"proposal-review","proposal":stale})["result"]
+            assert request(sock,{"op":"policy-replace","expected":6,"policy":{"grants":[]}})["ok"]
+            assert not request(sock,{"op":"proposal-approve","proposal":stale,"head":review["head"]})["ok"]
             # Dependency-governed actual worker processes.
             def service(id,expected,payload):
                 preview=request(sock,{"op":"service-preview","id":id,"expected":expected,"payload":payload})
                 if not preview["ok"]:return preview
-                return request(sock,{"op":"service-put","id":id,"expected":expected,"payload":payload,"head":preview["result"]["head"]})
+                return request(sock,{"op":"service-put","id":id,"expected":expected,"payload":payload,"head":preview["result"]["head"],"approval":preview["result"]["approval"]})
             b={"uid":61011,"desired":True,"requires":[]}
             a={"uid":61012,"desired":True,"requires":["B"]}
             d={"uid":61013,"desired":True,"requires":[]}

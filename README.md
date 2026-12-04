@@ -321,6 +321,24 @@ See [ADR-0013](docs/adr/0013-local-reference-monitor.md). This is separate
 from the legacy Workspace and does not provide production security, AI
 sandboxing or complete mediation. Do not expose it on LAN.
 
+## Governed runtime proposals and isolated workers
+
+The secure runtime MCP bridge uses the caller's Linux UID and exposes read,
+semantic_read, render and propose only. Run under a dedicated non-root UID:
+
+```sh
+python3 tools/mbos_runtime_mcp.py /absolute/path/broker.sock --allow-context
+```
+
+Root grants read/propose per resource via policy-replace; proposal-review and
+proposal-approve are root-only and require the current review head. Policy
+changes invalidate pending proposals. Fixed worker readiness requires x86-64
+Linux seccomp. This is not a general application sandbox.
+
+The offline bundle verifier requires a separately provisioned trusted public key
+and a signed SHA256SUMS manifest: bash tools/verify_bundle.sh dist trusted.pem.
+It does not establish a hardware secure boot chain. See ADR-0015.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

@@ -8,6 +8,7 @@ pub mod model_api;
 pub mod ontology;
 pub mod semantic;
 pub mod analysis;
+pub mod capability;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
