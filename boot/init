@@ -17,6 +17,22 @@ if ! mount -t ext4 /dev/vda /mnt/data; then
     exec /bin/sh
 fi
 export MBOS_DB=/mnt/data/mbos.db
+if grep -q 'mbos.secure=1' /proc/cmdline; then
+    umask 077
+    mkdir -p /mnt/data/secure /run/mbos
+    chmod 700 /mnt/data/secure
+    chmod 755 /run/mbos
+    export MBOS_SECURE=1
+    export MBOS_SOCKET=/run/mbos/broker.sock
+    mbos-core /mnt/data/secure/truth.db runtime-serve "$MBOS_SOCKET" &
+    PID=$!
+    echo "$PID" > /run/mbos-runtime.pid
+    for i in 1 2 3 4 5; do [ -S "$MBOS_SOCKET" ] && break; kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+    if [ ! -S "$MBOS_SOCKET" ] || ! kill -0 "$PID" 2>/dev/null; then echo "MBOS_SECURE_BOOT_ERROR"; exec /bin/sh; fi
+    echo "MBOS SECURE BOOT OK"
+    echo "Trusted administrator console. mbos runtime JSON | mbos shutdown"
+    exec /bin/sh
+fi
 if grep -q 'mbos.web=1' /proc/cmdline; then
     modprobe virtio_net 2>/dev/null || true
     for i in 1 2 3 4 5; do [ -d /sys/class/net/eth0 ] && break; sleep 1; done

@@ -107,3 +107,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Scoped typed reads, durable agent proposals with root review and stale-generation denial, UID MCP bridge.
 - Fixed-worker x86-64 seccomp allowlist and readiness, exact service-preview binding, allocation-free capability contract, offline signed bundle verifier.
 - Full secure OS and kernel gates remain open; no manual intermediate tests.
+
+## Unified v0.4 candidate
+- Secure network-off guest profile, root semantic operations through broker, native app manifests and ceiling, worker CPU/address-space bounds, periodic reconciliation, five local client roles.
+- Integrated host/guest acceptance fixtures, no manual intermediate testing. General application sandbox, secure graphical session and full resource mediation remain open.

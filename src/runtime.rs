@@ -14,6 +14,8 @@ const POLICY:&str="runtime-policy";
 const ADMIN:&str="runtime-admin";
 const MAX:usize=65536;
 #[repr(C)]
+struct Limit{current:u64,max:u64}
+#[repr(C)]
 struct PollFd{fd:i32,events:i16,revents:i16}
 #[repr(C)]
 struct Peer {pid:i32,uid:u32,gid:u32}
@@ -26,6 +28,7 @@ unsafe extern "C" {
     fn getppid()->i32;
     fn setgroups(size:usize,list:*const u32)->i32;
     fn poll(fds:*mut PollFd,nfds:usize,timeout:i32)->i32;
+    fn setrlimit(resource:i32,limit:*const Limit)->i32;
 }
 fn uid(stream:&UnixStream)->Result<u32>{
     let mut peer=Peer{pid:0,uid:0,gid:0};
@@ -94,6 +97,24 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     let op=req["op"].as_str().ok_or("denied")?;
     let (generation,p)=policy(s)?;
     let admin=peer==0;
+    let p=if admin{p}else{restrict_app_policy(s,peer,p)?};
+    if op=="model-admin"{
+        if !admin{return Err("denied".into());}
+        let request=&req["request"];
+        let operation=request["op"].as_str().ok_or("denied")?;
+        if !matches!(operation,"list"|"get"|"resolve"|"history"|"impact"|"trace"|"classify"|"coverage"|"what-if"|"baselines"|"baseline"|"verify"|"ontologies"|"semantic-context"|"reconcile"|"import-preview"|"import-commit"|"compose"){return Err("denied".into());}
+        if operation.starts_with("import-"){
+            let plan=&request["plan"];
+            let safe=|id:&Value|id.as_str().is_some_and(resource_id);
+            if !safe(&plan["document_id"])||!plan["operations"].as_array().is_some_and(|ops|ops.iter().all(|o|safe(&o["id"]))){return Err("reserved runtime resource".into());}
+        }
+        // Model API calls are still broker-owned; no database handles leave the process.
+        return mbos::model_api::dispatch(s,request,ADMIN);
+    }
+    if op.starts_with("app-"){
+        if !admin{return Err("denied".into());}
+        return services.app(s,op,req);
+    }
     if op.starts_with("service-"){
         if !admin{return Err("denied".into());}
         return services.dispatch(s,op,req);
@@ -115,7 +136,16 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         let rev=s.put(POLICY,"data",req["expected"].as_i64().ok_or("expected generation required")?,req["policy"].clone(),ADMIN)?;
         return Ok(json!({"generation":rev}));
     }
-    if op=="list"{let list=s.list()?;let visible:Vec<_>=list.as_array().ok_or("invalid catalog")?.iter().filter(|v|v["id"].as_str().is_some_and(|id|resource_id(id)&&(admin||allowed(&p,peer,id,"read",generation)))).filter(|v|v["kind"]=="data"||admin).cloned().collect();return Ok(json!(visible));}
+    if op=="list"{
+        let list=s.list()?;
+        let mut visible=Vec::new();
+        for v in list.as_array().ok_or("invalid catalog")?{
+            let Some(id)=v["id"].as_str().filter(|id|resource_id(id)) else{continue;};
+            if !admin&&!allowed(&p,peer,id,"read",generation){continue;}
+            if admin||v["kind"]=="data"{visible.push(v.clone());}
+        }
+        return Ok(json!(visible));
+    }
     let id=req["id"].as_str().filter(|x|resource_id(x)).ok_or("denied")?;
     match op{
         "semantic-read"=>{
@@ -244,11 +274,20 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
     let listener=UnixListener::bind(socket)?;
     std::fs::set_permissions(socket,std::fs::Permissions::from_mode(0o666))?;
     println!("MBOS RUNTIME READY");std::io::stdout().flush()?;
-    for stream in listener.incoming(){let stream=stream?;let _=handle(stream,&mut s,&mut services);}
-    Ok(())
+    listener.set_nonblocking(true)?;
+    let mut next=Instant::now();
+    loop{
+        if Instant::now()>=next{if services.reconcile(&s).is_err(){services=Services::default();}next=Instant::now()+Duration::from_secs(2);}
+        match listener.accept(){
+            Ok((stream,_))=>{stream.set_nonblocking(false)?;let _=handle(stream,&mut s,&mut services);}
+            Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(25)),
+            Err(e)=>return Err(e.into()),
+        }
+    }
 }
 
 const SERVICE_PREFIX:&str="runtime-service-";
+const APP_PREFIX:&str="runtime-app-";
 #[derive(Default)]
 struct Services{children:BTreeMap<String,Child>}
 impl Drop for Services{
@@ -266,6 +305,15 @@ fn definitions(s:&Store)->Result<BTreeMap<String,(i64,Value)>>{
             if k!="data"||s.authority(&service_key(id)?)?.as_deref()!=Some(ADMIN){return Err("invalid service authority".into());}
             validate_service(&v)?;
             out.insert(id.to_owned(),(r,v));
+        }
+    }
+    for x in s.list()?.as_array().ok_or("invalid catalog")?{
+        if let Some(id)=x["id"].as_str().and_then(|id|id.strip_prefix(APP_PREFIX)){
+            let (r,k,v)=s.get(&format!("{APP_PREFIX}{id}"),None)?;
+            if k!="data"||s.authority(&format!("{APP_PREFIX}{id}"))?.as_deref()!=Some(ADMIN){return Err("invalid app authority".into());}
+            mbos::native_app::validate(&v["manifest"])?;
+            if !v["desired"].is_boolean()||out.contains_key(id){return Err("invalid or duplicate app definition".into());}
+            out.insert(id.to_owned(),(r,json!({"uid":v["manifest"]["uid"],"desired":v["desired"],"requires":v["manifest"]["requires"]})));
         }
     }
     Ok(out)
@@ -312,13 +360,17 @@ impl Services{
         }
         Ok(())
     }
-    fn start(&mut self,id:&str,uid:u32)->Result<()>{
+    fn start(&mut self,id:&str,uid:u32,limits:Option<&Value>)->Result<()>{
         let parent=std::process::id() as i32;
         let mut cmd=Command::new(std::env::current_exe()?);
-        cmd.arg("runtime-worker").uid(uid).gid(uid).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.arg("runtime-worker");
+        let mem=limits.and_then(|v|v["memory_mib"].as_u64()).unwrap_or(64)*1024*1024;
+        let cpu=limits.and_then(|v|v["cpu_seconds"].as_u64()).unwrap_or(10);
+        cmd.uid(uid).gid(uid).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         // Linux parent-death signal set after UID/GID change in pre_exec. No new
         // privileges; check parent again to close race with broker termination.
         unsafe{cmd.pre_exec(move||{
+            if setrlimit(9,&Limit{current:mem,max:mem})!=0||setrlimit(0,&Limit{current:cpu,max:cpu})!=0||setrlimit(4,&Limit{current:0,max:0})!=0{return Err(std::io::Error::other("resource limit setup failed"));}
             if prctl(1,9usize,0usize,0usize,0usize)!=0||prctl(38,1usize,0usize,0usize,0usize)!=0||getppid()!=parent{return Err(std::io::Error::other("worker isolation setup failed"));}
             Ok(())
         });}
@@ -336,8 +388,10 @@ impl Services{
         for id in ordered{
             let (rev,v)=&defs[&id];
             let deps_ready=v["requires"].as_array().ok_or("invalid dependencies")?.iter().all(|d|d.as_str().and_then(|d|observed.get(d)).is_some_and(|x:&Value|x["observed"]=="running"));
-            let state=if v["desired"]!=true{"stopped"}else if !deps_ready{self.stop(&id)?;"blocked"}else if self.running(&id)?{"running"}else{
-                match self.start(&id,v["uid"].as_u64().ok_or("invalid UID")? as u32){Ok(())=>"running",Err(_)=>"failed"}
+            let app_allowed=match s.get(&format!("{APP_PREFIX}{id}"),None){Ok((_,_,a))=>app_grants(s,&a)?,Err(_)=>true};
+            let state=if v["desired"]!=true{"stopped"}else if !app_allowed{self.stop(&id)?;"denied"}else if !deps_ready{self.stop(&id)?;"blocked"}else if self.running(&id)?{"running"}else{
+                let manifest=s.get(&format!("{APP_PREFIX}{id}"),None).ok().map(|x|x.2);
+                match self.start(&id,v["uid"].as_u64().ok_or("invalid UID")? as u32,manifest.as_ref().map(|m|&m["manifest"]["limits"])){Ok(())=>"running",Err(_)=>"failed"}
             };
             observed.insert(id,json!({"revision":rev,"desired":v["desired"],"observed":state}));
         }
@@ -354,6 +408,7 @@ impl Services{
             "service-preview"|"service-put"=>{
                 let id=req["id"].as_str().ok_or("id required")?;
                 let key=service_key(id)?;
+                if s.authority(&format!("{APP_PREFIX}{id}"))?.is_some(){return Err("application name conflict".into());}
                 let expected=req["expected"].as_i64().ok_or("expected revision required")?;
                 let v=&req["payload"];validate_service(v)?;
                 let mut defs=definitions(s)?;
@@ -448,4 +503,84 @@ fn proposal(s:&mut Store,policy:&Value,generation:i64,peer:u32,op:&str,req:&Valu
     next["_runtime_proposal"]=json!(hash);
     let next_rev=s.put(id,"data",expected,next,ADMIN)?;
     Ok(json!({"status":"committed","proposal":hash,"rev":next_rev}))
+}
+
+pub fn client(socket:&Path,request:&str)->Result<()>{
+    let parsed:Value=serde_json::from_str(request)?;
+    let bytes=serde_json::to_vec(&parsed)?;
+    if bytes.len()>=MAX{return Err("request too large".into());}
+    let mut stream=UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(&bytes)?;stream.write_all(b"\n")?;
+    let mut response=Vec::new();
+    stream.take(2*1024*1024+1).read_to_end(&mut response)?;
+    if response.len()>2*1024*1024{return Err("response too large".into());}
+    let v:Value=serde_json::from_slice(&response)?;
+    println!("{}",serde_json::to_string_pretty(&v)?);
+    if v["ok"]!=true{return Err("broker denied request".into());}
+    Ok(())
+}
+
+fn restrict_app_policy(s:&Store,uid:u32,mut p:Value)->Result<Value>{
+    for x in s.list()?.as_array().ok_or("invalid catalog")?{
+        let Some(id)=x["id"].as_str().filter(|i|i.starts_with(APP_PREFIX)) else{continue;};
+        let (_,_,v)=s.get(id,None)?;
+        if v["manifest"]["uid"].as_u64()!=Some(uid as u64){continue;}
+        let caps=v["manifest"]["capabilities"].as_array().ok_or("invalid app manifest")?;
+        let grants=p["grants"].as_array_mut().ok_or("invalid policy")?;
+        grants.retain(|g|v["desired"]==true&&caps.iter().any(|c|c["resource"]==g["id"]&&c["operation"]==g["op"]));
+        break;
+    }
+    Ok(p)
+}
+fn app_grants(s:&Store,v:&Value)->Result<bool>{
+    let (generation,p)=policy(s)?;
+    let uid=v["manifest"]["uid"].as_u64().ok_or("invalid app UID")? as u32;
+    Ok(v["manifest"]["capabilities"].as_array().ok_or("invalid app caps")?.iter().all(|c|{
+        match (c["resource"].as_str(),c["operation"].as_str()){
+            (Some(id),Some(op))=>allowed(&p,uid,id,op,generation),_=>false
+        }
+    }))
+}
+impl Services{
+    fn app(&mut self,s:&mut Store,op:&str,req:&Value)->Result<Value>{
+        if op=="app-list"{
+            let mut out=Vec::new();
+            for x in s.list()?.as_array().ok_or("invalid catalog")?{
+                if let Some(id)=x["id"].as_str().and_then(|i|i.strip_prefix(APP_PREFIX)){
+                    let (rev,_,v)=s.get(&format!("{APP_PREFIX}{id}"),None)?;
+                    out.push(json!({"id":id,"rev":rev,"definition":v,"observed":if self.running(id)?{"running"}else{"stopped"}}));
+                }
+            }
+            return Ok(json!(out));
+        }
+        if !matches!(op,"app-preview"|"app-put"){return Err("denied".into());}
+        let id=req["id"].as_str().ok_or("id required")?;
+        service_key(id)?;
+        let key=format!("{APP_PREFIX}{id}");
+        let v=&req["payload"];
+        if v.as_object().is_none_or(|o|o.len()!=2)||!v["desired"].is_boolean(){return Err("invalid application definition".into());}
+        mbos::native_app::validate(&v["manifest"])?;
+        if v["desired"]==true&&!app_grants(s,v)?{return Err("application capabilities not granted".into());}
+        let expected=req["expected"].as_i64().ok_or("expected revision required")?;
+        let mut defs=definitions(s)?;
+        if s.authority(&service_key(id)?)?.is_some(){return Err("service name conflict".into());}
+        if defs.get(id).map_or(0,|x|x.0)!=expected{return Err("revision conflict".into());}
+        if let Ok((_,_,old))=s.get(&key,None){
+            if old["manifest"]!=v["manifest"]{return Err("manifest immutable; install new application identity".into());}
+        }
+        let uid=&v["manifest"]["uid"];
+        if defs.iter().any(|(i,(_,p))|i!=id&&p["uid"]==*uid){return Err("application UID conflict".into());}
+        let next=expected.checked_add(1).ok_or("revision overflow")?;
+        defs.insert(id.to_owned(),(next,json!({"uid":uid,"desired":v["desired"],"requires":v["manifest"]["requires"]})));
+        order(&defs)?;
+        let head=s.head()?;
+        use sha2::{Digest,Sha256};
+        let approval=Sha256::digest(serde_json::to_vec(&json!({"head":head,"id":id,"expected":expected,"payload":v}))?).iter().map(|b|format!("{b:02x}")).collect::<String>();
+        if op=="app-preview"{return Ok(json!({"head":head,"approval":approval}));}
+        if req["head"]!=head||req["approval"]!=approval{return Err("stale application preview".into());}
+        let rev=s.put(&key,"data",expected,v.clone(),ADMIN)?;
+        Ok(json!({"revision":rev,"observed":self.reconcile(s)?}))
+    }
 }

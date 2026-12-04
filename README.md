@@ -339,6 +339,32 @@ The offline bundle verifier requires a separately provisioned trusted public key
 and a signed SHA256SUMS manifest: bash tools/verify_bundle.sh dist trusted.pem.
 It does not establish a hardware secure boot chain. See ADR-0015.
 
+## Unified v0.4 runtime candidate
+
+```sh
+MBOS_SECURE=1 bash boot/run.sh
+```
+
+Expected console marker: MBOS SECURE BOOT OK. No network interface or legacy
+web service in this mode. The console is a trusted root administrator, not an
+authenticated graphical user session. Fresh dedicated store on the data disk.
+
+```sh
+mbos runtime '{"op":"create","id":"project","expected":0,"payload":{"budget":50000}}'
+mbos runtime '{"op":"read","id":"project"}'
+mbos runtime '{"op":"model-admin","request":{"op":"verify"}}'
+mbos shutdown
+```
+
+Native app manifests are installed through app-preview and app-put with exact
+approval and head. See examples/runtime/model-explorer.json; policy grants
+must exist before a running app is installed. Five console roles are provided
+by tools/native_workspace.py; all operations use broker IPC. The app worker is
+a fixed readiness process, not arbitrary application execution. Run the
+integrated fixture only in a disposable Linux VM after implementation:
+sudo python3 tools/runtime_acceptance.py; python3 boot/secure_smoke.py.
+See ADR-0016 for exact scope and remaining release gates.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

@@ -30,3 +30,5 @@ Reference monitor candidate: dedicated local AF_UNIX broker, kernel UID credenti
 ADR-0014 adds conservative all-reference authorization for current document rendering and a fixed-worker service lifecycle. Restricted historical and graph queries remain denied. Root-owned binary and path ancestry checked; absolute request deadline bounds one slow client, but aggregate denial of service remains open. See [ADR-0014](adr/0014-model-native-service-runtime.md).
 
 ADR-0015: fixed x86-64 worker syscall allowlist, readiness before running status, separate scoped agent proposals, and portable generation-aware capability predicate. Offline signature verification is not secure boot. External agents remain outside worker sandbox; no root credentials or arbitrary execution exposed by MCP.
+
+ADR-0016 adds a separate network-off secure boot profile and manifest capability ceiling. Root-only semantic API is not a multiuser solution. RLIMIT and seccomp apply to fixed workers; external agents/clients are not sandboxed by these controls. Do not expose legacy Workspace or ModelFS against the protected database.

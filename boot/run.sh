@@ -19,7 +19,10 @@ fi
 [[ -f "$DISK" && ! -L "$DISK" ]] || { echo "Data disk must be a regular file"; exit 1; }
 NET=(-nic none)
 EXTRA=""
-if [[ ${MBOS_WEB:-1} == 1 ]]; then
+if [[ ${MBOS_SECURE:-0} == 1 ]]; then
+    EXTRA="mbos.secure=1"
+    echo "Secure runtime profile: local console only, no networking"
+elif [[ ${MBOS_WEB:-1} == 1 ]]; then
     PORT=${MBOS_WEB_PORT:-8080}
     [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((10#$PORT >= 1024 && 10#$PORT <= 65535)) || { echo "Invalid web port"; exit 1; }
     NET=(-nic "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$PORT-:8080")

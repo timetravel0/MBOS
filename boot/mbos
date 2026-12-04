@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 DB=${MBOS_DB:?MBOS data disk not mounted}
+if [ "${MBOS_SECURE:-0}" = 1 ]; then
+    case "${1:-help}" in
+    runtime) exec mbos-core runtime-call "${MBOS_SOCKET:?}" "${2:?JSON request required}" ;;
+    shutdown) kill "$(cat /run/mbos-runtime.pid)" 2>/dev/null || true; sleep 1; sync; umount /mnt/data; poweroff -f ;;
+    *) echo "Secure profile: mbos runtime JSON | mbos shutdown"; exit 1 ;;
+    esac
+fi
 case "${1:-help}" in
 help)
     echo "MBOS | Your model workspace"

@@ -75,6 +75,18 @@ def main():
             review=request(sock,{"op":"proposal-review","proposal":stale})["result"]
             assert request(sock,{"op":"policy-replace","expected":6,"policy":{"grants":[]}})["ok"]
             assert not request(sock,{"op":"proposal-approve","proposal":stale,"head":review["head"]})["ok"]
+            # App manifest and runtime share the same authority and policy.
+            assert request(sock,{"op":"policy-replace","expected":7,"policy":{"grants":[{"uid":61021,"id":"project","op":"read"},{"uid":61021,"id":"secret","op":"read"}]}})["ok"]
+            manifest={"desired":True,"manifest":{"version":"1.0","entry":"model-explorer","uid":61021,"requires":[],"capabilities":[{"resource":"project","operation":"read"}],"limits":{"memory_mib":64,"cpu_seconds":10}}}
+            preview=request(sock,{"op":"app-preview","id":"explorer","expected":0,"payload":manifest})["result"]
+            assert request(sock,{"op":"app-put","id":"explorer","expected":0,"payload":manifest,"head":preview["head"],"approval":preview["approval"]})["ok"]
+            assert as_uid(61021,sock,db,{"op":"read","id":"project"})["response"]["ok"]
+            assert not as_uid(61021,sock,db,{"op":"read","id":"secret"})["response"]["ok"]
+            assert request(sock,{"op":"policy-replace","expected":8,"policy":{"grants":[]}})["ok"]
+            assert not as_uid(61021,sock,db,{"op":"read","id":"project"})["response"]["ok"]
+            assert request(sock,{"op":"service-reconcile"})["result"]["explorer"]["observed"]=="denied"
+            assert request(sock,{"op":"model-admin","request":{"op":"verify"}})["ok"]
+            assert not as_uid(61021,sock,db,{"op":"model-admin","request":{"op":"verify"}})["response"]["ok"]
             # Dependency-governed actual worker processes.
             def service(id,expected,payload):
                 preview=request(sock,{"op":"service-preview","id":id,"expected":expected,"payload":payload})
