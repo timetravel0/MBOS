@@ -19,7 +19,9 @@ fn local_workspace_api(){
     let db=dir.join("db");
     let mut child=Child(Command::new(env!("CARGO_BIN_EXE_mbos")).arg(&db).args(["serve","127.0.0.1:0"]).stdout(Stdio::piped()).spawn().unwrap());
     let mut line=String::new();
-    BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    // Keep the pipe open for the whole test: the server also prints the agent token line.
+    let mut out=BufReader::new(child.0.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
     let parts=line.split_whitespace().collect::<Vec<_>>();
     assert_eq!(&parts[..3],&["MBOS","WEB","READY"]);
     let (addr,token)=(parts[3],parts[5]);

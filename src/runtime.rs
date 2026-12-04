@@ -336,7 +336,8 @@ fn healthy(child:&mut Child)->bool{
     if i.write_all(&[0;4]).is_err(){return false;}
     let mut fd=PollFd{fd:o.as_raw_fd(),events:1,revents:0};
     let mut b=[0;12];
-    unsafe{poll(&mut fd,1,500)}==1&&o.read_exact(&mut b).is_ok()
+    let ready=unsafe{poll(&mut fd,1,500)};
+    ready==1&&o.read_exact(&mut b).is_ok()
 }
 #[derive(Default)]
 struct Services{children:BTreeMap<String,Child>,config:BTreeMap<String,i64>}
