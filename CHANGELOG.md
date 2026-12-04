@@ -218,3 +218,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `proposal-approve` by a listed approver with read on the object records the approval in `runtime-approval-HASH`; at `required` distinct approvers (proposer excluded) the broker commits as `runtime-admin`. Proposals stay bound to the object revision and policy generation.
 - `proposal-pending` lists what a principal may approve; document payloads are hidden if they reference objects the approver cannot read. The page has a "To approve" section.
 - Covered by `MBOS MULTI-AUTHORITY APPROVAL PASS`.
+
+## v0.4.x criterion 4: web abuse suite
+- Login limits in the broker: 10 failures per account and 20 per client address in 15 minutes lock logins, checked before any hashing. The gateway sets `client` from the TCP peer. Failures of known accounts (`failed`), locks (`locked`) and `login-unblock` (root) are journaled; unknown names are not.
+- Gateway: a thread per connection (32 total, 8 per address), TLS handshake driven by hand with a 5 s deadline, whole request within 5 s. The development Workspace stays single-threaded (one SQLite writer).
+- `MBOS WEB ABUSE PASS`: forged origin/fetch-site/host/content type refused, no cookies, invented tokens refused, new token per login, no reuse after logout, cross-user reads denied, oversized requests refused, slow ClientHello cut by the deadline, account and address lockout and unblock.

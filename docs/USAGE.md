@@ -449,7 +449,14 @@ afterwards she logs in with user name and password. Grant her objects exactly as
 the administrator runs `user-disable` (blocks the user) or `user-reset` (new invite, password
 cleared). `user-list` shows users and open sessions; `runtime-session-log` (readable with
 `model-admin` `history`) records enrollments, logins, logouts, expiries and revocations, never
-tokens. A broker restart logs everyone out. While a page is open it polls every 2 s, which keeps the session alive.
+tokens. A broker restart logs everyone out.
+
+Failed logins are limited: 10 failures for one account, or 20 from one address, within 15
+minutes lock logins for that account or address until 15 minutes after the first failure
+(existing sessions keep working). Failures of existing accounts and every lock are journaled in
+`runtime-session-log`. In the VM every host connection comes from the same QEMU address, so the
+address limit applies to all host browsers together; `mbos runtime '{"op":"login-unblock"}'`
+clears all locks. While a page is open it polls every 2 s, which keeps the session alive.
 
 ### Approvals by more than one person
 

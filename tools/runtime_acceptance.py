@@ -260,7 +260,8 @@ def main():
                 assert sweb("","session-enroll",user="alice",invite=invite,password=pw+"!")["ok"]
                 log=request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-session-log"}})["result"]
                 events=[r["payload"]["event"] for r in log]
-                assert events==["enrolled","login","logout","expired","login","revoked","enrolled"],events
+                assert events==["failed","enrolled","failed","failed","login","logout","expired","login","revoked","failed","failed","enrolled"],events # failures of unknown users are not journaled
+                assert all(r["payload"].get("client")=="127.0.0.1" for r in log if r["payload"]["event"]=="failed")
                 tokens=(first["session"],second,third)
                 assert not any(t in json.dumps(log) for t in tokens) and pw not in json.dumps(request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-user-alice"}}))
                 print("MBOS WEB SESSIONS PASS")
@@ -308,6 +309,83 @@ def main():
                 assert not sweb(bob,"proposal-approve",proposal=prop)["ok"]
                 assert request(sock,{"op":"read","id":"contract"})["result"]["payload"]=={"amount":150}
                 print("MBOS MULTI-AUTHORITY APPROVAL PASS")
+                # v0.4.x criterion 4: web abuse suite (ADR-0019), against the HTTPS gateway.
+                import http.client
+                host,port=addr.rsplit(":",1);port=int(port)
+                def raw(head,body=b"",timeout=10):
+                    c=http.client.HTTPSConnection(host,port,timeout=timeout,context=tls)
+                    c.putrequest("POST","/api/runtime",skip_host=True,skip_accept_encoding=True)
+                    for k,v in head.items():c.putheader(k,v)
+                    c.putheader("Content-Length",str(len(body)));c.endheaders(body)
+                    r=c.getresponse();data=r.read();c.close();return r.status,r.getheader("Set-Cookie"),data
+                alice=sweb("","session-login",user="alice",password=pw+"!")["result"]["session"]
+                ok_head={"Host":addr,"Origin":f"https://{addr}","Authorization":"Bearer "+alice,"Content-Type":"application/json"}
+                body=b'{"op":"identity"}'
+                status,cookie,data=raw(ok_head,body)
+                assert status==200 and json.loads(data)["result"]["user"]=="alice" and cookie is None # bearer header, no ambient cookie
+                # CSRF and DNS rebinding: foreign origin, cross-site fetch, foreign Host, form-encodable content type.
+                for change in ({"Origin":"https://evil.example"},{"Origin":f"http://{addr}"},{"Sec-Fetch-Site":"cross-site"},{"Host":"evil.example"},{"Content-Type":"text/plain"}):
+                    st,_,data=raw({**ok_head,**change},body)
+                    assert st in (400,403),(change,st,data)
+                # Session fixation: a token the client invents is never accepted; each login mints a new one.
+                assert not sweb("a"*64,"identity")["ok"]
+                again=sweb("","session-login",user="alice",password=pw+"!")["result"]["session"]
+                assert again!=alice and sweb(again,"identity")["ok"]
+                assert sweb(again,"session-logout")["ok"] and not sweb(again,"identity")["ok"] and not sweb(again,"session-logout")["ok"] # no reuse
+                # Cross-user: bob cannot read what only alice may read, see others' proposals or manage users.
+                bob=sweb("","session-login",user="bob",password="bob's long password")["result"]["session"]
+                assert sweb(alice,"read",id="project")["ok"] and not sweb(bob,"read",id="project")["ok"]
+                assert sweb(bob,"proposal-mine")["result"]==[] and not sweb(bob,"user-list")["ok"] and not sweb(bob,"login-unblock")["ok"]
+                assert sweb(bob,"identity")["result"]["user"]=="bob"
+                # Oversized requests are refused before reaching the broker.
+                def refused(head,b):
+                    try:return raw(head,b)[0]==400
+                    except (ConnectionResetError,BrokenPipeError,http.client.RemoteDisconnected):return True # closed while we were still sending
+                assert refused(ok_head,b'{"op":"identity","x":"'+b"a"*70000+b'"}')
+                assert refused({**ok_head,"X-Pad":"a"*20000},body)
+                # Slow clients: 8 dripping connections fill this address's slots, a 9th is closed at
+                # once, and all are cut by the deadline; afterwards the gateway answers normally.
+                inc,out=ssl.MemoryBIO(),ssl.MemoryBIO()
+                hello_obj=tls.wrap_bio(inc,out,server_hostname="127.0.0.1")
+                try:hello_obj.do_handshake()
+                except ssl.SSLWantReadError:pass
+                hello=out.read() # a real ClientHello, sent one byte per second
+                drips=[socket.create_connection((host,port)) for _ in range(8)]
+                time.sleep(0.3)
+                ninth=socket.create_connection((host,port));ninth.settimeout(3)
+                try:assert ninth.recv(1)==b"" # closed without being served
+                except ConnectionResetError:pass
+                ninth.close()
+                started=time.monotonic();cut=None
+                for i in range(15):
+                    alive=0
+                    for d in drips:
+                        try:d.send(hello[i:i+1]);d.settimeout(0.01);alive+=d.recv(1)!=b""
+                        except socket.timeout:alive+=1
+                        except OSError:pass
+                    if not alive:cut=time.monotonic()-started;break
+                    time.sleep(1)
+                for d in drips:d.close()
+                assert cut is not None and cut<10,cut # 5 s deadline plus at most one 3 s read
+                time.sleep(0.5)
+                assert sweb(alice,"identity")["ok"]
+                # Brute force: 10 wrong passwords lock the account, even for the right password; the
+                # address locks within 20 failures in 15 minutes, other accounts included; both journaled.
+                for i in range(10):assert not sweb("","session-login",user="alice",password=f"guess {i}")["ok"]
+                locked=sweb("","session-login",user="alice",password=pw+"!")
+                assert not locked["ok"] and "too many" in locked["error"],locked
+                for i in range(20):
+                    r=sweb("","session-login",user=f"nobody{i}",password="guess")
+                    if "too many" in r.get("error",""):break
+                else:raise AssertionError("address never locked")
+                assert "too many" in sweb("","session-login",user="bob",password="bob's long password").get("error","")
+                log=request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-session-log"}})["result"]
+                assert {"event":"locked","key":"user:alice"} in [r["payload"] for r in log] and {"event":"locked","key":"ip:127.0.0.1"} in [r["payload"] for r in log]
+                assert not any("nobody" in json.dumps(r["payload"]) for r in log) # unknown names are not journaled
+                assert sweb(bob,"identity")["ok"] # existing sessions keep working
+                assert request(sock,{"op":"login-unblock"})["ok"]
+                assert sweb("","session-login",user="alice",password=pw+"!")["ok"]
+                print("MBOS WEB ABUSE PASS")
             finally:
                 gw.terminate();gw.wait(timeout=5)
             # T-08 / v0.4 criterion 1: a stalling client must not block others.

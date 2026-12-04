@@ -449,7 +449,7 @@ fn serve_connection(mut stream:UnixStream,peer:u32,jobs:&std::sync::mpsc::Sender
     let request:Value=serde_json::from_slice(&read_request(&mut stream)?)?;
     if request.get("_internal").is_some(){return Err("invalid request".into());}
     if peer==GATEWAY_UID&&matches!(request["op"].as_str(),Some("session-login"|"session-enroll")){
-        let response=match password_step(peer,&request,jobs){Ok(v)=>json!({"ok":true,"result":v}),Err(e)=>json!({"ok":false,"error":if e.to_string().starts_with("password must"){e.to_string()}else{"denied or invalid request".into()}})};
+        let response=match password_step(peer,&request,jobs){Ok(v)=>json!({"ok":true,"result":v}),Err(e)=>json!({"ok":false,"error":if e.to_string().starts_with("password must")||e.to_string().starts_with("too many"){e.to_string()}else{"denied or invalid request".into()}})};
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         writeln!(stream,"{response}")?;return Ok(());
     }
@@ -1089,6 +1089,32 @@ const ABSOLUTE:Duration=Duration::from_secs(8*3600);
 const HASH_SLOTS:usize=2;
 static HASHING:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
 struct Session{uid:u32,user:String,idle:Instant,end:Instant}
+// Failed logins/enrollments per account and per client address within WINDOW; at the limit the
+// key is locked until WINDOW has passed since its first failure. Keyed by name, so unknown
+// accounts behave like real ones (no enumeration).
+const WINDOW:Duration=Duration::from_secs(15*60);
+const ACCOUNT_FAILURES:u32=10;
+const CLIENT_FAILURES:u32=20;
+const FAILURE_KEYS:usize=10000;
+thread_local!{static FAILURES:std::cell::RefCell<BTreeMap<String,(u32,Instant)>>=const{std::cell::RefCell::new(BTreeMap::new())};}
+fn limit_of(key:&str)->u32{if key.starts_with("user:"){ACCOUNT_FAILURES}else{CLIENT_FAILURES}}
+fn is_locked(key:&str)->bool{
+    FAILURES.with(|f|{let f=f.borrow();
+        // ponytail: fail closed when the table is full of live keys; an LRU if that ever bites.
+        f.get(key).is_some_and(|(n,t)|*n>=limit_of(key)&&t.elapsed()<WINDOW)||f.len()>=FAILURE_KEYS&&!f.contains_key(key)})
+}
+fn record_failure(s:&mut Store,user:&str,client:&str)->Result<()>{
+    let known=s.get(&format!("{USER_PREFIX}{user}"),None).ok().and_then(|x|x.2["uid"].as_u64());
+    if let Some(uid)=known{let rev=s.get(SESSION_LOG,None).map_or(0,|x|x.0);s.put(SESSION_LOG,"data",rev,json!({"event":"failed","user":user,"uid":uid,"client":client}),ADMIN)?;}
+    for key in [format!("user:{user}"),format!("ip:{client}")]{
+        let now_locked=FAILURES.with(|f|{let mut f=f.borrow_mut();
+            f.retain(|_,(_,t)|t.elapsed()<WINDOW);
+            if f.len()>=FAILURE_KEYS&&!f.contains_key(&key){return false;}
+            let e=f.entry(key.clone()).or_insert((0,Instant::now()));e.0+=1;e.0==limit_of(&key)});
+        if now_locked{let rev=s.get(SESSION_LOG,None).map_or(0,|x|x.0);s.put(SESSION_LOG,"data",rev,json!({"event":"locked","key":key}),ADMIN)?;}
+    }
+    Ok(())
+}
 // ponytail: sessions in broker memory (a restart logs everyone out); persist if that hurts.
 thread_local!{static SESSIONS:std::cell::RefCell<BTreeMap<String,Session>>=const{std::cell::RefCell::new(BTreeMap::new())};}
 fn random_hex(bytes:usize)->Result<String>{
@@ -1148,20 +1174,29 @@ fn users(s:&mut Store,op:&str,req:&Value)->Result<Value>{
 /// `_internal` requests come only from `serve_connection` (client requests carrying it are refused).
 fn route(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Value>{
     let op=req["op"].as_str().ok_or("denied")?;
-    if op.starts_with("user-"){if peer!=0{return Err("denied".into());}return users(s,op,req);}
+    if op.starts_with("user-")||op=="login-unblock"{if peer!=0{return Err("denied".into());}
+        if op=="login-unblock"{let n=FAILURES.with(|f|std::mem::take(&mut *f.borrow_mut()).len());let rev=s.get(SESSION_LOG,None).map_or(0,|x|x.0);s.put(SESSION_LOG,"data",rev,json!({"event":"unblocked","keys":n}),ADMIN)?;return Ok(json!({"cleared":n}));}
+        return users(s,op,req);}
     let internal=req.get("_internal").is_some();
     if !op.starts_with("session-")&&req.get("session").is_none(){return dispatch(s,services,peer,req);}
     if peer!=GATEWAY_UID{return Err("denied".into());}
     let user_record=|s:&Store|->Result<(String,i64,Value)>{let u=user_arg(req)?;let (r,_,v)=s.get(&format!("{USER_PREFIX}{u}"),None)?;Ok((u.to_owned(),r,v))};
     match op{
         "session-credential" if internal=>{
+            let client=req["client"].as_str().filter(|c|c.len()<=64).ok_or("denied")?;
+            if is_locked(&format!("user:{}",user_arg(req)?))||is_locked(&format!("ip:{client}")){return Err("locked".into());}
             // An unknown, disabled or unenrolled user gets the dummy hash: same work, same answer.
             let phc=user_record(s).ok().filter(|(_,_,v)|v["disabled"]==false).and_then(|(_,_,v)|v["password"].as_str().map(str::to_owned));
             Ok(json!({"phc":phc.unwrap_or_else(||dummy_phc().to_owned())}))
         }
+        "session-failed" if internal=>{
+            record_failure(s,user_arg(req)?,req["client"].as_str().filter(|c|c.len()<=64).ok_or("denied")?)?;
+            Ok(json!({}))
+        }
         "session-open" if internal=>{
             let (user,_,v)=user_record(s)?;
             if v["disabled"]!=false||v["password"]!=req["phc"]{return Err("denied".into());}
+            FAILURES.with(|f|f.borrow_mut().remove(&format!("user:{user}")));
             new_session(s,"login",&user,v["uid"].as_u64().ok_or("invalid user")? as u32)
         }
         "session-enroll" if internal=>{
@@ -1225,14 +1260,18 @@ fn password_step(peer:u32,req:&Value,jobs:&std::sync::mpsc::Sender<Job>)->Result
         Ok(v["result"].clone())
     };
     let user=user_arg(req)?;
+    // Set by the gateway from the TCP peer (any value from the browser is replaced).
+    let client=req["client"].as_str().filter(|c|c.len()<=64).unwrap_or("-");
     let password=req["password"].as_str().filter(|p|(1..=1024).contains(&p.len())).ok_or("denied")?;
+    // Refused before any hashing while the account or the client address is locked.
+    let phc=ask(json!({"op":"session-credential","user":user,"client":client,"_internal":true})).map_err(|_|"too many failed attempts or broker busy; try again later")?["phc"].as_str().ok_or("denied")?.to_owned();
+    let failed=||{let _=ask(json!({"op":"session-failed","user":user,"client":client,"_internal":true}));};
     if req["op"]=="session-enroll"{
         if password.chars().count()<12{return Err("password must have at least 12 characters".into());}
         let invite=req["invite"].as_str().filter(|i|i.len()<=64).ok_or("denied")?;
         let phc=with_hash_slot(||hash_password(password))??;
-        return ask(json!({"op":"session-enroll","user":user,"invite":invite,"phc":phc,"_internal":true}));
+        return ask(json!({"op":"session-enroll","user":user,"invite":invite,"phc":phc,"_internal":true})).inspect_err(|_|failed());
     }
-    let phc=ask(json!({"op":"session-credential","user":user,"_internal":true}))?["phc"].as_str().ok_or("denied")?.to_owned();
-    if !with_hash_slot(||verify_password(password,&phc))?{return Err("denied".into());}
+    if !with_hash_slot(||verify_password(password,&phc))?{failed();return Err("denied".into());}
     ask(json!({"op":"session-open","user":user,"phc":phc,"_internal":true}))
 }

@@ -70,26 +70,68 @@ fn run(backend:Backend,address:&str,tls:Option<std::sync::Arc<rustls::ServerConf
     // Agents reach the secure runtime through MCP under their own UID, not the gateway.
     if matches!(backend,Backend::Store(_)){println!("MBOS AGENT TOKEN {agent_token}");}
     std::io::stdout().flush()?;
-    // ponytail: one connection at a time, each bounded by 3 s timeouts; threads if pages get slow.
-    for mut stream in listener.incoming().flatten(){
-        if stream.set_read_timeout(Some(Duration::from_secs(3))).is_err()||stream.set_write_timeout(Some(Duration::from_secs(3))).is_err(){continue;}
+    let serve_one=|mut stream:std::net::TcpStream|{
+        let Ok(peer)=stream.peer_addr() else{return;};
+        if stream.set_read_timeout(Some(Duration::from_secs(3))).is_err()||stream.set_write_timeout(Some(Duration::from_secs(3))).is_err(){return;}
         match &tls{
-            None=>{let _=handle(&mut stream,"http",backend,&token,&agent_token);}
+            None=>{let _=handle(&mut stream,"http",peer.ip(),backend,&token,&agent_token);}
             Some(config)=>{
-                let Ok(conn)=rustls::ServerConnection::new(config.clone()) else{continue;};
+                let Ok(mut conn)=rustls::ServerConnection::new(config.clone()) else{return;};
+                if handshake(&mut conn,&mut stream).is_err(){return;}
                 let mut s=rustls::StreamOwned::new(conn,stream);
-                if handle(&mut s,"https",backend,&token,&agent_token).is_ok(){s.conn.send_close_notify();let _=s.flush();}
+                if handle(&mut s,"https",peer.ip(),backend,&token,&agent_token).is_ok(){s.conn.send_close_notify();let _=s.flush();}
             }
         }
-    }
+    };
+    // Development store: one connection at a time (one SQLite writer).
+    if matches!(backend,Backend::Store(_)){for stream in listener.incoming().flatten(){serve_one(stream);}return Ok(());}
+    // Gateway: a thread per connection, at most TOTAL at once and PER_CLIENT per address, so slow
+    // clients hold only their own slots; each request also has an overall deadline (`request`).
+    const TOTAL:usize=32;const PER_CLIENT:usize=8;
+    let open=std::sync::Mutex::new(BTreeMap::<std::net::IpAddr,usize>::new());
+    std::thread::scope(|scope|{
+        for stream in listener.incoming().flatten(){
+            let Ok(ip)=stream.peer_addr().map(|a|a.ip()) else{continue;};
+            {
+                let mut o=open.lock().unwrap_or_else(|e|e.into_inner());
+                let mine=o.get(&ip).copied().unwrap_or(0);
+                if mine>=PER_CLIENT||o.values().sum::<usize>()>=TOTAL{continue;} // dropped: connection closed
+                *o.entry(ip).or_default()+=1;
+            }
+            let (open,serve_one)=(&open,&serve_one);
+            scope.spawn(move||{
+                serve_one(stream);
+                let mut o=open.lock().unwrap_or_else(|e|e.into_inner());
+                if let Some(n)=o.get_mut(&ip){*n-=1;if *n==0{o.remove(&ip);}}
+            });
+        }
+    });
     Ok(())
 }
 
 struct Request {method:String,path:String,headers:BTreeMap<String,String>,body:Vec<u8>}
+/// TLS handshake driven by hand so the deadline is checked between reads (rustls' own loop would
+/// keep reading as long as each byte arrives within the socket timeout).
+fn handshake(conn:&mut rustls::ServerConnection,tcp:&mut std::net::TcpStream)->Result<()>{
+    let start=std::time::Instant::now();
+    while conn.is_handshaking(){
+        if start.elapsed()>DEADLINE{return Err("handshake too slow".into());}
+        while conn.wants_write(){conn.write_tls(tcp)?;}
+        if !conn.is_handshaking(){break;}
+        if conn.read_tls(tcp)?==0{return Err("closed during handshake".into());}
+        conn.process_new_packets()?;
+    }
+    while conn.wants_write(){conn.write_tls(tcp)?;}
+    Ok(())
+}
+/// Whole request within 5 s (after the handshake), so a client dripping bytes cannot hold a slot.
+const DEADLINE:Duration=Duration::from_secs(5);
 fn request(s:&mut impl Read)->Result<Request>{
+    let start=std::time::Instant::now();
     let mut header=Vec::new();
     while !header.ends_with(b"\r\n\r\n") {
         if header.len()>=MAX_HEADER{return Err("headers too large".into());}
+        if start.elapsed()>DEADLINE{return Err("request too slow".into());}
         let mut byte=[0u8;1];s.read_exact(&mut byte)?;header.push(byte[0]);
     }
     let raw=std::str::from_utf8(&header)?;
@@ -104,7 +146,11 @@ fn request(s:&mut impl Read)->Result<Request>{
     if headers.contains_key("transfer-encoding"){return Err("chunked requests unsupported".into());}
     let size=headers.get("content-length").map(|v|v.parse::<usize>()).transpose()?.unwrap_or(0);
     if size>MAX_BODY{return Err("request too large".into());}
-    let mut body=vec![0;size];s.read_exact(&mut body)?;
+    let mut body=vec![0;size];let mut got=0;
+    while got<size{
+        if start.elapsed()>DEADLINE{return Err("request too slow".into());}
+        let n=s.read(&mut body[got..])?;if n==0{return Err("truncated body".into());}got+=n;
+    }
     Ok(Request{method:parts[0].into(),path:parts[1].into(),headers,body})
 }
 fn send(s:&mut impl Write,code:u16,kind:&str,body:&str)->std::io::Result<()>{
@@ -113,7 +159,7 @@ fn send(s:&mut impl Write,code:u16,kind:&str,body:&str)->std::io::Result<()>{
     s.write_all(body.as_bytes())
 }
 fn answer(s:&mut impl Write,code:u16,value:Value)->std::io::Result<()>{send(s,code,"application/json; charset=utf-8",&value.to_string())}
-fn handle<S:Read+Write>(s:&mut S,scheme:&str,backend:Backend,token:&str,agent_token:&str)->Result<()>{
+fn handle<S:Read+Write>(s:&mut S,scheme:&str,client:std::net::IpAddr,backend:Backend,token:&str,agent_token:&str)->Result<()>{
     let r=match request(s){Ok(r)=>r,Err(_)=>{answer(s,400,json!({"error":"Invalid or oversized request"}))?;return Ok(());}};
     let host=r.headers.get("host").map(String::as_str).unwrap_or("");
     let allowed_host=host.split(':').next().is_some_and(|h|matches!(h,"localhost"|"127.0.0.1"));
@@ -138,6 +184,8 @@ fn handle<S:Read+Write>(s:&mut S,scheme:&str,backend:Backend,token:&str,agent_to
             let o=payload.as_object_mut().ok_or("JSON object required")?;
             o.remove("session");
             let login=matches!(o.get("op").and_then(Value::as_str),Some("session-login"|"session-enroll"));
+            o.remove("client");
+            if login{o.insert("client".into(),json!(client.to_string()));} // for the broker's per-address limit
             if session&&!login{o.insert("session".into(),json!(provided));}
             if !equal&&!session&&!login{return Ok(json!({"ok":false,"error":"Log in, or enter the token printed on the MBOS console"}));}
             // A descriptor cannot cross HTTP; refuse instead of holding handles in the gateway.
