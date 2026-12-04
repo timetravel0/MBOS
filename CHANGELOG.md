@@ -83,3 +83,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Native domain ontology starter, exact semantic identities, reconciliation review, snapshot-bound what-if and evidence coverage.
 - Host document adapters and original artifact preservation; Workspace analysis actions, deterministic acceptance fixtures.
 - Live AI, full browser/guest scenario and advanced semantic gates remain open.
+
+## v0.3 AI interoperability candidate
+- Local stdio MCP bridge, allowlisted read/preview operations, explicit sharing opt-in.
+- Provider-neutral proposal exchange for Codex and Claude Code, retaining local Ollama.
+- Deterministic protocol and proposal binding tests; live clients not exercised.

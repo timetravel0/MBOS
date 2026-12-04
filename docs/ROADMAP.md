@@ -22,3 +22,5 @@
 Acceptance is governed by [Challenge Suite v0.3](ASOT_CHALLENGE_SUITE.md), including the semantic adoption gate. No dates or performance guarantees. Compare with plain files plus Git for task completion, stale references and recovery correctness before expanding scope.
 
 Integrated semantic import candidate: deterministic UTF-8 vertical slice and optional local AI planner. Remaining ASC-10 gates: independent conflict/identity oracle, multi-authority approvals, schema governance, PDF/DOCX/OCR, live AI evaluation and coverage/what-if engine. Do not mark ASC-10 complete until its full oracle passes.
+
+AI integration: provider-neutral proposal exchange and local MCP bridge for Codex/Claude Code; live acceptance pending. Human-controlled commit remains outside the agent tool allowlist.

@@ -275,6 +275,10 @@ live-AI evaluation, multi-authority authentication, general ontology reasoner,
 durable revalidation workflow, ontology package composition, source-format
 fidelity and browser/guest end-to-end semantic acceptance remain gates.
 
+## AI providers — Codex, Claude Code and Ollama
+
+See [AI integration](docs/AI_INTEGRATION.md) for local MCP setup, read/preview tools, explicit provider proposal exchange and data-sharing boundaries. Tests: `python3 tools/test_mbos_mcp.py` and `python3 tools/test_semantic_planner.py`. Live clients are not yet verified.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)
