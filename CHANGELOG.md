@@ -133,3 +133,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `docs/ROADMAP.md` is now the only place that defines milestones, exit criteria, status, evidence and the Definition of Done. It includes the v0.4 criteria table with what is done and what is missing, and the open owner decisions.
 - Removed duplicated or conflicting copies: the README milestone table (which defined v0.4 differently), README status line, evidence sections and version/status labels in headings; CI run claims in PROTOTYPE and REQUIREMENTS; the README-based gate in CONTRIBUTING; status labels in AI_INTEGRATION, SECURITY and METAMODEL.
 - New CI step "Single source of status" fails if CI run links appear outside the ROADMAP, or if any README/doc heading carries a status label (candidate, verified, Planned).
+
+## Threat model and roadmap re-plan (owner decisions of 2026-12-04)
+- New [threat model](docs/THREAT_MODEL.md) for the secure profile: 7 assets, 7 trust boundaries, 5 adversaries with explicit capabilities, 22 threats mapped to code controls and to existing or missing negative tests, and the hostile-process plan for v0.4 criterion 5.
+- ROADMAP: the threat model is the prerequisite of v0.4; isolated parsers (R-023) are merged into v0.4 criterion 2; live AI acceptance, the live AI fixture, quality evaluation and review metrics move to v0.5; new v0.4 criterion 6 (minimal systemd comparison on ASC-08); the two open questions are replaced by recorded decisions with rationale.
+- Correction: v0.3 RC listed "agent token is read/preview only" as done, but no automated test covers it; the guest smoke test does not cover semantic operations. Both are now listed as missing.
