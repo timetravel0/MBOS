@@ -4,7 +4,7 @@ Status: v0.3 candidate, live clients not yet verified.
 
 Two modes:
 1. Codex CLI / Claude Code connect to the running MBOS local Workspace using
-   the stdio MCP bridge. All exposed tools are read/preview only. No commit,
+   the stdio MCP bridge. All exposed tools are read/preview only; the server independently rejects writes using the dedicated agent token. No commit,
    shell execution, arbitrary URL, database credentials or actor override.
 2. Any provider can generate the same proposal JSON from a local request
    envelope; the operator explicitly shares the request and returns JSON.
@@ -13,14 +13,14 @@ Two modes:
 
 ## MCP configuration (host)
 
-Start MBOS and copy the console token into the client environment, e.g.
+Start MBOS and copy the dedicated MBOS AGENT TOKEN (not the Workspace write token) into the client environment, e.g.
 ```sh
-read -rs MBOS_TOKEN
-export MBOS_TOKEN
+read -rs MBOS_AGENT_TOKEN
+export MBOS_AGENT_TOKEN
 codex mcp add mbos -- python3 /ABSOLUTE/PATH/MBOS/tools/mbos_mcp.py --allow-context
 claude mcp add --transport stdio mbos -- python3 /ABSOLUTE/PATH/MBOS/tools/mbos_mcp.py --allow-context
 ```
-Run each client from an environment that passes MBOS_TOKEN to its server
+Run each client from an environment that passes MBOS_AGENT_TOKEN to its server
 process. Do not put credentials in committed configuration or command arguments.
 Restart/reconfigure the client after MBOS rotates the token. Use --url with
 the configured localhost port if necessary. Check codex mcp list / claude mcp list.

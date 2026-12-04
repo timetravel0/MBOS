@@ -88,3 +88,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Local stdio MCP bridge, allowlisted read/preview operations, explicit sharing opt-in.
 - Provider-neutral proposal exchange for Codex and Claude Code, retaining local Ollama.
 - Deterministic protocol and proposal binding tests; live clients not exercised.
+
+## v0.3 RC completion candidate
+- Fix what-if SQL parameter binding. Schema-derived reconciliation, classification and conflict-checked package composition.
+- Dedicated read/preview agent token, import review panel, preserved template provenance, ten-document deterministic acceptance.
+- Rebaseline roadmap and retain live AI/multi-authority/advanced semantic gates.

@@ -57,6 +57,7 @@ impl Store {
     /// Create or update an object. The creating actor becomes the object's authority;
     /// later revisions are accepted only from the current authority (ADR-0004).
     pub fn put(&mut self, id: &str, kind: &str, expected: i64, value: Value, actor: &str) -> Result<i64> {
+        if matches!(kind,"artifact"|"import_receipt"){return Err("import records require semantic import".into());}
         let authority = self.authority(id)?.unwrap_or_else(|| actor.to_owned());
         self.write("put", id, kind, expected, value, actor, &authority)
     }
@@ -114,6 +115,7 @@ impl Store {
         Ok(body)
     }
 
+    pub fn classify(&self,id:&str,baseline:Option<&str>)->Result<Value>{analysis::classify(&self.0,id,baseline)}
     pub fn what_if(&mut self,id:&str,expected:i64,value:Value,actor:&str)->Result<Value>{analysis::what_if(&mut self.0,id,expected,value,actor)}
     pub fn coverage(&self,rule:&Value,baseline:Option<&str>)->Result<Value>{analysis::coverage(&self.0,rule,baseline)}
     pub fn reconcile(&self,plan:&Value)->Result<Value>{analysis::reconcile(&self.0,plan)}

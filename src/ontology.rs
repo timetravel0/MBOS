@@ -138,7 +138,7 @@ pub(crate) fn catalog(c:&Connection)->Result<Value>{
     Ok(json!(out))
 }
 
-fn lineage(schema:&Value,typ:&str)->Result<Vec<String>>{
+pub(crate) fn lineage(schema:&Value,typ:&str)->Result<Vec<String>>{
     let mut out=Vec::new();let mut current=Some(typ.to_owned());
     while let Some(t)=current{
         if out.contains(&t){return Err("ontology inheritance cycle".into());}
@@ -148,7 +148,7 @@ fn lineage(schema:&Value,typ:&str)->Result<Vec<String>>{
     Ok(out)
 }
 fn is_a(schema:&Value,typ:&str,parent:&str)->Result<bool>{Ok(lineage(schema,typ)?.iter().any(|t|t==parent))}
-fn effective(schema:&Value,typ:&str)->Result<Map<String,Value>>{
+pub(crate) fn effective(schema:&Value,typ:&str)->Result<Map<String,Value>>{
     let mut result=Map::new();
     for t in lineage(schema,typ)?.iter().rev(){
         for (k,v) in object(&schema["types"][t]["properties"],"properties")?{

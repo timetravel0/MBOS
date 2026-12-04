@@ -13,11 +13,14 @@ pub fn serve(db:&str,address:&str)->Result<()> {
     let mut random=[0u8;32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let token=random.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let agent_token=random.iter().map(|b|format!("{b:02x}")).collect::<String>();
     let listener=TcpListener::bind(addr)?;
     println!("MBOS WEB READY {} TOKEN {}",listener.local_addr()?,token);
+    println!("MBOS AGENT TOKEN {agent_token}");
     std::io::stdout().flush()?;
     for mut stream in listener.incoming().flatten(){
-        let _=handle(&mut stream,db,&token);
+        let _=handle(&mut stream,db,&token,&agent_token);
     }
     Ok(())
 }
@@ -50,7 +53,7 @@ fn send(s:&mut TcpStream,code:u16,kind:&str,body:&str)->std::io::Result<()>{
     s.write_all(body.as_bytes())
 }
 fn answer(s:&mut TcpStream,code:u16,value:Value)->std::io::Result<()>{send(s,code,"application/json; charset=utf-8",&value.to_string())}
-fn handle(s:&mut TcpStream,db:&str,token:&str)->Result<()>{
+fn handle(s:&mut TcpStream,db:&str,token:&str,agent_token:&str)->Result<()>{
     s.set_read_timeout(Some(Duration::from_secs(3)))?;
     s.set_write_timeout(Some(Duration::from_secs(3)))?;
     let r=match request(s){Ok(r)=>r,Err(_)=>{answer(s,400,json!({"error":"Invalid or oversized request"}))?;return Ok(());}};
@@ -64,10 +67,12 @@ fn handle(s:&mut TcpStream,db:&str,token:&str)->Result<()>{
     }
     let provided=r.headers.get("authorization").and_then(|x|x.strip_prefix("Bearer ")).unwrap_or("");
     let equal=provided.len()==token.len() && provided.bytes().zip(token.bytes()).fold(0u8,|n,(a,b)|n|(a^b))==0;
-    if !equal{answer(s,401,json!({"error":"Enter the token printed on the MBOS console"}))?;return Ok(());}
+    let agent=provided.len()==agent_token.len() && provided.bytes().zip(agent_token.bytes()).fold(0u8,|n,(a,b)|n|(a^b))==0;
+    if !equal&&!agent{answer(s,401,json!({"error":"Enter the token printed on the MBOS console"}))?;return Ok(());}
     if r.headers.get("content-type").map(String::as_str)!=Some("application/json"){answer(s,400,json!({"error":"JSON required"}))?;return Ok(());}
     let result=(||->Result<Value>{
         let payload:Value=serde_json::from_slice(&r.body)?;
+        if agent&&!matches!(payload["op"].as_str(),Some("semantic-context"|"trace"|"get"|"reconcile"|"coverage"|"import-preview"|"classify"|"list"|"ontologies")){return Err("agent token is read/preview only".into());}
         let mut store=Store::open(db)?;
         mbos::model_api::dispatch(&mut store,&payload,"local")
     })();

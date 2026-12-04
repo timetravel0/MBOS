@@ -17,6 +17,8 @@ fn run()->Result<()> {
     let output=match arg(1)? {
         "fs-list"=>{for name in store.model_files()?{println!("{name}");}return Ok(());}
         "fs-read"=>{print!("{}",store.model_file(arg(2)?)?);return Ok(());}
+        "classify"=>store.classify(arg(2)?,a.get(3).map(String::as_str))?,
+        "compose"=>mbos::analysis::compose(&serde_json::from_str(&std::fs::read_to_string(arg(2)?)?)?)?,
         "what-if"=>store.what_if(arg(2)?,arg(3)?.parse()?,serde_json::from_str(&std::fs::read_to_string(arg(4)?)?)?,actor)?,
         "coverage"=>store.coverage(&serde_json::from_str(&std::fs::read_to_string(arg(2)?)?)?,a.get(3).map(String::as_str))?,
         "reconcile"=>store.reconcile(&serde_json::from_str(&std::fs::read_to_string(arg(2)?)?)?)?,
@@ -46,7 +48,7 @@ fn run()->Result<()> {
             let id=arg(2)?;
             let (rev,kind,payload)=store.get(id,None)?;
             if kind!="document" || payload["template"]!=json!(true){return Err("edit-template requires a template document".into());}
-            json!(store.put(id,&kind,rev,mbos::template_payload(arg(3)?)?,actor)?)
+            let mut next=mbos::template_payload(arg(3)?)?;for k in ["source_artifact","source_sha256","import_plan"]{if let Some(v)=payload.get(k){next[k]=v.clone();}}json!(store.put(id,&kind,rev,next,actor)?)
         }
         "read"=>{
             let doc=store.resolve_at(arg(2)?,a.get(3).map(String::as_str))?;

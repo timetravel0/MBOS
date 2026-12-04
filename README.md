@@ -279,6 +279,27 @@ fidelity and browser/guest end-to-end semantic acceptance remain gates.
 
 See [AI integration](docs/AI_INTEGRATION.md) for local MCP setup, read/preview tools, explicit provider proposal exchange and data-sharing boundaries. Tests: `python3 tools/test_mbos_mcp.py` and `python3 tools/test_semantic_planner.py`. Live clients are not yet verified.
 
+## v0.3 release candidate acceptance
+
+```sh
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --test acceptance_v03
+python3 tools/test_document_extract.py
+python3 tools/test_mbos_mcp.py
+python3 tools/test_semantic_planner.py
+```
+
+Ten-document deterministic acceptance creates one project and ten native
+documents, checks preview rollback, what-if, baseline, restart, replay and
+classification. Browser acceptance now includes file/JSON import review.
+The agent token is distinct from the Workspace token and server-enforced
+read/preview only. Copy only MBOS AGENT TOKEN to MBOS_AGENT_TOKEN.
+No live Codex/Claude calls or external charges are part of CI. Release
+promotion requires live client acceptance and mixed-format quality evaluation.
+See updated roadmap for remaining gates; do not treat this candidate as
+full ASC-10 compliance or production multiuser security.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

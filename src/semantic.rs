@@ -50,7 +50,7 @@ pub(crate) fn trace(c:&Connection,id:&str,baseline:Option<&str>,limit:usize)->Re
         let mut links:Vec<(&str,&str,Option<i64>,&str)>=crate::doc_refs(&kind,&p).into_iter().map(|(t,f,r)|(t,f,r,"field")).collect();
         links.extend(crate::ontology::edges(&kind,&p).into_iter().map(|(t,f,r)|(t,f,r,"semantic")));
         if kind=="document"{if let Some(a)=p["source_artifact"].as_str(){links.push((a,"source",Some(1),"provenance"));}}
-        if kind=="import_receipt"{for r in p["revisions"].as_array().into_iter().flatten(){links.push((string(r,"id")?,"imported",r["rev"].as_i64(),"provenance"));}}
+        if kind=="import_receipt"{if let Some(a)=p["source_artifact"].as_str(){links.push((a,"source",Some(1),"provenance"));}if let Some(d)=p["plan"]["document_id"].as_str(){links.push((d,"generated",p["document_rev"].as_i64(),"provenance"));}for r in p["revisions"].as_array().into_iter().flatten(){links.push((string(r,"id")?,"imported",r["rev"].as_i64(),"provenance"));}}
         for (target,label,pin,edge_kind) in links{
             let target_rev=pin.or_else(||manifest.get(target).copied()).ok_or("trace target absent")?;
             if pin.is_some(){pending.push_back((target.to_owned(),target_rev));}
@@ -129,7 +129,7 @@ pub(crate) fn import(c:&mut Connection,plan:&Value,actor:&str,approve:Option<&st
     let old_artifact:Option<String>=tx.query_row("SELECT payload FROM revisions WHERE id=? AND rev=1 AND kind='artifact'",[&artifact],|r|r.get(0)).optional()?;
     if let Some(raw)=old_artifact{
         let v:Value=serde_json::from_str(&raw)?;
-        if v["sha256"]!=source_hash||v["text"]!=source||v.get("original")!=original{return Err("artifact collision".into());}
+        if v["sha256"]!=source_hash||v["text"]!=source||v["original"]["sha256"]!=plan["original"]["sha256"]{return Err("artifact collision".into());}
     }else{let mut a=json!({"sha256":source_hash,"text":source,"media_type":"text/plain"});if let Some(o)=original{a["original"]=o.clone();}write(&artifact,"artifact",0,a)?;}
     for op in operations{
         let id=string(op,"id")?;let kind=string(op,"kind")?;
@@ -164,7 +164,7 @@ pub(crate) fn import(c:&mut Connection,plan:&Value,actor:&str,approve:Option<&st
     doc["import_plan"]=json!(plan_hash);
     let expected=plan["document_expected"].as_i64().ok_or("document_expected required")?;
     let doc_rev=write(document,"document",expected,doc)?;
-    write(&receipt,"import_receipt",0,json!({"plan_hash":plan_hash,"source_hash":source_hash,"actor":actor,"plan":plan,"document_rev":doc_rev,"revisions":revisions}))?;
+    write(&receipt,"import_receipt",0,json!({"plan_hash":plan_hash,"source_hash":source_hash,"actor":actor,"plan":plan,"document_rev":doc_rev,"revisions":revisions,"source_artifact":artifact}))?;
     let result=json!({"status":if approve.is_some(){"committed"}else{"preview"},"plan_hash":plan_hash,"receipt":receipt,"source":artifact,"document_rev":doc_rev,"revisions":revisions});
     if approve.is_some(){tx.commit()?;}else{tx.rollback()?;}
     Ok(result)

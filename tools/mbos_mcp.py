@@ -61,8 +61,8 @@ def process(msg,bridge):
         return {**response,"error":{"code":-32602,"message":"Invalid params"}}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--url",default="http://127.0.0.1:8080");p.add_argument("--allow-context",action="store_true");a=p.parse_args()
-    token=os.environ.get("MBOS_TOKEN")
-    if not token:sys.exit("Set MBOS_TOKEN in the client process environment")
+    token=os.environ.get("MBOS_AGENT_TOKEN")
+    if not token:sys.exit("Set MBOS_AGENT_TOKEN in the client process environment")
     bridge=Bridge(a.url,token,a.allow_context)
     while True:
         line=sys.stdin.buffer.readline(MAX+1)

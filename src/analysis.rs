@@ -13,10 +13,10 @@ pub(crate) fn what_if(c:&mut Connection,id:&str,expected:i64,value:Value,actor:&
     let rev=expected.checked_add(1).ok_or("revision overflow")?;
     let event=seal(&tx,json!({"op":"put","id":id,"kind":kind,"rev":rev,"payload":value,"actor":actor,"authority":authority}))?;
     apply(&tx,&event)?;
-    let mut q=tx.prepare(&format!("SELECT r.src,r.field FROM refs r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=? AND r.pin IS NULL ORDER BY r.src,r.field"))?;
+    let mut q=tx.prepare(&format!("SELECT r.src,r.field FROM refs r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=?1 AND r.pin IS NULL ORDER BY r.src,r.field"))?;
     let direct=q.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
     drop(q);
-    let mut q=tx.prepare(&format!("SELECT r.src,r.relation FROM semantic_edges r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=? AND r.pin IS NULL ORDER BY r.src,r.relation"))?;
+    let mut q=tx.prepare(&format!("SELECT r.src,r.relation FROM semantic_edges r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=?1 AND r.pin IS NULL ORDER BY r.src,r.relation"))?;
     let semantic=q.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
     drop(q);
     let mut hits=Vec::new();let mut queue=VecDeque::new();let mut seen=BTreeSet::from([id.to_owned()]);
@@ -37,7 +37,7 @@ pub(crate) fn what_if(c:&mut Connection,id:&str,expected:i64,value:Value,actor:&
             if k=="instance"&&p["ontology"]==id{hits.push(json!({"id":src,"classification":"migration_review","schema_rev":p["ontology_rev"]}));}
         }
     }
-    let mut q=tx.prepare(&format!("SELECT r.src FROM refs r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=? AND r.pin IS NULL UNION SELECT r.src FROM semantic_edges r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=? AND r.pin IS NULL ORDER BY 1"))?;
+    let mut q=tx.prepare(&format!("SELECT r.src FROM refs r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=?1 AND r.pin IS NULL UNION SELECT r.src FROM semantic_edges r JOIN ({LATEST}) l ON r.src=l.id AND r.src_rev=l.rev WHERE r.dst=?1 AND r.pin IS NULL ORDER BY 1"))?;
     while let Some((node,path))=queue.pop_front(){
         let dependents=q.query_map([&node],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
         for src in dependents{if seen.insert(src.clone()){
@@ -89,7 +89,12 @@ pub(crate) fn reconcile(c:&Connection,plan:&Value)->Result<Value>{
         if op["kind"]!="instance"{continue;}
         let candidate=&op["payload"];
         let id=op["id"].as_str().ok_or("id required")?;
-        let keys=op["identity_keys"].as_array();
+        let schema_id=candidate["ontology"].as_str().ok_or("ontology required")?;
+        let schema_rev=candidate["ontology_rev"].as_i64().ok_or("ontology revision required")?;
+        let proposed=plan["operations"].as_array().into_iter().flatten().find(|x|x["id"]==schema_id&&x["kind"]=="ontology"&&x["expected"].as_i64().and_then(|n|n.checked_add(1))==Some(schema_rev));
+        let schema=if let Some(x)=proposed{x["payload"].clone()}else{payload(&tx,schema_id,schema_rev)?.1};
+        let typ=candidate["type"].as_str().ok_or("type required")?;
+        let keys=schema["types"][typ]["identity"].as_array();
         for (other,rev) in &manifest{
             let (kind,p,authority)=payload(&tx,other,*rev)?;
             if kind!="instance"||p["ontology"]!=candidate["ontology"]||p["type"]!=candidate["type"]{continue;}
@@ -103,4 +108,33 @@ pub(crate) fn reconcile(c:&Connection,plan:&Value)->Result<Value>{
     }
     let result=json!({"head":head(&tx)?,"matches":matches,"automatic_merge":false});
     tx.commit()?;Ok(result)
+}
+
+pub(crate) fn classify(c:&Connection,id:&str,baseline:Option<&str>)->Result<Value>{
+    let tx=c.unchecked_transaction()?;
+    let manifest=rows(&tx,baseline)?;
+    let rev=*manifest.get(id).ok_or("object absent")?;
+    let (kind,p,_)=payload(&tx,id,rev)?;
+    if kind!="instance"{return Err("classification requires instance".into());}
+    let ontology=p["ontology"].as_str().ok_or("ontology required")?;
+    let (_,schema,_)=payload(&tx,ontology,p["ontology_rev"].as_i64().ok_or("schema revision required")?)?;
+    let typ=p["type"].as_str().ok_or("type required")?;
+    let result=json!({"id":id,"rev":rev,"ontology":ontology,"ontology_rev":p["ontology_rev"],"classes":crate::ontology::lineage(&schema,typ)?,"properties":crate::ontology::effective(&schema,typ)?});
+    tx.commit()?;Ok(result)
+}
+/// Compose explicit packages in a single namespace, refusing incompatible definitions.
+pub fn compose(packages:&Value)->Result<Value>{
+    let packages=packages.as_array().ok_or("packages must be array")?;
+    let mut result=json!({"types":{},"relations":{}});
+    for p in packages{
+        for section in ["types","relations"]{
+            let target=result[section].as_object_mut().ok_or("invalid composition")?;
+            for (name,def) in p[section].as_object().ok_or("package section missing")?{
+                if target.get(name).is_some_and(|old|old!=def){return Err(format!("incompatible package definition: {name}").into());}
+                target.insert(name.clone(),def.clone());
+            }
+        }
+    }
+    crate::ontology::validate_ontology(&result)?;
+    Ok(result)
 }
