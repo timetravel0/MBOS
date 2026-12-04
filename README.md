@@ -256,3 +256,5 @@ At commit `ee5d118` on Linux x86-64 (GitHub Actions, stable Rust):
 - [MBOS boot image run 47228613046](https://github.com/timetravel0/MBOS/actions/runs/47228613046): QEMU booted twice, ran the demo and printed `MBOS BOOT + PERSISTENCE PASS`. This is the first passing boot run; earlier runs, including `master` at 27eb3ba, crashed on an AVX instruction (see [CHANGELOG](CHANGELOG.md)).
 - Every README command in sections 2–4d was also run locally on macOS (arm64, Rust 1.97.1) with the documented results.
 
+
+The v0.1.3 build includes only the dependency closure of virtio_pci, virtio_blk and ext4 rather than copying the entire module tree. Kernel module compatibility and the smaller initramfs must be validated by the boot workflow. The guided menu is single-line text input, not a full-screen editor.

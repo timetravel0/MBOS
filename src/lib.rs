@@ -238,7 +238,7 @@ impl Store {
             std::fs::OpenOptions::new().write(true).create_new(true).open(partial.join(&file))?.write_all(body.as_bytes())?;
             manifest.insert(file, json!({"id": id, "rev": rev, "kind": kind, "authority": authority, "digest": digest}));
         }
-        let summary = json!({"head": self.head()?, "baseline": baseline, "files": manifest});
+        let summary = json!({"head": snapshot_head, "baseline": baseline, "files": manifest});
         std::fs::write(partial.join(".mbos-manifest.json"), serde_json::to_string_pretty(&summary)? + "\n")?;
         Ok(())
     }

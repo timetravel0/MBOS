@@ -220,3 +220,14 @@ fn rejects_unsafe_ids(){
     }
     assert!(s.put("ok-id_1.v2","data",0,json!({}),"owner").is_ok());
 }
+
+#[test]
+fn detects_digest_column_tampering(){
+    let dir=std::env::temp_dir().join(format!("mbos-digest-column-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("db");
+    Store::open(&path).unwrap().put("a","data",0,json!({"value":1}),"owner").unwrap();
+    rusqlite::Connection::open(&path).unwrap().execute("UPDATE journal SET digest='invalid'",[]).unwrap();
+    assert!(Store::open(&path).unwrap().verify().unwrap_err().to_string().contains("digest column mismatch"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

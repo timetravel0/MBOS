@@ -15,9 +15,24 @@ if readelf -l "$ROOT/bin/busybox" | grep -q 'Requesting program interpreter'; th
 KREL=${KERNEL##*/vmlinuz-}
 if [[ -d /lib/modules/$KREL ]]; then
     mkdir -p "$ROOT/lib/modules"
-    cp -a "/lib/modules/$KREL" "$ROOT/lib/modules/"
-    find "$ROOT/lib/modules/$KREL" -type f -name "*.ko.zst" -exec zstd -d --rm -q {} +
-    find "$ROOT/lib/modules/$KREL" -type f -name "*.ko.xz" -exec unxz {} +
+    MODROOT="/lib/modules/$KREL"
+    mkdir -p "$ROOT$MODROOT"
+    for module in virtio_pci virtio_blk ext4; do
+        deps=$(modprobe --set-version "$KREL" --show-depends "$module") || { echo "Cannot resolve $module for $KREL"; exit 1; }
+        while read -r action path rest; do
+            [[ "$action" == insmod ]] || continue
+            [[ "$path" == "$MODROOT/"* || "$path" == "/usr$MODROOT/"* ]] || { echo "Unexpected module path: $path"; exit 1; }
+            rel=${path#*"/lib/modules/$KREL/"}
+            dest="$ROOT$MODROOT/$rel"
+            mkdir -p "$(dirname "$dest")"
+            cp -L "$path" "$dest"
+        done <<< "$deps"
+    done
+    for metadata in modules.builtin modules.builtin.modinfo modules.order; do
+        [[ ! -f "$MODROOT/$metadata" ]] || cp "$MODROOT/$metadata" "$ROOT$MODROOT/"
+    done
+    find "$ROOT$MODROOT" -type f -name "*.ko.zst" -exec zstd -d --rm -q {} +
+    find "$ROOT$MODROOT" -type f -name "*.ko.xz" -exec unxz {} +
     depmod -b "$ROOT" "$KREL"
 fi
 for app in ln rm mktemp modprobe sh mount umount mkdir cat echo sleep poweroff sync ls touch mdev grep printf basename; do ln -s busybox "$ROOT/bin/$app"; done
