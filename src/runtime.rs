@@ -2,11 +2,13 @@
 //! Only the broker owns the protected database. Root and broker UID are trusted.
 use mbos::{Result,Store};
 use serde_json::{json,Value};
-use std::io::{BufRead,BufReader,Read,Write};
+use std::io::{Read,Write};
 use std::os::unix::{fs::{MetadataExt,PermissionsExt},net::{UnixListener,UnixStream},io::AsRawFd};
 use std::path::Path;
-use std::time::Duration;
-use std::collections::BTreeSet;
+use std::time::{Duration,Instant};
+use std::collections::{BTreeSet,BTreeMap};
+use std::process::{Child,Command,Stdio};
+use std::os::unix::process::CommandExt;
 
 const POLICY:&str="runtime-policy";
 const ADMIN:&str="runtime-admin";
@@ -18,6 +20,9 @@ unsafe extern "C" {
     fn geteuid()->u32;
     fn umask(mask:u32)->u32;
     fn flock(fd:i32,operation:i32)->i32;
+    fn prctl(option:i32,...) -> i32;
+    fn getppid()->i32;
+    fn setgroups(size:usize,list:*const u32)->i32;
 }
 fn uid(stream:&UnixStream)->Result<u32>{
     let mut peer=Peer{pid:0,uid:0,gid:0};
@@ -29,7 +34,13 @@ fn uid(stream:&UnixStream)->Result<u32>{
     Ok(peer.uid)
 }
 fn effective_uid()->u32{unsafe{geteuid()}}
+fn trusted_path(path:&Path)->Result<()>{
+    if !path.is_absolute(){return Err("absolute path required".into());}
+    for p in path.ancestors(){let m=std::fs::symlink_metadata(p)?;if !m.is_dir()||m.uid()!=0||(m.mode()&0o022!=0&&m.mode()&0o1000==0){return Err("untrusted path ancestor".into());}}
+    Ok(())
+}
 fn private_dir(path:&Path)->Result<()>{
+    trusted_path(path)?;
     let m=std::fs::symlink_metadata(path)?;
     if !m.is_dir()||m.uid()!=effective_uid()||m.mode()&0o077!=0{return Err("storage directory must be owned by broker UID, mode 0700".into());}
     Ok(())
@@ -66,10 +77,14 @@ fn policy(s:&Store)->Result<(i64,Value)>{
 fn allowed(p:&Value,uid:u32,id:&str,op:&str)->bool{
     p["grants"].as_array().is_some_and(|a|a.iter().any(|g|g["uid"].as_u64()==Some(uid as u64)&&g["id"]==id&&g["op"]==op))
 }
-fn dispatch(s:&mut Store,peer:u32,req:&Value)->Result<Value>{
+fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Value>{
     let op=req["op"].as_str().ok_or("denied")?;
     let (generation,p)=policy(s)?;
     let admin=peer==0;
+    if op.starts_with("service-"){
+        if !admin{return Err("denied".into());}
+        return services.dispatch(s,op,req);
+    }
     if op=="policy"{
         if !admin{return Err("denied".into());}
         return Ok(json!({"generation":generation,"policy":p}));
@@ -79,13 +94,43 @@ fn dispatch(s:&mut Store,peer:u32,req:&Value)->Result<Value>{
         validate_policy(&req["policy"])?;
         for g in req["policy"]["grants"].as_array().ok_or("invalid policy")?{
             let id=g["id"].as_str().ok_or("invalid id")?;
-            if s.get(id,None)?.1!="data"{return Err("only scalar data resources supported".into());}
+            if !matches!(s.get(id,None)?.1.as_str(),"data"|"ontology"|"instance"|"document"){return Err("unsupported resource kind".into());}
         }
         let rev=s.put(POLICY,"data",req["expected"].as_i64().ok_or("expected generation required")?,req["policy"].clone(),ADMIN)?;
         return Ok(json!({"generation":rev}));
     }
+    if op=="list"{let list=s.list()?;let visible:Vec<_>=list.as_array().ok_or("invalid catalog")?.iter().filter(|v|v["id"].as_str().is_some_and(|id|resource_id(id)&&(admin||allowed(&p,peer,id,"read")))).filter(|v|v["kind"]=="data"||admin).cloned().collect();return Ok(json!(visible));}
     let id=req["id"].as_str().filter(|x|resource_id(x)).ok_or("denied")?;
     match op{
+        "provision"=>{
+            if !admin{return Err("denied".into());}
+            let kind=req["kind"].as_str().filter(|k|matches!(*k,"ontology"|"instance"|"document")).ok_or("denied")?;
+            let expected=req["expected"].as_i64().ok_or("expected revision required")?;
+            let rev=s.put(id,kind,expected,req["payload"].clone(),ADMIN)?;
+            Ok(json!({"rev":rev,"generation":generation}))
+        }
+        "render"=>{
+            if !admin&&!allowed(&p,peer,id,"read"){return Err("denied".into());}
+            let (_,kind,doc)=s.get(id,None).map_err(|_|"denied")?;
+            if kind!="document"{return Err("denied".into());}
+            // No raw source metadata, history or graph traversal in restricted mode.
+            // Every referenced resource must independently be readable. Nested semantic
+            // objects cannot be exposed via whole-object fields; only scalar fields.
+            for r in doc["refs"].as_array().ok_or("denied")?{
+                let target=r["id"].as_str().filter(|x|resource_id(x)).ok_or("denied")?;
+                if !admin&&!allowed(&p,peer,target,"read"){return Err("denied".into());}
+                let (_,k,v)=s.get(target,r["rev"].as_i64()).map_err(|_|"denied")?;
+                if !admin{
+                    // Historical access requires a separate capability not yet implemented.
+                    if !r["rev"].is_null()||!matches!(k.as_str(),"data"|"instance"){return Err("denied".into());}
+                    let field=r["field"].as_str().ok_or("denied")?;
+                    let value=if k=="instance"{v["properties"].get(field.strip_prefix("properties.").ok_or("denied")?)}else{v.get(field)}.ok_or("denied")?;
+                    if value.is_object()||value.is_array(){return Err("denied".into());}
+                }
+            }
+            let resolved=s.resolve(id)?;
+            Ok(json!({"text":resolved["rendered"].as_str().or_else(||resolved["text"].as_str()).ok_or("denied")?,"generation":generation}))
+        }
         "read"=>{
             if !admin&&!allowed(&p,peer,id,"read"){return Err("denied".into());}
             let (rev,kind,payload)=s.get(id,None).map_err(|_|"denied")?;
@@ -111,22 +156,32 @@ fn dispatch(s:&mut Store,peer:u32,req:&Value)->Result<Value>{
         _=>Err("denied".into()),
     }
 }
-fn handle(mut stream:UnixStream,s:&mut Store)->Result<()>{
+fn handle(mut stream:UnixStream,s:&mut Store,services:&mut Services)->Result<()>{
     let principal=uid(&stream)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut line=Vec::new();
     // Bound a single request; no long-lived handles, policy checked on each call.
-    let n=BufReader::new(&stream).take((MAX+1) as u64).read_until(b'\n',&mut line)?;
-    if n==0||n>MAX||line.last()!=Some(&b'\n'){return Err("invalid request".into());}
-    let result:Result<Value>=(||{let v=serde_json::from_slice::<Value>(&line)?;dispatch(s,principal,&v)})();
+    let deadline=Instant::now()+Duration::from_secs(2);
+    let mut buf=[0u8;4096];
+    loop{
+        let remaining=deadline.checked_duration_since(Instant::now()).ok_or("request timeout")?;
+        if remaining.is_zero(){return Err("request timeout".into());}
+        stream.set_read_timeout(Some(remaining))?;
+        let n=stream.read(&mut buf)?;
+        if n==0{return Err("invalid request".into());}
+        line.extend_from_slice(&buf[..n]);
+        if line.len()>MAX{return Err("request too large".into());}
+        if line.contains(&b'\n'){if line.last()!=Some(&b'\n'){return Err("invalid request".into());}break;}
+    }
+    let result:Result<Value>=(||{let v=serde_json::from_slice::<Value>(&line)?;dispatch(s,services,principal,&v)})();
     let response=match result{Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
     writeln!(stream,"{response}")?;Ok(())
 }
 pub fn serve(db:&Path,socket:&Path)->Result<()>{
     if effective_uid()!=0{return Err("initial runtime requires root broker; use isolated VM".into());}
     // Single-threaded startup, before any files are created.
-    unsafe{umask(0o077);}
+    unsafe{umask(0o077);if setgroups(0,std::ptr::null())!=0{return Err("cannot clear broker supplementary groups".into());}}
     let dir=db.parent().ok_or("storage parent required")?;
     private_dir(dir)?;
     check_file(db)?;
@@ -139,6 +194,7 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
         let mut name=db.as_os_str().to_os_string();name.push(suffix);check_file(Path::new(&name))?;
     }
     let sockdir=socket.parent().ok_or("socket parent required")?;
+    trusted_path(sockdir)?;
     let m=std::fs::symlink_metadata(sockdir)?;
     if !m.is_dir()||m.uid()!=0||m.mode()&0o022!=0{return Err("socket directory must be root owned and not group/world writable".into());}
     if socket.exists(){return Err("socket already exists; remove only after stopping prior broker".into());}
@@ -149,9 +205,147 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
         Ok(_)=>{policy(&s)?;}
         Err(_)=>{if !s.list()?.as_array().is_some_and(Vec::is_empty){return Err("runtime requires fresh dedicated database".into());}s.put(POLICY,"data",0,json!({"grants":[]}),ADMIN)?;}
     }
+    let executable=std::env::current_exe()?;
+    trusted_path(executable.parent().ok_or("executable parent required")?)?;
+    let meta=std::fs::symlink_metadata(&executable)?;
+    if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0{return Err("runtime executable must be root owned and not group/world writable".into());}
+    let mut services=Services::default();
+    services.reconcile(&s)?;
     let listener=UnixListener::bind(socket)?;
     std::fs::set_permissions(socket,std::fs::Permissions::from_mode(0o666))?;
     println!("MBOS RUNTIME READY");std::io::stdout().flush()?;
-    for stream in listener.incoming(){let stream=stream?;let _=handle(stream,&mut s);}
+    for stream in listener.incoming(){let stream=stream?;let _=handle(stream,&mut s,&mut services);}
     Ok(())
+}
+
+const SERVICE_PREFIX:&str="runtime-service-";
+#[derive(Default)]
+struct Services{children:BTreeMap<String,Child>}
+impl Drop for Services{
+    fn drop(&mut self){for child in self.children.values_mut(){let _=child.kill();let _=child.wait();}}
+}
+fn service_key(id:&str)->Result<String>{
+    if !valid_id(id)||id.len()>100{return Err("invalid service id".into());}
+    Ok(format!("{SERVICE_PREFIX}{id}"))
+}
+fn definitions(s:&Store)->Result<BTreeMap<String,(i64,Value)>>{
+    let mut out=BTreeMap::new();
+    for x in s.list()?.as_array().ok_or("invalid catalog")?{
+        if let Some(id)=x["id"].as_str().and_then(|id|id.strip_prefix(SERVICE_PREFIX)){
+            let (r,k,v)=s.get(&service_key(id)?,None)?;
+            if k!="data"||s.authority(&service_key(id)?)?.as_deref()!=Some(ADMIN){return Err("invalid service authority".into());}
+            validate_service(&v)?;
+            out.insert(id.to_owned(),(r,v));
+        }
+    }
+    Ok(out)
+}
+fn validate_service(v:&Value)->Result<()>{
+    if v.as_object().is_none_or(|o|o.len()!=3)||!v["desired"].is_boolean()||v["uid"].as_u64().is_none_or(|u|!(61000..=61999).contains(&u)){return Err("invalid service definition".into());}
+    let mut unique=BTreeSet::new();
+    for d in v["requires"].as_array().ok_or("dependencies required")?{
+        let d=d.as_str().ok_or("invalid dependency")?;service_key(d)?;
+        if !unique.insert(d){return Err("duplicate dependency".into());}
+    }
+    Ok(())
+}
+fn order(defs:&BTreeMap<String,(i64,Value)>)->Result<Vec<String>>{
+    // Bounded topological order, no missing dependencies or cycles.
+    if defs.len()>256{return Err("service count limit".into());}
+    let mut done=BTreeSet::new();let mut result=Vec::new();
+    while done.len()<defs.len(){
+        let before=done.len();
+        for (id,(_,v)) in defs{
+            if done.contains(id){continue;}
+            let deps=v["requires"].as_array().ok_or("invalid dependencies")?;
+            for d in deps{
+                let target=defs.get(d.as_str().ok_or("invalid dependency")?).ok_or("missing dependency")?;
+                if v["desired"]==true&&target.1["desired"]!=true{return Err("desired dependency stopped".into());}
+            }
+            if deps.iter().all(|d|d.as_str().is_some_and(|d|done.contains(d))){done.insert(id.clone());result.push(id.clone());}
+        }
+        if done.len()==before{return Err("service dependency cycle".into());}
+    }
+    Ok(result)
+}
+impl Services{
+    fn running(&mut self,id:&str)->Result<bool>{
+        if let Some(child)=self.children.get_mut(id){
+            if child.try_wait()?.is_none(){return Ok(true);}
+        }
+        self.children.remove(id);Ok(false)
+    }
+    fn stop(&mut self,id:&str)->Result<()>{
+        if let Some(mut child)=self.children.remove(id){
+            if child.try_wait()?.is_none(){child.kill()?;}
+            child.wait()?;
+        }
+        Ok(())
+    }
+    fn start(&mut self,id:&str,uid:u32)->Result<()>{
+        let parent=std::process::id() as i32;
+        let mut cmd=Command::new(std::env::current_exe()?);
+        cmd.arg("runtime-worker").uid(uid).gid(uid).env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // Linux parent-death signal set after UID/GID change in pre_exec. No new
+        // privileges; check parent again to close race with broker termination.
+        unsafe{cmd.pre_exec(move||{
+            if prctl(1,9usize,0usize,0usize,0usize)!=0||prctl(38,1usize,0usize,0usize,0usize)!=0||getppid()!=parent{return Err(std::io::Error::other("worker isolation setup failed"));}
+            Ok(())
+        });}
+        self.children.insert(id.to_owned(),cmd.spawn()?);Ok(())
+    }
+    fn reconcile(&mut self,s:&Store)->Result<Value>{
+        let defs=definitions(s)?;let ordered=order(&defs)?;
+        for id in ordered.iter().rev(){
+            if defs[id].1["desired"]!=true{self.stop(id)?;}
+        }
+        let mut observed=BTreeMap::new();
+        for id in ordered{
+            let (rev,v)=&defs[&id];
+            let deps_ready=v["requires"].as_array().ok_or("invalid dependencies")?.iter().all(|d|d.as_str().and_then(|d|observed.get(d)).is_some_and(|x:&Value|x["observed"]=="running"));
+            let state=if v["desired"]!=true{"stopped"}else if !deps_ready{self.stop(&id)?;"blocked"}else if self.running(&id)?{"running"}else{
+                match self.start(&id,v["uid"].as_u64().ok_or("invalid UID")? as u32){Ok(())=>"running",Err(_)=>"failed"}
+            };
+            observed.insert(id,json!({"revision":rev,"desired":v["desired"],"observed":state}));
+        }
+        Ok(json!(observed))
+    }
+    fn dispatch(&mut self,s:&mut Store,op:&str,req:&Value)->Result<Value>{
+        match op{
+            "service-reconcile"=>self.reconcile(s),
+            "service-observe"=>{
+                let mut out=BTreeMap::new();
+                for (id,(rev,v)) in definitions(s)?{let running=self.running(&id)?;out.insert(id,json!({"revision":rev,"desired":v["desired"],"observed":if running{"running"}else{"stopped"}}));}
+                Ok(json!(out))
+            }
+            "service-preview"|"service-put"=>{
+                let id=req["id"].as_str().ok_or("id required")?;
+                let key=service_key(id)?;
+                let expected=req["expected"].as_i64().ok_or("expected revision required")?;
+                let v=&req["payload"];validate_service(v)?;
+                let mut defs=definitions(s)?;
+                let old=defs.get(id);
+                if old.map_or(0,|x|x.0)!=expected{return Err("revision conflict".into());}
+                // Service identity UID is immutable. No two services share a UID.
+                if old.is_some_and(|x|x.1["uid"]!=v["uid"])||defs.iter().any(|(i,(_,p))|i!=id&&p["uid"]==v["uid"]){return Err("service UID conflict".into());}
+                let next=expected.checked_add(1).ok_or("revision overflow")?;
+                defs.insert(id.to_owned(),(next,v.clone()));
+                let ordered=order(&defs)?;
+                let mut affected=BTreeSet::from([id.to_owned()]);
+                for dep in &ordered{if defs[dep].1["requires"].as_array().ok_or("invalid dependencies")?.iter().any(|d|d.as_str().is_some_and(|d|affected.contains(d))){affected.insert(dep.clone());}}
+                if op=="service-preview"{return Ok(json!({"head":s.head()?,"affected":affected,"order":ordered}));}
+                // Bind execution intent to reviewed head, no stale preview.
+                if req["head"]!=s.head()?{return Err("stale service preview".into());}
+                let rev=s.put(&key,"data",expected,v.clone(),ADMIN)?;
+                // Durable desired state is committed before effects. Reconcile can
+                // be retried if execution fails; no claim that intent equals observed.
+                Ok(json!({"revision":rev,"affected":affected,"observed":self.reconcile(s)?}))
+            }
+            _=>Err("denied".into()),
+        }
+    }
+}
+pub fn worker()->Result<()>{
+    if effective_uid()==0{return Err("worker must be unprivileged".into());}
+    loop{std::thread::sleep(Duration::from_secs(60));}
 }

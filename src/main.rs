@@ -12,6 +12,8 @@ fn run()->Result<()> {
         return Ok(());
     }
     #[cfg(target_os="linux")]
+    if arg(0)?=="runtime-worker" {return runtime::worker();}
+    #[cfg(target_os="linux")]
     if arg(1)?=="runtime-serve" {return runtime::serve(std::path::Path::new(arg(0)?),std::path::Path::new(arg(2)?));}
     if arg(1)?=="serve" { return web::serve(arg(0)?,arg(2)?); }
     let mut store=Store::open(arg(0)?)?;

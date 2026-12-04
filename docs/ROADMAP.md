@@ -23,3 +23,5 @@ resource/capability contracts. Linux support continues until selected runtime
 and security parity is proven. No schedule or performance guarantees.
 
 First v0.3.x runtime increment: UID-authenticated local broker, protected dedicated store and policy-generation read/write checks. Next: isolated service account and workload runner, secure semantic projection, dependency-aware service lifecycle and observed-state reconciliation; ASC-08 remains open.
+
+Next runtime candidate: protected current document projection, admin semantic provisioning, dependency DAG and model-driven actual worker lifecycle. Browser overflow fix. Remaining: scoped typed queries and import, general workload sandbox, resource/device broker, policy compilation/revocation beyond requests, observed health and failure evidence, secure MCP/UI integration, secure boot, dedicated kernel. No release promotion without evidence.

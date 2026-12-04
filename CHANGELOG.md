@@ -97,3 +97,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## Secure runtime candidate
 - Linux AF_UNIX reference monitor with SO_PEERCRED, protected dedicated storage, deny-by-default journaled UID grants, revocation and root-only policy administration.
 - Hostile UID acceptance fixture and correction of existing semantic Clippy formatting failures. No LAN exposure or kernel replacement.
+
+## Model-native runtime candidate
+- Conservative protected document projections, root-only typed provisioning, absolute request deadline and trusted path checks.
+- Journaled desired service state, dependency preview, head-bound commit, actual fixed UID worker processes, observation and restart reconciliation.
+- Expanded hostile-process fixture and responsive Workspace overflow correction. Full sandbox and independent kernel remain open.

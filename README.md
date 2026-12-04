@@ -311,7 +311,7 @@ cargo build --locked
 sudo python3 tools/runtime_acceptance.py
 ```
 
-Expected: MBOS RUNTIME UID + ISOLATION + REVOCATION PASS. The test uses a
+Expected: MBOS RUNTIME UID + ISOLATION + REVOCATION PASS and MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS. The fixture copies the binary to a root-owned temporary directory; the runtime rejects untrusted executable ancestry. See ADR-0014 for the restricted document and fixed-worker service contract. The test uses a
 fresh temporary private DB, separate Linux UIDs, denial of direct database
 reads, spoofed actor rejection, stale write denial, policy revocation and
 restart. It requires root inside a disposable Linux VM or CI runner.

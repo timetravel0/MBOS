@@ -26,10 +26,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mbos-runtime-") as tmp:
         base=pathlib.Path(tmp);base.chmod(0o755)
         (base/"client.py").write_bytes(pathlib.Path(__file__).read_bytes());(base/"client.py").chmod(0o644)
+        binary=base/"mbos";binary.write_bytes(BIN.read_bytes());binary.chmod(0o755)
         storage=base/"private";storage.mkdir(mode=0o700)
         db=storage/"truth.db";sock=base/"broker.sock"
         def start():
-            proc=subprocess.Popen([str(BIN),str(db),"runtime-serve",str(sock)],stdout=subprocess.PIPE,text=True)
+            proc=subprocess.Popen([str(binary),str(db),"runtime-serve",str(sock)],stdout=subprocess.PIPE,text=True)
             assert proc.stdout.readline().strip()=="MBOS RUNTIME READY"
             return proc
         proc=start()
@@ -52,7 +53,35 @@ def main():
             proc=start()
             assert not as_uid(61001,sock,db,{"op":"read","id":"project"})["response"]["ok"]
             assert request(sock,{"op":"read","id":"project"})["result"]["payload"]["budget"]==60000
+            # Real semantic projection must not disclose a protected reference.
+            assert request(sock,{"op":"create","id":"secret","expected":0,"payload":{"value":9000}})["ok"]
+            assert request(sock,{"op":"provision","id":"report","kind":"document","expected":0,"payload":{"text":"Budget {{secret:value}}","template":True,"refs":[{"id":"secret","field":"value","rev":None}]}})["ok"]
+            assert request(sock,{"op":"policy-replace","expected":3,"policy":{"grants":[{"uid":61001,"id":"report","op":"read"}]}})["ok"]
+            assert not as_uid(61001,sock,db,{"op":"render","id":"report"})["response"]["ok"]
+            assert request(sock,{"op":"policy-replace","expected":4,"policy":{"grants":[{"uid":61001,"id":"report","op":"read"},{"uid":61001,"id":"secret","op":"read"}]}})["ok"]
+            assert as_uid(61001,sock,db,{"op":"render","id":"report"})["response"]["result"]["text"]=="Budget 9000"
+            # Dependency-governed actual worker processes.
+            def service(id,expected,payload):
+                preview=request(sock,{"op":"service-preview","id":id,"expected":expected,"payload":payload})
+                if not preview["ok"]:return preview
+                return request(sock,{"op":"service-put","id":id,"expected":expected,"payload":payload,"head":preview["result"]["head"]})
+            b={"uid":61011,"desired":True,"requires":[]}
+            a={"uid":61012,"desired":True,"requires":["B"]}
+            d={"uid":61013,"desired":True,"requires":[]}
+            for id,payload in (("B",b),("A",a),("D",d)):assert service(id,0,payload)["ok"]
+            assert request(sock,{"op":"service-observe"})["result"]["A"]["observed"]=="running"
+            assert not service("B",1,{**b,"desired":False})["ok"]
+            assert not as_uid(61001,sock,db,{"op":"service-reconcile"})["response"]["ok"]
+            assert service("A",1,{**a,"desired":False})["ok"]
+            assert service("B",1,{**b,"desired":False})["ok"]
+            observed=request(sock,{"op":"service-observe"})["result"]
+            assert observed["A"]["observed"]=="stopped" and observed["B"]["observed"]=="stopped" and observed["D"]["observed"]=="running"
+            proc.terminate();proc.wait(timeout=5);sock.unlink()
+            proc=start()
+            observed=request(sock,{"op":"service-observe"})["result"]
+            assert observed["A"]["observed"]=="stopped" and observed["D"]["observed"]=="running"
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
+            print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")
         finally:
             proc.terminate();proc.wait(timeout=5)
 if __name__=="__main__":
