@@ -338,6 +338,7 @@ def main():
                 with socket.socket(socket.AF_UNIX) as c:
                     c.connect(str(sock));c.sendall(json.dumps({"op":"resource-open","id":id,"mode":mode}).encode()+b"\n")
                     data,fds,_,_=socket.recv_fds(c,65536,1)
+                    while data and not data.endswith(b"\n"):data+=c.recv(65536) # the line may arrive in parts
                 return json.loads(data),fds
             r,fds=root_open("device:random","read");assert r["ok"] and len(os.read(fds[0],16))==16;os.close(fds[0])
             r,fds=root_open("tcp:api","write");assert r["ok"];peer=socket.socket(fileno=fds[0]);assert peer.recv(4)==b"pong";peer.close()
