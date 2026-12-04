@@ -138,3 +138,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - New [threat model](docs/THREAT_MODEL.md) for the secure profile: 7 assets, 7 trust boundaries, 5 adversaries with explicit capabilities, 22 threats mapped to code controls and to existing or missing negative tests, and the hostile-process plan for v0.4 criterion 5.
 - ROADMAP: the threat model is the prerequisite of v0.4; isolated parsers (R-023) are merged into v0.4 criterion 2; live AI acceptance, the live AI fixture, quality evaluation and review metrics move to v0.5; new v0.4 criterion 6 (minimal systemd comparison on ASC-08); the two open questions are replaced by recorded decisions with rationale.
 - Correction: v0.3 RC listed "agent token is read/preview only" as done, but no automated test covers it; the guest smoke test does not cover semantic operations. Both are now listed as missing.
+
+## v0.3 RC missing tests
+- `tests/web.rs` `agent_token_is_read_and_preview_only`: the agent token can list, get, read semantic context, trace and preview an import, but put, template, restore, baseline, what-if and import-commit (even of its own previewed plan) are refused, and the journal head is unchanged.
+- `boot/web_smoke.py` now exercises semantic operations inside the guest VM: semantic context, import preview, agent-token denial, reviewed import commit, live render of the imported template, impact and trace. New marker `MBOS WEB GUEST SEMANTIC PASS`.

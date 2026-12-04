@@ -140,7 +140,7 @@ Open http://127.0.0.1:8080 on the host. Copy the temporary token printed after M
 
 The interface is a dependency-free responsive HTML/CSS/JS prototype served by the Rust core. The model API accepts only explicit operations and expected revisions. The browser never accesses SQLite or chooses its actor. One local actor, ephemeral 256-bit token, same-origin checks, bounded HTTP requests, no CORS, no LAN binding. HTTP is unencrypted and intended only for a trusted local host. Do not forward the port or expose it to the LAN. This is not production authentication; multiuser identities, sessions, TLS, rate limiting and authorization policies are future gates. For offline boot use `MBOS_WEB=0 bash run.sh`; change the local port with MBOS_WEB_PORT=8081.
 
-Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected marker MBOS WEB GUEST PASS. Existing ModelFS and boot regression tests remain mandatory.
+Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected markers MBOS WEB GUEST SEMANTIC PASS (semantic context, reviewed import, live render, impact, trace, agent token denied writes) and MBOS WEB GUEST PASS. Host test of the agent token: `cargo test --locked --test web agent_token_is_read_and_preview_only`. Existing ModelFS and boot regression tests remain mandatory.
 
 ## Browser acceptance and portability
 
