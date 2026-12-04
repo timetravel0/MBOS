@@ -24,7 +24,7 @@ and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/4729
 | v0.0.1 | Architecture baseline | Docs, requirement IDs, ADRs | Done | `docs/`, ADR-0001…0002 |
 | v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Open | Done: `acceptance_v03`, browser import review, agent token is read/preview only. Missing: live AI client acceptance and mixed-format quality evaluation |
-| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections, isolated parsers/agents, live AI fixture and review metrics | Open | Done: authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Missing: written threat model, isolated parsers/agents, live AI fixture, review metrics |
+| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections, isolated parsers/agents, live AI fixture and review metrics | Open | Done: [threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Missing: isolated parsers/agents, live AI fixture, review metrics |
 | **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 0 of 5 criteria done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects | Not started | |
@@ -41,7 +41,7 @@ and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/4729
 | 4 | Desired/observed service reconciliation | R-025 | Open | Dependency DAG, real start/stop, state after broker restart | Full [ASC-08](ASOT_CHALLENGE_SUITE.md#asc-08--self-modelling-os) fixture: configuration C with impact preview, injected restart failure recorded in the journal, safe retry, D unaffected. "Observed" today means process alive, not healthy |
 | 5 | Hostile-process ASC-08 gate | R-021 | Open | Another UID cannot read the database file | Hostile workload attempting bypass via filesystem, IPC, network and devices, denied |
 
-Proposed order: (a) ASC-08 fixture → criterion 4; (b) crash during policy update → criterion 3;
+Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every criterion is tested against; criterion 5 follows its hostile-process plan. Proposed order: (a) ASC-08 fixture → criterion 4; (b) crash during policy update → criterion 3;
 (c) concurrent broker with per-connection limits and `libc` → criterion 1; (d) real sandbox for
 at least one actual program that talks only to the broker → criterion 2; (e) hostile-process
 bypass suite → criterion 5. Critical path: (d) → (e).
