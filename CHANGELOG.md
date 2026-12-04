@@ -199,3 +199,10 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 
 ## Secure profile is the default boot
 - `bash run.sh` boots the secure runtime profile with its web gateway (`runtime.html`). `MBOS_WEB=0` keeps the console only; `MBOS_SECURE=0` boots the legacy v0.3 workspace (`index.html`). `boot/smoke.py` and `boot/web_smoke.py` pin `MBOS_SECURE=0`.
+
+## v0.4.x criterion 1: web users and sessions (ADR-0019)
+- `user-create`/`user-reset`/`user-disable`/`user-list` (root): web users with UIDs 62000–62999, one-time invite, argon2id password (new dependency `argon2`). Users are `runtime-user-NAME` objects owned by `runtime-admin`.
+- `session-enroll`, `session-login`, `session-logout`: only the gateway UID may use them or present a `session`; the request then runs as the user's UID. Hashing runs in the connection thread, at most 2 at once; the journal thread compares stored values. Internal steps (`_internal`) sent by any client close the connection.
+- Sessions in broker memory: idle 30 min (`MBOS_SESSION_IDLE` can only shorten it), absolute 8 h. `runtime-session-log` journals enrollments, logins, logouts, expiries and revocations, without tokens.
+- Gateway: any bearer that is not the console token is forwarded as a session; a `session` field in the body is discarded. The page has log in, first access with an invite, and log out.
+- Covered by `MBOS WEB SESSIONS PASS` in `runtime_acceptance.py`.

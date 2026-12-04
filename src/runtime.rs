@@ -387,7 +387,7 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
         let (peer,request,reply)=jobs.pop_front().ok_or("empty queue")?;
         if jobs.is_empty(){pending.remove(&uid);}
         if uid!=0{last=uid;}
-        let response=match dispatch(&mut s,&mut services,peer,&request){Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
+        let response=match route(&mut s,&mut services,peer,&request){Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
         let _=reply.send(response);
     }
 }
@@ -420,6 +420,12 @@ fn accept(listener:UnixListener,jobs:std::sync::mpsc::Sender<Job>){
 }
 fn serve_connection(mut stream:UnixStream,peer:u32,jobs:&std::sync::mpsc::Sender<Job>)->Result<()>{
     let request:Value=serde_json::from_slice(&read_request(&mut stream)?)?;
+    if request.get("_internal").is_some(){return Err("invalid request".into());}
+    if peer==GATEWAY_UID&&matches!(request["op"].as_str(),Some("session-login"|"session-enroll")){
+        let response=match password_step(peer,&request,jobs){Ok(v)=>json!({"ok":true,"result":v}),Err(e)=>json!({"ok":false,"error":if e.to_string().starts_with("password must"){e.to_string()}else{"denied or invalid request".into()}})};
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        writeln!(stream,"{response}")?;return Ok(());
+    }
     if request["op"]=="document-extract"{
         // Pure function of the request, no journal access: runs here so parsing never blocks others.
         let response=match sandboxed_extract(&request){Ok(v)=>json!({"ok":true,"result":v}),Err(e)=>json!({"ok":false,"error":format!("document rejected: {e}")})};
@@ -1018,4 +1024,169 @@ impl Services{
         if result.is_err(){self.stop(id)?;}
         result
     }
+}
+
+// ---- Web users and sessions (ADR-0019) ----
+// The gateway (UID 61900) forwards; the broker authenticates. Password hashing runs in the
+// connection thread (bounded), the journal thread only compares stored values.
+const GATEWAY_UID:u32=61900;
+const USER_PREFIX:&str="runtime-user-";
+const SESSION_LOG:&str="runtime-session-log";
+const USER_UIDS:std::ops::RangeInclusive<u64>=62000..=62999;
+const IDLE:Duration=Duration::from_secs(30*60);
+/// MBOS_SESSION_IDLE (seconds) can only shorten the idle timeout; tests use it to observe expiry.
+fn idle()->Duration{
+    static I:std::sync::OnceLock<Duration>=std::sync::OnceLock::new();
+    *I.get_or_init(||std::env::var("MBOS_SESSION_IDLE").ok().and_then(|v|v.parse().ok()).map_or(IDLE,|x|Duration::from_secs(x).min(IDLE)))
+}
+const ABSOLUTE:Duration=Duration::from_secs(8*3600);
+const HASH_SLOTS:usize=2;
+static HASHING:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+struct Session{uid:u32,user:String,idle:Instant,end:Instant}
+// ponytail: sessions in broker memory (a restart logs everyone out); persist if that hurts.
+thread_local!{static SESSIONS:std::cell::RefCell<BTreeMap<String,Session>>=const{std::cell::RefCell::new(BTreeMap::new())};}
+fn random_hex(bytes:usize)->Result<String>{
+    let mut b=vec![0u8;bytes];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x|format!("{x:02x}")).collect())
+}
+fn sha256_hex(b:&[u8])->String{use sha2::{Digest,Sha256};Sha256::digest(b).iter().map(|x|format!("{x:02x}")).collect()}
+fn user_arg(req:&Value)->Result<&str>{req["user"].as_str().filter(|u|u.len()<=32&&valid_id(u)).ok_or_else(||"invalid user".into())}
+fn log_session(s:&mut Store,event:&str,user:&str,uid:u32)->Result<()>{
+    let rev=s.get(SESSION_LOG,None).map_or(0,|x|x.0);
+    s.put(SESSION_LOG,"data",rev,json!({"event":event,"user":user,"uid":uid}),ADMIN)?;Ok(())
+}
+fn revoke(s:&mut Store,user:&str,uid:u32)->Result<()>{
+    let n=SESSIONS.with(|m|{let mut m=m.borrow_mut();let before=m.len();m.retain(|_,x|x.user!=user);before-m.len()});
+    if n>0{log_session(s,"revoked",user,uid)?;}Ok(())
+}
+fn new_session(s:&mut Store,event:&str,user:&str,uid:u32)->Result<Value>{
+    let token=random_hex(32)?;let now=Instant::now();
+    SESSIONS.with(|m|m.borrow_mut().insert(sha256_hex(token.as_bytes()),Session{uid,user:user.to_owned(),idle:now+idle(),end:now+ABSOLUTE}));
+    log_session(s,event,user,uid)?;
+    Ok(json!({"session":token,"user":user,"uid":uid,"idle_seconds":idle().as_secs()}))
+}
+/// Administrator console: create, reset (new invite), disable and list web users.
+fn users(s:&mut Store,op:&str,req:&Value)->Result<Value>{
+    if op=="user-list"{
+        let mut out=Vec::new();
+        for id in s.ids(USER_PREFIX)?{
+            let (_,_,v)=s.get(&id,None)?;let user=id.trim_start_matches(USER_PREFIX);
+            let sessions=SESSIONS.with(|m|m.borrow().values().filter(|x|x.user==user).count());
+            out.push(json!({"user":user,"uid":v["uid"],"enrolled":v["password"].is_string(),"disabled":v["disabled"],"sessions":sessions}));
+        }
+        return Ok(json!(out));
+    }
+    let user=user_arg(req)?;let id=format!("{USER_PREFIX}{user}");
+    let existing=s.get(&id,None).ok();
+    if op=="user-create"{
+        let uid=req["uid"].as_u64().filter(|u|USER_UIDS.contains(u)).ok_or("uid must be in 62000-62999")?;
+        if existing.is_some(){return Err("user exists".into());}
+        for other in s.ids(USER_PREFIX)?{if s.get(&other,None)?.2["uid"]==json!(uid){return Err("uid in use".into());}}
+        let invite=random_hex(16)?;
+        s.put(&id,"data",0,json!({"uid":uid,"invite_sha256":sha256_hex(invite.as_bytes()),"password":null,"disabled":false}),ADMIN)?;
+        return Ok(json!({"user":user,"uid":uid,"invite":invite}));
+    }
+    let (rev,_,mut v)=existing.ok_or("unknown user")?;
+    let uid=v["uid"].as_u64().ok_or("invalid user")? as u32;
+    let invite=match op{
+        "user-reset"=>{let i=random_hex(16)?;v["invite_sha256"]=json!(sha256_hex(i.as_bytes()));v["password"]=Value::Null;v["disabled"]=json!(false);Some(i)}
+        "user-disable"=>{v["disabled"]=json!(true);v["invite_sha256"]=Value::Null;None}
+        _=>return Err("denied".into())
+    };
+    s.put(&id,"data",rev,v,ADMIN)?;
+    revoke(s,user,uid)?;
+    Ok(json!({"user":user,"uid":uid,"invite":invite}))
+}
+/// Routes session traffic, then runs the request as the authenticated principal.
+/// `_internal` requests come only from `serve_connection` (client requests carrying it are refused).
+fn route(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Value>{
+    let op=req["op"].as_str().ok_or("denied")?;
+    if op.starts_with("user-"){if peer!=0{return Err("denied".into());}return users(s,op,req);}
+    let internal=req.get("_internal").is_some();
+    if !op.starts_with("session-")&&req.get("session").is_none(){return dispatch(s,services,peer,req);}
+    if peer!=GATEWAY_UID{return Err("denied".into());}
+    let user_record=|s:&Store|->Result<(String,i64,Value)>{let u=user_arg(req)?;let (r,_,v)=s.get(&format!("{USER_PREFIX}{u}"),None)?;Ok((u.to_owned(),r,v))};
+    match op{
+        "session-credential" if internal=>{
+            // An unknown, disabled or unenrolled user gets the dummy hash: same work, same answer.
+            let phc=user_record(s).ok().filter(|(_,_,v)|v["disabled"]==false).and_then(|(_,_,v)|v["password"].as_str().map(str::to_owned));
+            Ok(json!({"phc":phc.unwrap_or_else(||dummy_phc().to_owned())}))
+        }
+        "session-open" if internal=>{
+            let (user,_,v)=user_record(s)?;
+            if v["disabled"]!=false||v["password"]!=req["phc"]{return Err("denied".into());}
+            new_session(s,"login",&user,v["uid"].as_u64().ok_or("invalid user")? as u32)
+        }
+        "session-enroll" if internal=>{
+            let (user,rev,mut v)=user_record(s)?;
+            let invite=req["invite"].as_str().ok_or("denied")?;
+            if v["disabled"]!=false||v["invite_sha256"]!=json!(sha256_hex(invite.as_bytes())){return Err("denied".into());}
+            let uid=v["uid"].as_u64().ok_or("invalid user")? as u32;
+            v["password"]=req["phc"].clone();v["invite_sha256"]=Value::Null;
+            s.put(&format!("{USER_PREFIX}{user}"),"data",rev,v,ADMIN)?;
+            revoke(s,&user,uid)?;
+            new_session(s,"enrolled",&user,uid)
+        }
+        "session-logout"=>{
+            let key=sha256_hex(req["session"].as_str().ok_or("denied")?.as_bytes());
+            let gone=SESSIONS.with(|m|m.borrow_mut().remove(&key)).ok_or("denied")?;
+            log_session(s,"logout",&gone.user,gone.uid)?;Ok(json!({"status":"logged out"}))
+        }
+        _ if op.starts_with("session-")||op=="resource-open"=>Err("denied".into()),
+        _=>{
+            let key=sha256_hex(req["session"].as_str().ok_or("denied")?.as_bytes());
+            let now=Instant::now();
+            let found=SESSIONS.with(|m|{let mut m=m.borrow_mut();
+                let live=m.get(&key).map(|x|now<x.idle&&now<x.end);
+                match live{Some(true)=>{let x=m.get_mut(&key)?;x.idle=now+idle();Some(Ok((x.uid,x.user.clone())))},Some(false)=>m.remove(&key).map(|x|Err((x.uid,x.user))),None=>None}});
+            let (uid,user)=match found{Some(Ok(x))=>x,Some(Err((uid,user)))=>{log_session(s,"expired",&user,uid)?;return Err("denied".into());},None=>return Err("denied".into())};
+            let mut inner=req.clone();
+            if let Some(o)=inner.as_object_mut(){o.remove("session");}
+            let mut result=dispatch(s,services,uid,&inner)?;
+            if op=="identity"{result["user"]=json!(user);}
+            Ok(result)
+        }
+    }
+}
+fn dummy_phc()->&'static str{
+    static DUMMY:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+    DUMMY.get_or_init(||hash_password(&random_hex(16).unwrap_or_default()).unwrap_or_default())
+}
+fn hash_password(password:&str)->Result<String>{
+    use argon2::password_hash::{PasswordHasher,SaltString};
+    let mut salt=[0u8;16];std::fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
+    let salt=SaltString::encode_b64(&salt).map_err(|e|e.to_string())?;
+    Ok(argon2::Argon2::default().hash_password(password.as_bytes(),&salt).map_err(|e|e.to_string())?.to_string())
+}
+fn verify_password(password:&str,phc:&str)->bool{
+    use argon2::password_hash::{PasswordHash,PasswordVerifier};
+    PasswordHash::new(phc).is_ok_and(|h|argon2::Argon2::default().verify_password(password.as_bytes(),&h).is_ok())
+}
+/// At most HASH_SLOTS argon2 computations at once (19 MiB each); otherwise refuse.
+fn with_hash_slot<T>(f:impl FnOnce()->T)->Result<T>{
+    use std::sync::atomic::Ordering::SeqCst;
+    if HASHING.fetch_add(1,SeqCst)>=HASH_SLOTS{HASHING.fetch_sub(1,SeqCst);return Err("busy".into());}
+    let r=f();HASHING.fetch_sub(1,SeqCst);Ok(r)
+}
+/// Login and enrollment, run in the connection thread: hash outside the journal thread.
+fn password_step(peer:u32,req:&Value,jobs:&std::sync::mpsc::Sender<Job>)->Result<Value>{
+    let ask=|r:Value|->Result<Value>{
+        let (reply,answer)=std::sync::mpsc::channel();
+        jobs.send((peer,r,reply)).map_err(|_|"broker stopped")?;
+        let v=answer.recv_timeout(Duration::from_secs(10))?;
+        if v["ok"]!=true{return Err("denied".into());}
+        Ok(v["result"].clone())
+    };
+    let user=user_arg(req)?;
+    let password=req["password"].as_str().filter(|p|(1..=1024).contains(&p.len())).ok_or("denied")?;
+    if req["op"]=="session-enroll"{
+        if password.chars().count()<12{return Err("password must have at least 12 characters".into());}
+        let invite=req["invite"].as_str().filter(|i|i.len()<=64).ok_or("denied")?;
+        let phc=with_hash_slot(||hash_password(password))??;
+        return ask(json!({"op":"session-enroll","user":user,"invite":invite,"phc":phc,"_internal":true}));
+    }
+    let phc=ask(json!({"op":"session-credential","user":user,"_internal":true}))?["phc"].as_str().ok_or("denied")?.to_owned();
+    if !with_hash_slot(||verify_password(password,&phc))?{return Err("denied".into());}
+    ask(json!({"op":"session-open","user":user,"phc":phc,"_internal":true}))
 }

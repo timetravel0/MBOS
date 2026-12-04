@@ -118,7 +118,12 @@ fn gateway_only_forwards_to_the_broker(){
     write!(s,"GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
     s.read_to_string(&mut page).unwrap();
     assert!(page.contains("MBOS Runtime"));
-    assert_eq!(post(addr,"/api/runtime","wrong",r#"{"op":"identity"}"#).0,401);
+    // Any other bearer is a session token for the broker to verify; the body cannot pick one.
+    let seen=|t:&str,b:&str|serde_json::from_str::<Value>(&post(addr,"/api/runtime",t,b).1).unwrap();
+    assert_eq!(seen("abc",r#"{"op":"identity","session":"forged"}"#)["result"]["seen"]["session"],"abc");
+    assert!(seen(token,r#"{"op":"identity","session":"forged"}"#)["result"]["seen"].get("session").is_none());
+    assert!(seen("abc",r#"{"op":"session-login","user":"u","password":"p"}"#)["result"]["seen"].get("session").is_none());
+    assert_eq!(seen("",r#"{"op":"identity"}"#)["ok"],false); // never reaches the broker
     assert_eq!(post(addr,"/api/model",token,r#"{"op":"list"}"#).0,404);
     let (code,body)=post(addr,"/api/runtime",token,r#"{"op":"service-observe"}"#);
     assert_eq!(code,200,"{body}");

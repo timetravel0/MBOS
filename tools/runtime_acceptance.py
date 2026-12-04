@@ -30,7 +30,7 @@ def main():
         storage=base/"private";storage.mkdir(mode=0o700)
         db=storage/"truth.db";sock=base/"broker.sock"
         def start():
-            proc=subprocess.Popen([str(binary),str(db),"runtime-serve",str(sock)],stdout=subprocess.PIPE,text=True)
+            proc=subprocess.Popen([str(binary),str(db),"runtime-serve",str(sock)],stdout=subprocess.PIPE,text=True,env={**os.environ,"MBOS_SESSION_IDLE":"5"})
             assert proc.stdout.readline().strip()=="MBOS RUNTIME READY"
             return proc
         proc=start()
@@ -206,6 +206,55 @@ def main():
                 assert web("proposal-mine")["result"][0]["status"]=="committed"
                 assert web("history",id="project")["result"][-1]["payload"]["budget"]==1
                 print("MBOS RUNTIME WEB GATEWAY PASS")
+                # v0.4.x criterion 1 (ADR-0019): web users and broker-verified sessions.
+                def sweb(tok,op,**kw):
+                    r=urllib.request.Request(f"http://{addr}/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+tok,"Content-Type":"application/json","Origin":f"http://{addr}"})
+                    with urllib.request.urlopen(r,timeout=10) as res:return json.load(res)
+                assert not as_uid(61001,sock,db,{"op":"user-create","user":"alice","uid":62001})["response"]["ok"] # root only
+                assert not request(sock,{"op":"user-create","user":"alice","uid":61001})["ok"] # outside 62000-62999
+                invite=request(sock,{"op":"user-create","user":"alice","uid":62001})["result"]["invite"]
+                assert not request(sock,{"op":"user-create","user":"bob","uid":62001})["ok"] # UID in use
+                pw="correct horse battery"
+                assert not as_uid(61001,sock,db,{"op":"session-login","user":"alice","password":pw})["response"]["ok"] # gateway only
+                assert not sweb("","session-enroll",user="alice",invite="0"*32,password=pw)["ok"] # wrong invite
+                short=sweb("","session-enroll",user="alice",invite=invite,password="short")
+                assert not short["ok"] and "12" in short["error"],short
+                first=sweb("","session-enroll",user="alice",invite=invite,password=pw)["result"]
+                assert first["uid"]==62001 and len(first["session"])==64,first
+                assert not sweb("","session-enroll",user="alice",invite=invite,password=pw)["ok"] # invite is one-time
+                me=sweb(first["session"],"identity")["result"]
+                assert me["uid"]==62001 and me["user"]=="alice" and not me["administrator"],me
+                assert not sweb(first["session"],"read",id="project")["ok"] # no grant yet
+                gen=request(sock,{"op":"policy"})["result"]["generation"]
+                assert request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":grants+[{"uid":62001,"id":"project","op":"read"}]}})["ok"]
+                assert sweb(first["session"],"read",id="project")["ok"]
+                for op,kw in (("read",dict(id="secret")),("read",dict(id="runtime-user-alice")),("write",dict(id="project",expected=1,payload={"budget":3})),("policy",{}),("user-list",{}),("resource-open",dict(id="file:notes",mode="read"))):
+                    assert not sweb(first["session"],op,**kw)["ok"],op
+                assert not sweb("","session-login",user="alice",password="wrong password!")["ok"]
+                assert not sweb("","session-login",user="nobody",password=pw)["ok"]
+                second=sweb("","session-login",user="alice",password=pw)["result"]["session"]
+                assert not as_uid(61001,sock,db,{"op":"identity","session":second})["response"]["ok"] # only the gateway may present sessions
+                forged=subprocess.run([sys.executable,"-c","import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(sys.argv[2].encode()+b'\\n');print(s.recv(100))",str(sock),json.dumps({"op":"session-open","user":"alice","phc":"x","_internal":True})],
+                    preexec_fn=lambda:(os.setgroups([]),os.setgid(61900),os.setuid(61900)),capture_output=True,text=True,timeout=10)
+                assert forged.stdout.strip()=="b''",forged # internal steps cannot be sent by clients, even the gateway
+                assert sweb(first["session"],"session-logout")["ok"]
+                assert not sweb(first["session"],"identity")["ok"] and sweb(second,"identity")["ok"]
+                time.sleep(6) # MBOS_SESSION_IDLE=5 in this test
+                assert not sweb(second,"identity")["ok"] # expired
+                third=sweb("","session-login",user="alice",password=pw)["result"]["session"]
+                assert request(sock,{"op":"user-disable","user":"alice"})["ok"]
+                assert not sweb(third,"identity")["ok"] and not sweb("","session-login",user="alice",password=pw)["ok"]
+                listed=request(sock,{"op":"user-list"})["result"]
+                assert listed==[{"user":"alice","uid":62001,"enrolled":True,"disabled":True,"sessions":0}],listed
+                invite=request(sock,{"op":"user-reset","user":"alice"})["result"]["invite"]
+                assert not sweb("","session-login",user="alice",password=pw)["ok"] # reset clears the password
+                assert sweb("","session-enroll",user="alice",invite=invite,password=pw+"!")["ok"]
+                log=request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-session-log"}})["result"]
+                events=[r["payload"]["event"] for r in log]
+                assert events==["enrolled","login","logout","expired","login","revoked","enrolled"],events
+                tokens=(first["session"],second,third)
+                assert not any(t in json.dumps(log) for t in tokens) and pw not in json.dumps(request(sock,{"op":"model-admin","request":{"op":"history","id":"runtime-user-alice"}}))
+                print("MBOS WEB SESSIONS PASS")
             finally:
                 gw.terminate();gw.wait(timeout=5)
             # T-08 / v0.4 criterion 1: a stalling client must not block others.

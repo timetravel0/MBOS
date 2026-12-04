@@ -12,9 +12,13 @@ input,textarea,button{font:inherit;padding:6px;margin:3px 0;box-sizing:border-bo
 pre{white-space:pre-wrap;background:#f1f3f6;padding:8px;border-radius:6px;min-height:20px}
 #login{max-width:420px;margin:60px auto}.hidden{display:none}#status{font-weight:600}
 </style></head><body>
-<header><h1>MBOS Runtime</h1><p>Secure profile. Every request goes through the broker as <span id="who">…</span>. <span id="status"></span></p></header>
-<section id="login"><h2>Connect</h2><p>Paste the token printed after <code>MBOS WEB READY</code> on the MBOS console.</p>
-<input id="token" type="password" autocomplete="off"><button id="connect">Connect</button></section>
+<header><h1>MBOS Runtime</h1><p>Secure profile. Every request goes through the broker as <span id="who">…</span>. <span id="status"></span> <button id="logout" class="hidden">Log out</button></p></header>
+<section id="login"><h2>Log in</h2>
+<input id="user" placeholder="user name" autocomplete="username"><input id="password" type="password" placeholder="password" autocomplete="current-password"><button id="signin">Log in</button>
+<details><summary>First access with an invite code</summary><p>The administrator creates you with <code>user-create</code> and gives you a one-time code.</p>
+<input id="euser" placeholder="user name" autocomplete="username"><input id="invite" placeholder="invite code" autocomplete="off"><input id="newpw" type="password" placeholder="new password (at least 12 characters)" autocomplete="new-password"><button id="enroll">Set password and log in</button></details>
+<details><summary>Console token (gateway principal)</summary><p>The token printed after <code>MBOS WEB READY</code> on the console.</p>
+<input id="token" type="password" autocomplete="off"><button id="connect">Connect</button></details><p id="loginError" class="denied"></p></section>
 <main id="app" class="hidden">
 <section><h2>Services <small>(desired / observed, from the journal)</small></h2><table><thead><tr><th>Service</th><th>Desired</th><th>Observed</th><th>Rev</th></tr></thead><tbody id="services"></tbody></table><p id="servicesNote"></p></section>
 <section><h2>My capabilities</h2><table><tbody id="caps"></tbody></table></section>
@@ -29,21 +33,30 @@ let token="";const $=id=>document.getElementById(id);
 const text=(tag,v,cls)=>{const e=document.createElement(tag);e.textContent=v;if(cls)e.className=cls;return e};
 async function call(op,args={}){
   const r=await fetch("/api/runtime",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:JSON.stringify({op,...args})});
-  const v=await r.json();if(!r.ok)throw new Error(v.error||r.status);if(!v.ok)throw new Error("Denied by the broker");return v.result}
+  const v=await r.json();if(!r.ok)throw new Error(v.error||r.status);if(!v.ok)throw new Error(v.error&&v.error.startsWith("password must")?v.error:"Denied by the broker");return v.result}
 function rows(tbody,list){tbody.replaceChildren(...list.map(cells=>{const tr=document.createElement("tr");cells.forEach(c=>tr.append(c));return tr}))}
 async function services(){
   try{const s=await call("service-observe");$("servicesNote").textContent="";
     rows($("services"),Object.entries(s).map(([id,v])=>[text("td",id),text("td",v.desired?"running":"stopped"),text("td",v.observed,v.observed),text("td",v.revision)]))}
   catch(e){rows($("services"),[]);$("servicesNote").textContent="Not visible: needs a read grant on runtime-services."}}
 async function load(){
-  const me=await call("identity");$("who").textContent="uid "+me.uid+" (policy generation "+me.policy_generation+")";
+  const me=await call("identity");$("who").textContent=(me.user?me.user+", ":"")+"uid "+me.uid+" (policy generation "+me.policy_generation+")";
   rows($("caps"),(await call("my-capabilities")).map(g=>[text("td",g.op),text("td",g.id)]));
   rows($("objects"),(await call("list")).map(o=>{const td=document.createElement("td"),b=text("button","open"),h=text("button","history");b.onclick=()=>open(o.id,o.kind);h.onclick=()=>history(o.id);td.append(b," ",h);return [text("td",o.id),text("td",o.kind),td]}));
   await services();await proposals()}
 async function proposals(){try{rows($("proposals"),(await call("proposal-mine")).map(p=>[text("td",p.target),text("td",p.expected),text("td",p.status,p.status==="committed"?"running":p.status==="stale"?"failed":"blocked")]))}catch(e){}}
 async function history(id){try{$("object").textContent=(await call("history",{id})).map(r=>`rev ${r.rev} · ${r.actor} · ${new Date(r.ts).toLocaleString()}`+(r.payload?" · "+JSON.stringify(r.payload):"")).join("\n")}catch(e){$("object").textContent=e.message}}
 async function open(id,kind){try{const v=kind==="document"?(await call("render",{id})).text:JSON.stringify(await call("read",{id}),null,2);$("object").textContent=v}catch(e){$("object").textContent=e.message}}
-$("connect").onclick=async()=>{token=$("token").value.trim();try{await load();$("login").classList.add("hidden");$("app").classList.remove("hidden");setInterval(()=>{services();proposals()},2000)}catch(e){alert(e.message)}};
+let timer=null;
+async function start(t){token=t;$("loginError").textContent="";try{await load()}catch(e){token="";$("loginError").textContent=e.message;return}
+  $("login").classList.add("hidden");$("app").classList.remove("hidden");$("logout").classList.remove("hidden");
+  timer=setInterval(async()=>{try{await call("identity")}catch(e){return stop("Session ended: log in again.")}services();proposals()},2000)}
+function stop(msg){clearInterval(timer);token="";$("app").classList.add("hidden");$("logout").classList.add("hidden");$("login").classList.remove("hidden");$("loginError").textContent=msg||""}
+async function session(op,args){try{const s=await call(op,args);await start(s.session)}catch(e){$("loginError").textContent=e.message==="Denied by the broker"?"Wrong user name, password or invite code.":e.message}}
+$("signin").onclick=()=>session("session-login",{user:$("user").value.trim(),password:$("password").value});
+$("enroll").onclick=()=>session("session-enroll",{user:$("euser").value.trim(),invite:$("invite").value.trim(),password:$("newpw").value});
+$("connect").onclick=()=>start($("token").value.trim());
+$("logout").onclick=async()=>{try{await call("session-logout")}catch(e){}stop("Logged out.")};
 $("propose").onclick=async()=>{const id=$("pid").value.trim(),expected=Number($("pexp").value),body=$("pbody").value;let args={id,expected};
   try{args.payload=JSON.parse(body)}catch{args.text=body}
   try{$("presult").textContent=JSON.stringify(await call("proposal-submit",args),null,2)}catch(e){$("presult").textContent=e.message}};

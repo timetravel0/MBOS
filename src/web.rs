@@ -94,12 +94,19 @@ fn handle(s:&mut TcpStream,backend:Backend,token:&str,agent_token:&str)->Result<
     let provided=r.headers.get("authorization").and_then(|x|x.strip_prefix("Bearer ")).unwrap_or("");
     let equal=provided.len()==token.len() && provided.bytes().zip(token.bytes()).fold(0u8,|n,(a,b)|n|(a^b))==0;
     let agent=matches!(backend,Backend::Store(_))&&provided.len()==agent_token.len() && provided.bytes().zip(agent_token.bytes()).fold(0u8,|n,(a,b)|n|(a^b))==0;
-    if !equal&&!agent{answer(s,401,json!({"error":"Enter the token printed on the MBOS console"}))?;return Ok(());}
+    // Gateway: a bearer that is not the console token is a session token; the broker verifies it.
+    let session=matches!(backend,Backend::Broker(_))&&!equal&&!provided.is_empty();
+    if !equal&&!agent&&!session&&!matches!(backend,Backend::Broker(_)){answer(s,401,json!({"error":"Enter the token printed on the MBOS console"}))?;return Ok(());}
     if r.headers.get("content-type").map(String::as_str)!=Some("application/json"){answer(s,400,json!({"error":"JSON required"}))?;return Ok(());}
     if let Backend::Broker(socket)=backend{
-        // Forward as-is; the broker authenticates this process's UID and decides.
+        // Forward; the broker authenticates this process's UID, verifies sessions and decides.
         let reply=(||->Result<Value>{
-            let payload:Value=serde_json::from_slice(&r.body)?;
+            let mut payload:Value=serde_json::from_slice(&r.body)?;
+            let o=payload.as_object_mut().ok_or("JSON object required")?;
+            o.remove("session");
+            let login=matches!(o.get("op").and_then(Value::as_str),Some("session-login"|"session-enroll"));
+            if session&&!login{o.insert("session".into(),json!(provided));}
+            if !equal&&!session&&!login{return Ok(json!({"ok":false,"error":"Log in, or enter the token printed on the MBOS console"}));}
             // A descriptor cannot cross HTTP; refuse instead of holding handles in the gateway.
             if payload["op"]=="resource-open"{return Ok(json!({"ok":false,"error":"resource handles are local only"}));}
             let mut b=std::os::unix::net::UnixStream::connect(socket)?;

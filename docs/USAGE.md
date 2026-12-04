@@ -428,6 +428,25 @@ only for documents), submits proposals and shows their status (pending, stale, c
 console (`proposal-review`, `proposal-approve`). Single principal for everyone using the page: no per-user sessions, no TLS, no
 LAN (v0.4.x).
 
+### Web users and sessions
+
+Each person gets their own broker principal instead of sharing the gateway's. On the console:
+
+```sh
+mbos runtime '{"op":"user-create","user":"alice","uid":62001}'   # prints a one-time invite code
+```
+
+UIDs 62000–62999 are reserved for web users. Give alice the invite code. On the page she opens
+"First access with an invite code", enters it and chooses a password (at least 12 characters);
+afterwards she logs in with user name and password. Grant her objects exactly as for any UID
+(`{"uid":62001,"id":"budget","op":"read"}`); the journal records her writes and proposals as
+`uid:62001`. Sessions end after 30 minutes without requests, after 8 hours, on logout, or when
+the administrator runs `user-disable` (blocks the user) or `user-reset` (new invite, password
+cleared). `user-list` shows users and open sessions; `runtime-session-log` (readable with
+`model-admin` `history`) records enrollments, logins, logouts, expiries and revocations, never
+tokens. A broker restart logs everyone out. Until TLS (v0.4.x criterion 2) the password
+crosses plain HTTP on host loopback only. While a page is open it polls every 2 s, which keeps the session alive.
+
 Tests: host `cargo test --locked --test web gateway_only_forwards_to_the_broker`; Linux
 `sudo python3 tools/runtime_acceptance.py` (marker `MBOS RUNTIME WEB GATEWAY PASS`); guest
 `python3 boot/secure_smoke.py` (marker `MBOS SECURE WEB GATEWAY PASS`).

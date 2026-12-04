@@ -26,7 +26,7 @@ and [boot run 47346405698](https://github.com/timetravel0/MBOS/actions/runs/4734
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Done | Latest evidence above. Host: `acceptance_v03` (ten documents), `agent_token_is_read_and_preview_only`. Guest: `web_smoke.py` marker `MBOS WEB GUEST SEMANTIC PASS` (semantic context, reviewed import, live render, impact, trace, agent denial). Browser: `browser_test.py` import review. Live AI acceptance moved to v0.5 |
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
 | **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Done** | All 7 exit criteria done |
-| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
+| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Open | [v0.4.x exit criteria](#v04x-exit-criteria), design [ADR-0019](adr/0019-web-users-and-sessions.md) |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
 | v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts, documented trust model | Not started | |
@@ -49,6 +49,20 @@ Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) ~~web gateway �
 with per-connection limits, `libc`, host resources and load bounds → criterion 1~~ done;
 (e) ~~real sandbox, first used by the document parser → criterion 2 and R-023~~ done; (f) ~~hostile-process bypass suite → criterion 5~~ done; (g) ~~systemd comparison on
 the ASC-08 fixture → criterion 6~~ done. v0.4 complete.
+
+## v0.4.x exit criteria
+
+Design: [ADR-0019](adr/0019-web-users-and-sessions.md). Order agreed with the owner: 1 → 2 → 3 → 4 → 5.
+
+| # | Criterion | Requirements | Status | Evidence | Missing |
+|---|---|---|---|---|---|
+| 1 | Web users and broker-verified sessions (invite, argon2id password, expiry, logout, revocation, audit) | R-020 | Not started | | all |
+| 2 | TLS for the gateway (generated certificate, fingerprint on the console, replaceable) | R-020, R-027 | Not started | | all |
+| 3 | Multi-authority approvals declared in the policy | R-020, R-022 | Not started | | all |
+| 4 | Web abuse suite (brute force and rate limits, token reuse, CSRF, fixation, cross-user reads, slow or huge requests) | R-020, R-021 | Not started | | all |
+| 5 | LAN gate: beyond host loopback only with TLS and sessions | R-020, R-021 | Not started | | all |
+
+Per-object read permissions already exist (per-UID grants, v0.3.x) and apply unchanged to web users.
 
 ## Decisions
 
