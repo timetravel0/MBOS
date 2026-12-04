@@ -518,13 +518,16 @@ impl Services{
             let key=format!("{OBSERVED_PREFIX}{id}");
             let last=s.get(&key,None).ok();
             let same=|x:&Value|x["revision"]==json!(rev)&&x["config_revision"]==config_rev;
+            // Start attempts for this definition and config revision: every attempt is journaled.
+            let mut attempts=last.as_ref().filter(|l|same(&l.2)).and_then(|l|l.2["attempts"].as_u64()).unwrap_or(0);
             if self.config.get(&id).is_some_and(|r|json!(r)!=config_rev){self.stop(&id)?;}
             let state=if v["desired"]!=true{"stopped"}else if !app_allowed{self.stop(&id)?;"denied"}else if !deps_ready||matches!(config,Some(Err(_))){self.stop(&id)?;"blocked"}else if self.running(&id)?{"running"}
             else if !retry&&last.as_ref().is_some_and(|l|l.2["observed"]=="failed"&&same(&l.2)){"failed"}else{
                 let limits=match &config{Some(Ok((_,_,c)))=>Some(c.clone()),_=>s.get(&format!("{APP_PREFIX}{id}"),None).ok().map(|x|x.2["manifest"]["limits"].clone())};
+                attempts+=1;
                 match self.start(&id,v["uid"].as_u64().ok_or("invalid UID")? as u32,limits.as_ref()){Ok(())=>{if let Some(r)=config_rev.as_i64(){self.config.insert(id.clone(),r);}"running"},Err(_)=>"failed"}
             };
-            let record=json!({"revision":rev,"config_revision":config_rev,"desired":v["desired"],"observed":state});
+            let record=json!({"revision":rev,"config_revision":config_rev,"desired":v["desired"],"observed":state,"attempts":attempts});
             if last.as_ref().is_none_or(|l|l.2!=record){s.put(&key,"data",last.map_or(0,|l|l.0),record.clone(),ADMIN)?;}
             observed.insert(id,record);
         }

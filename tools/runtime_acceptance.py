@@ -137,13 +137,17 @@ def main():
             assert put["ok"] and put["result"]["observed"]["A"]["observed"]=="failed",put
             assert put["result"]["observed"]["D"]["observed"]=="running"
             failures=len(history("runtime-observed-A"))
+            assert history("runtime-observed-A")[-1]["payload"]["attempts"]==1
             time.sleep(5) # two reconciliation cycles: no restart loop, failure stays recorded
             assert len(history("runtime-observed-A"))==failures
+            automatic_restarts=history("runtime-observed-A")[-1]["payload"]["attempts"]-1
             assert request(sock,{"op":"service-observe"})["result"]["A"]["observed"]=="failed"
             assert history("runtime-observed-A")[-1]["payload"]["observed"]=="failed"
             runbook_during_failure=request(sock,{"op":"model-admin","request":{"op":"resolve","id":"runbook"}})["result"]["rendered"]
             # Safe retry: explicit, and still failing while C is wrong; then fix C.
-            assert request(sock,{"op":"service-reconcile"})["result"]["A"]["observed"]=="failed"
+            retry=request(sock,{"op":"service-reconcile"})["result"]["A"]
+            assert retry["observed"]=="failed" and retry["attempts"]==2 # explicit retry is journaled
+            assert history("runtime-observed-A")[-1]["payload"]["attempts"]==2
             _,put=config(2,good)
             assert put["result"]["observed"]["A"]["observed"]=="running",put
             assert request(sock,{"op":"model-admin","request":{"op":"resolve","id":"runbook"}})["result"]["rendered"]=="A runs with 64 MiB"
@@ -153,7 +157,7 @@ def main():
                 "remove_b_while_a_desired":"refused before any effect",
                 "impact_preview_lists":{"services":preview["services"],"documents":preview["documents"]},
                 "artefacts_holding_value":holding,
-                "automatic_restarts_after_failure":len(history("runtime-observed-A"))-failures,
+                "automatic_restarts_after_failure":automatic_restarts,
                 "failure_recorded":"journal record runtime-observed-A (hash-chained)",
                 "document_shows_configured_value":runbook_during_failure=="A runs with 1 MiB",
                 "recovery_steps":["service-config-preview","service-config-put"],
