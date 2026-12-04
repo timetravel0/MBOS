@@ -17,6 +17,9 @@ fn run()->Result<()> {
     let output=match arg(1)? {
         "fs-list"=>{for name in store.model_files()?{println!("{name}");}return Ok(());}
         "fs-read"=>{print!("{}",store.model_file(arg(2)?)?);return Ok(());}
+        "ontologies"=>store.ontologies()?,
+        "ontology"=>json!(store.put(arg(2)?,"ontology",arg(3)?.parse()?,serde_json::from_str(&std::fs::read_to_string(arg(4)?)?)?,actor)?),
+        "instance"=>json!(store.put(arg(2)?,"instance",arg(3)?.parse()?,serde_json::from_str(&std::fs::read_to_string(arg(4)?)?)?,actor)?),
         "list"=>store.list()?,
         "status"=>json!({"schema":mbos::SCHEMA,"objects":store.list()?.as_array().map_or(0,Vec::len),"baselines":store.list_baselines()?.as_array().map_or(0,Vec::len),"head":store.head()?,"actor":actor}),
         "baselines"=>store.list_baselines()?,

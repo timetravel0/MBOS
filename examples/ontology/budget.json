@@ -1,0 +1,16 @@
+{
+  "ontology": "business",
+  "ontology_rev": 1,
+  "type": "Budget",
+  "properties": {
+    "amount": 60000,
+    "currency": "EUR"
+  },
+  "relations": [
+    {
+      "type": "funds",
+      "target": "p42",
+      "rev": null
+    }
+  ]
+}

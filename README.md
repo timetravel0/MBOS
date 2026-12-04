@@ -151,6 +151,41 @@ python3 -m venv /tmp/mbos-browser
 
 Expected MBOS BROWSER PASS: login, create and edit data, insert a document reference, save, update source, observe new resolved text, mobile-width layout and verify journal. CI pending for this candidate. LAN remains disabled. Independent kernel design and staged acceptance gates are in [ADR-0009](docs/adr/0009-kernel-independence.md).
 
+## Ontology Engine v0.2.2 candidate
+
+Ontologies are first-class journaled objects, not configuration outside ASOT.
+Instances pin an ontology revision, declare a stable type and contain validated
+properties and typed relations. A new schema revision does not silently migrate
+existing instances. Only the instance authority may explicitly revise its schema
+pin. Existing data/document kinds remain supported. New kinds cannot be replayed
+by older binaries; do not downgrade a workspace containing them.
+
+From the repository on the host:
+
+```sh
+cargo build --locked
+DB=$(mktemp -d)/ontology.db
+MBOS_ACTOR=steward target/debug/mbos "$DB" ontology business 0 examples/ontology/business.json
+MBOS_ACTOR=engineering target/debug/mbos "$DB" instance p42 0 examples/ontology/project.json
+MBOS_ACTOR=finance target/debug/mbos "$DB" instance budget 0 examples/ontology/budget.json
+target/debug/mbos "$DB" ontologies
+target/debug/mbos "$DB" impact p42
+target/debug/mbos "$DB" verify
+cargo test --locked --test ontology
+```
+
+Expected: three revisions numbered 1, impact contains budget, verify reports
+three records and valid head. Tests exercise invalid dates, missing properties,
+units as declared metadata, wrong types, enum and range violations, wrong relation
+targets/cardinality, unauthorized edits, schema revision pinning and replay.
+Unit conversion, identity matching, inheritance, cross-ontology relations,
+nested field references, ontology-wide steward policy, semantic trace queries
+and AI import remain future work. Units are labels on numeric properties, not a
+dimensional arithmetic system. Relation targets must already exist; multi-object
+creation and mandatory cycles need future batch transactions. The current GUI
+has a JSON editor, not a visual ontology designer. CI pending. Browser runner
+pinned to Ubuntu 24.04 after Playwright failed on ubuntu-latest (26.04).
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

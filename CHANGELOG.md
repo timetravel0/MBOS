@@ -69,3 +69,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Extract transport-independent API with caller-supplied actor; add authority regression test.
 - Add Chromium browser acceptance, fix reference-picker asynchronous selection race.
 - Record staged dedicated-kernel direction in ADR-0009. No kernel implementation yet; CI pending.
+
+## Ontology engine candidate
+- Journaled ontology and typed instance kinds, exact schema revision pins, property and relation validation, live semantic impact links, catalog/API/CLI/JSON editor.
+- Replay and verification cover semantic edges; no AI execution yet. Browser runner pinned to Ubuntu 24.04 for Playwright compatibility.

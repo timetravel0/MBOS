@@ -5,6 +5,7 @@
 //! rebuilt from scratch with [`Store::replay`].
 
 pub mod model_api;
+pub mod ontology;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -28,6 +29,8 @@ const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS refs(src TEXT NOT NULL, src_rev INTEGER NOT NULL, dst TEXT NOT NULL,
         field TEXT NOT NULL, pin INTEGER, FOREIGN KEY(src, src_rev) REFERENCES revisions(id, rev));
     CREATE INDEX IF NOT EXISTS refs_dst ON refs(dst);
+    CREATE TABLE IF NOT EXISTS semantic_edges(src TEXT NOT NULL, src_rev INTEGER NOT NULL, dst TEXT NOT NULL, relation TEXT NOT NULL, pin INTEGER, FOREIGN KEY(src,src_rev) REFERENCES revisions(id,rev));
+    CREATE INDEX IF NOT EXISTS semantic_dst ON semantic_edges(dst);
     CREATE TABLE IF NOT EXISTS baselines(name TEXT PRIMARY KEY, manifest TEXT NOT NULL);";
 
 /// Latest revision of every object.
@@ -93,7 +96,7 @@ impl Store {
         let tx=self.0.transaction()?;
         let (kind,raw):(String,String)=tx.query_row("SELECT kind,payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
         let body=match (kind.as_str(),ext) {
-            ("data","json")=>serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?+"\n",
+            ("data"|"ontology"|"instance","json")=>serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?+"\n",
             ("document","md")=>{
                 let doc=resolve_in(&tx,id,None)?;
                 let mut text=doc["rendered"].as_str().or_else(||doc["text"].as_str()).ok_or("missing document text")?.to_owned();
@@ -108,6 +111,8 @@ impl Store {
         tx.commit()?;
         Ok(body)
     }
+
+    pub fn ontologies(&self) -> Result<Value> { ontology::catalog(&self.0) }
 
     pub fn list_baselines(&self) -> Result<Value> {
         let mut q = self.0.prepare("SELECT name FROM baselines ORDER BY name")?;
@@ -178,7 +183,8 @@ impl Store {
     pub fn impact(&self, id: &str) -> Result<Vec<String>> {
         let mut q = self.0.prepare(&format!(
             "WITH RECURSIVE live(src, dst) AS (
-                 SELECT r.src, r.dst FROM refs r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.pin IS NULL),
+                 SELECT r.src, r.dst FROM refs r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.pin IS NULL
+                 UNION SELECT r.src,r.dst FROM semantic_edges r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.pin IS NULL),
              hit(id) AS (SELECT src FROM live WHERE dst=?1 UNION SELECT live.src FROM live JOIN hit ON live.dst=hit.id)
              SELECT id FROM hit WHERE id<>?1 ORDER BY id"
         ))?;
@@ -201,6 +207,7 @@ impl Store {
             let mut q = c.prepare(
                 "SELECT 'r'||json_array(id,rev,kind,payload,actor,authority,seq) FROM revisions
                  UNION ALL SELECT 'f'||json_array(src,src_rev,dst,field,pin) FROM refs
+                 UNION ALL SELECT 's'||json_array(src,src_rev,dst,relation,pin) FROM semantic_edges
                  UNION ALL SELECT 'b'||json_array(name,manifest) FROM baselines ORDER BY 1",
             )?;
             let rows = q.query_map([], |r| r.get(0))?;
@@ -290,7 +297,7 @@ fn replay_from(source: &Connection, destination: &mut Store) -> Result<usize> {
         let mut q = source.prepare("SELECT digest,record FROM journal ORDER BY seq")?;
         let records = q.query_map([], |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
         let tx = destination.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let occupied: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM revisions)+(SELECT COUNT(*) FROM refs)+(SELECT COUNT(*) FROM baselines)", [], |r| r.get(0))?;
+        let occupied: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM revisions)+(SELECT COUNT(*) FROM refs)+(SELECT COUNT(*) FROM semantic_edges)+(SELECT COUNT(*) FROM baselines)", [], |r| r.get(0))?;
         if occupied != 0 {
             return Err("replay destination must be empty".into());
         }
@@ -397,6 +404,10 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     }
                 }
             }
+            if kind=="instance" {
+                let old=previous.as_ref().map(|p|serde_json::from_str::<Value>(&p.3)).transpose()?;
+                ontology::validate_instance(tx,payload,old.as_ref())?;
+            }
             for (target, field, pin) in doc_refs(kind, payload) {
                 let raw: String = tx
                     .query_row(
@@ -424,6 +435,9 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
             tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5,?6,?7)", params![id, rev, kind, payload.to_string(), actor, authority, seq])?;
             for (target, field, pin) in doc_refs(kind, payload) {
                 tx.execute("INSERT INTO refs VALUES (?1,?2,?3,?4,?5)", params![id, rev, target, field, pin])?;
+            }
+            for (target,relation,pin) in ontology::edges(kind,payload){
+                tx.execute("INSERT INTO semantic_edges VALUES (?1,?2,?3,?4,?5)",params![id,rev,target,relation,pin])?;
             }
         }
         "baseline" => {
@@ -537,7 +551,8 @@ fn interpolate(text:&str,doc:&Value,values:&[Value])->Result<String> {
 
 fn validate(kind: &str, value: &Value) -> Result<()> {
     match kind {
-        "data" if value.is_object() => Ok(()),
+        "data" | "instance" if value.is_object() => Ok(()),
+        "ontology" => ontology::validate_ontology(value),
         "document" if value["text"].is_string() && value["refs"].is_array() => {
             if value["template"]==json!(true) && template_payload(value["text"].as_str().ok_or("invalid template text")?)?["refs"]!=value["refs"] {return Err("template refs must match tokens".into());}
             for r in value["refs"].as_array().into_iter().flatten() {

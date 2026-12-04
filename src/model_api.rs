@@ -5,6 +5,7 @@ pub fn dispatch(s:&mut Store,p:&Value,actor:&str)->Result<Value>{
     let str_arg=|key:&str|p[key].as_str().ok_or_else(||format!("Missing {key}"));
     let rev=||p["expected"].as_i64().ok_or("Missing expected revision");
     Ok(match str_arg("op")?{
+        "ontologies"=>s.ontologies()?,
         "list"=>s.list()?,
         "get"=>json!(s.get(str_arg("id")?,p["revision"].as_i64())?),
         "put"=>json!(s.put(str_arg("id")?,str_arg("kind")?,rev()?,p["payload"].clone(),actor)?),

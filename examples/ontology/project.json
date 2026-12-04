@@ -1,0 +1,10 @@
+{
+  "ontology": "business",
+  "ontology_rev": 1,
+  "type": "Project",
+  "properties": {
+    "name": "P-42",
+    "delivery": "2027-06-30"
+  },
+  "relations": []
+}
