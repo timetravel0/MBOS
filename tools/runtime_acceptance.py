@@ -274,7 +274,7 @@ def main():
                 for bad in ({"contract":{"required":3,"approvers":[1,1,2]}},{"contract":{"required":0,"approvers":[1]}},{"runtime-policy":{"required":1,"approvers":[1]}},{"contract":{"required":4,"approvers":[1,2,3]}}):
                     gen=request(sock,{"op":"policy"})["result"]["generation"]
                     assert not request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":grants,"approvals":bad}})["ok"],bad
-                g2=grants+[{"uid":u,"id":"contract","op":"read"} for u in (61001,61002,62001,62002)]+[{"uid":61001,"id":"contract","op":"propose"}]
+                g2=grants+[{"uid":62001,"id":"project","op":"read"}]+[{"uid":u,"id":"contract","op":"read"} for u in (61001,61002,62001,62002)]+[{"uid":61001,"id":"contract","op":"propose"}]
                 def set_policy():
                     gen=request(sock,{"op":"policy"})["result"]["generation"]
                     assert request(sock,{"op":"policy-replace","expected":gen,"policy":{"grants":g2,"approvals":rule}})["ok"]
