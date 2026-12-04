@@ -368,6 +368,9 @@ def main():
                 for d in drips:d.close()
                 assert cut is not None and cut<10,cut # 5 s deadline plus at most one 3 s read
                 time.sleep(0.5)
+                # Sessions idle out after 5 s in this test, so log in again: the gateway serves normally.
+                alice=sweb("","session-login",user="alice",password=pw+"!")["result"]["session"]
+                bob=sweb("","session-login",user="bob",password="bob's long password")["result"]["session"]
                 assert sweb(alice,"identity")["ok"]
                 # Brute force: 10 wrong passwords lock the account, even for the right password; the
                 # address locks within 20 failures in 15 minutes, other accounts included; both journaled.
