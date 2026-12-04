@@ -6,6 +6,7 @@
 
 pub mod model_api;
 pub mod ontology;
+pub mod semantic;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -96,7 +97,7 @@ impl Store {
         let tx=self.0.transaction()?;
         let (kind,raw):(String,String)=tx.query_row("SELECT kind,payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
         let body=match (kind.as_str(),ext) {
-            ("data"|"ontology"|"instance","json")=>serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?+"\n",
+            ("data"|"ontology"|"instance"|"artifact"|"import_receipt","json")=>serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?+"\n",
             ("document","md")=>{
                 let doc=resolve_in(&tx,id,None)?;
                 let mut text=doc["rendered"].as_str().or_else(||doc["text"].as_str()).ok_or("missing document text")?.to_owned();
@@ -112,6 +113,9 @@ impl Store {
         Ok(body)
     }
 
+    pub fn semantic_context(&self) -> Result<Value> { semantic::context(&self.0) }
+    pub fn trace(&self,id:&str,baseline:Option<&str>,limit:usize)->Result<Value>{semantic::trace(&self.0,id,baseline,limit)}
+    pub fn semantic_import(&mut self,plan:&Value,actor:&str,approve:Option<&str>)->Result<Value>{semantic::import(&mut self.0,plan,actor,approve)}
     pub fn ontologies(&self) -> Result<Value> { ontology::catalog(&self.0) }
 
     pub fn list_baselines(&self) -> Result<Value> {
@@ -342,7 +346,7 @@ fn resolve_in(tx: &Connection, id: &str, baseline: Option<&str>) -> Result<Value
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let p: Value = serde_json::from_str(&raw)?;
-            values.push(json!({"id": target, "field": field, "rev": rev, "value": p[field]}));
+            values.push(json!({"id": target, "field": field, "rev": rev, "value": field_value(&p,field).ok_or("missing resolved field")?}));
         }
         let mut result=json!({"text": doc["text"], "resolved": values});
         if doc["template"]==json!(true) {
@@ -404,6 +408,8 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     }
                 }
             }
+            if kind=="ontology" {if let Some(p)=&previous{ontology::evolution(&serde_json::from_str::<Value>(&p.3)?,payload)?;}}
+            if matches!(kind,"artifact"|"import_receipt") && previous.is_some(){return Err("immutable import record".into());}
             if kind=="instance" {
                 let old=previous.as_ref().map(|p|serde_json::from_str::<Value>(&p.3)).transpose()?;
                 ontology::validate_instance(tx,payload,old.as_ref())?;
@@ -417,7 +423,7 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     )
                     .optional()?
                     .ok_or("reference target not found")?;
-                if serde_json::from_str::<Value>(&raw)?.get(field).is_none() {
+                if field_value(&serde_json::from_str::<Value>(&raw)?,field).is_none() {
                     return Err("missing target field".into());
                 }
             }
@@ -426,7 +432,7 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                 "SELECT r.field FROM refs r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.dst=? AND r.pin IS NULL"
             ))?;
             for field in q.query_map([id], |r| r.get::<_, String>(0))? {
-                if payload.get(field?).is_none() {
+                if field_value(payload,&field?).is_none() {
                     return Err("update breaks floating reference".into());
                 }
             }
@@ -553,6 +559,7 @@ fn validate(kind: &str, value: &Value) -> Result<()> {
     match kind {
         "data" | "instance" if value.is_object() => Ok(()),
         "ontology" => ontology::validate_ontology(value),
+        "artifact" | "import_receipt" if value.is_object() => Ok(()),
         "document" if value["text"].is_string() && value["refs"].is_array() => {
             if value["template"]==json!(true) && template_payload(value["text"].as_str().ok_or("invalid template text")?)?["refs"]!=value["refs"] {return Err("template refs must match tokens".into());}
             for r in value["refs"].as_array().into_iter().flatten() {
@@ -575,4 +582,9 @@ fn doc_refs<'a>(kind: &str, payload: &'a Value) -> Vec<(&'a str, &'a str, Option
     payload["refs"].as_array().into_iter().flatten()
         .map(|r| (r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["rev"].as_i64()))
         .collect()
+}
+
+/// Exact top-level keys take precedence; typed properties use explicit properties.NAME paths.
+fn field_value<'a>(payload:&'a Value,field:&str)->Option<&'a Value>{
+    payload.get(field).or_else(||field.strip_prefix("properties.").and_then(|key|payload.get("properties")?.get(key)))
 }

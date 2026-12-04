@@ -73,3 +73,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## Ontology engine candidate
 - Journaled ontology and typed instance kinds, exact schema revision pins, property and relation validation, live semantic impact links, catalog/API/CLI/JSON editor.
 - Replay and verification cover semantic edges; no AI execution yet. Browser runner pinned to Ubuntu 24.04 for Playwright compatibility.
+
+## Integrated semantic import candidate
+- Single inheritance, stable ancestry, bounded historical graph and typed property references.
+- Deterministic atomic import preview/approval, immutable text artifact and plan receipt, source anchor checks, stale-head and replay protection.
+- Optional local Ollama proposal adapter, JSON workspace import and deterministic end-to-end acceptance. Live AI and document format adapters remain unverified/unimplemented.

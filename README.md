@@ -186,6 +186,48 @@ creation and mandatory cycles need future batch transactions. The current GUI
 has a JSON editor, not a visual ontology designer. CI pending. Browser runner
 pinned to Ubuntu 24.04 after Playwright failed on ubuntu-latest (26.04).
 
+## Integrated semantic import candidate
+
+The ontology engine now supports single inheritance, inherited property constraints,
+stable ancestry, bounded revision-aware bidirectional trace, typed property
+references in native documents, and a transactional semantic import proposal
+contract. The host optional local Ollama planner generates an untrusted JSON plan
+from UTF-8 text plus the current ontology catalog. No AI call is needed for CI.
+
+```sh
+cargo build --locked
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+The semantic test covers exact source spans, ontology + instance + document
+creation, preview rollback, approved atomic commit, idempotent reimport, stale
+plan rejection, trace, live/pinned baseline render and journal replay.
+For an optional local AI evaluation, with Ollama already installed and a model
+already available, run:
+
+```sh
+DB=$(mktemp -d)/workspace.db
+python3 tools/semantic_planner.py "$DB" input.txt plan.json --model YOUR_LOCAL_MODEL
+target/debug/mbos "$DB" import-preview plan.json
+# Review the full plan, source anchors, conflicts, and preview result.
+target/debug/mbos "$DB" import-commit plan.json APPROVED_PLAN_HASH
+target/debug/mbos "$DB" trace DOCUMENT_ID
+target/debug/mbos "$DB" verify
+```
+
+Replace placeholders with actual values. A nonempty unresolved list blocks
+import. The same actor must preview and commit; only current object authorities
+may update existing objects. Multi-authority approval orchestration is not
+implemented. Operations are ordered and targets must already exist; mandatory
+cycles in a new batch remain unsupported. The workspace has a JSON plan preview
+and commit entry point; the AI planner runs on the host, not inside the guest.
+Original UTF-8 bytes are preserved in immutable artifact revisions. Anchors
+prove that a quote exists, not that the AI's interpretation is correct. Review
+the complete proposal before approval. No PDF/DOCX/OCR, general OWL reasoning,
+automatic cross-ontology equivalence, semantic coverage or predictive rules
+are claimed. CI and live AI evaluation are separate; no live AI evaluated yet.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

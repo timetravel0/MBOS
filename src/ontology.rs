@@ -57,9 +57,11 @@ pub fn validate_ontology(v:&Value)->Result<()>{
     if types.is_empty(){return Err("ontology requires at least one type".into());}
     for (n,t) in types{
         check_id(n)?;
-        keys(object(t,"type")?,&["properties"])?;
+        keys(object(t,"type")?,&["properties","extends"])?;
+        if !t["extends"].is_null(){name(&t["extends"])?;}
         for (p,rule) in object(&t["properties"],"properties")?{check_id(p)?;property(rule)?;}
     }
+    for n in types.keys(){effective(v,n)?;}
     for (n,r) in object(&v["relations"],"relations")?{
         check_id(n)?;
         keys(object(r,"relation")?,&["from","to","min","max"])?;
@@ -83,7 +85,7 @@ pub(crate) fn validate_instance(c:&Connection,v:&Value,previous:Option<&Value>)-
         if old["ontology"]!=v["ontology"]||old["type"]!=v["type"]{return Err("instance ontology and type identity are immutable".into());}
     }
     let (_,schema)=load(c,ontology,Some(rev),"ontology")?;
-    let rules=object(&schema["types"][typ]["properties"],"unknown type or invalid schema")?;
+    let rules=effective(&schema,typ)?;
     let props=object(&v["properties"],"instance properties")?;
     for (k,x) in props{
         let rule=rules.get(k).ok_or_else(||format!("unknown property {k}"))?;
@@ -94,7 +96,7 @@ pub(crate) fn validate_instance(c:&Connection,v:&Value,previous:Option<&Value>)-
             if rule["min"].as_f64().is_some_and(|m|n<m)||rule["max"].as_f64().is_some_and(|m|n>m){return Err(format!("value outside bounds for {k}").into());}
         }
     }
-    for (k,r) in rules{if r["required"]==true&&!props.contains_key(k){return Err(format!("required property missing: {k}").into());}}
+    for (k,r) in &rules{if r["required"]==true&&!props.contains_key(k){return Err(format!("required property missing: {k}").into());}}
     let relations=v["relations"].as_array().ok_or("relations must be array")?;
     let rules=object(&schema["relations"],"relations")?;
     let mut seen=BTreeSet::new();
@@ -106,10 +108,11 @@ pub(crate) fn validate_instance(c:&Connection,v:&Value,previous:Option<&Value>)-
         if !seen.insert((rel,target,pin)){return Err("duplicate semantic relation".into());}
         let rule=rules.get(rel).ok_or("unknown relation type")?;
         let (_,other)=load(c,target,pin,"instance")?;
-        if rule["from"]!=typ||rule["to"]!=other["type"]||other["ontology"]!=ontology{return Err("relation endpoint type mismatch".into());}
+        let (_,target_schema)=load(c,ontology,other["ontology_rev"].as_i64(),"ontology")?;
+        if !is_a(&schema,typ,name(&rule["from"])?)?||other["ontology"]!=ontology||!is_a(&target_schema,name(&other["type"])?,name(&rule["to"])?)?{return Err("relation endpoint type mismatch".into());}
         *counts.entry(rel).or_insert(0u64)+=1;
     }
-    for (rel,rule) in rules{if rule["from"]==typ{
+    for (rel,rule) in rules{if is_a(&schema,typ,name(&rule["from"])?)?{
         let (min,max)=cardinality(rule)?;
         let count=*counts.get(rel.as_str()).unwrap_or(&0);
         if count<min||max.is_some_and(|n|count>n){return Err(format!("relation cardinality violated: {rel}").into());}
@@ -127,4 +130,33 @@ pub(crate) fn catalog(c:&Connection)->Result<Value>{
     let mut out=Vec::new();
     for row in rows{let (id,rev,raw,authority)=row?;out.push(json!({"id":id,"rev":rev,"authority":authority,"schema":serde_json::from_str::<Value>(&raw)?}));}
     Ok(json!(out))
+}
+
+fn lineage(schema:&Value,typ:&str)->Result<Vec<String>>{
+    let mut out=Vec::new();let mut current=Some(typ.to_owned());
+    while let Some(t)=current{
+        if out.contains(&t){return Err("ontology inheritance cycle".into());}
+        let def=schema["types"].get(&t).ok_or("unknown inherited type")?;
+        out.push(t);current=def["extends"].as_str().map(str::to_owned);
+    }
+    Ok(out)
+}
+fn is_a(schema:&Value,typ:&str,parent:&str)->Result<bool>{Ok(lineage(schema,typ)?.iter().any(|t|t==parent))}
+fn effective(schema:&Value,typ:&str)->Result<Map<String,Value>>{
+    let mut result=Map::new();
+    for t in lineage(schema,typ)?.iter().rev(){
+        for (k,v) in object(&schema["types"][t]["properties"],"properties")?{
+            if result.get(k).is_some_and(|old|old!=v){return Err("inherited property override is not supported".into());}
+            result.insert(k.clone(),v.clone());
+        }
+    }
+    Ok(result)
+}
+
+pub(crate) fn evolution(old:&Value,new:&Value)->Result<()>{
+    for (typ,def) in object(&old["types"],"types")?{
+        let next=new["types"].get(typ).ok_or("existing type removal is not supported")?;
+        if def["extends"]!=next["extends"]{return Err("existing type ancestry cannot change".into());}
+    }
+    Ok(())
 }
