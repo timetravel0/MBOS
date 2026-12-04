@@ -206,9 +206,13 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     if op=="list"{
         let list=s.list()?;
         let mut visible=Vec::new();
+        // Candidates from this UID's own read grants, each still confirmed by `allowed`:
+        // linear in objects plus grants instead of objects times grants.
+        let readable:BTreeSet<&str>=p["grants"].as_array().into_iter().flatten()
+            .filter(|g|g["uid"].as_u64()==Some(u64::from(peer))&&g["op"]=="read").filter_map(|g|g["id"].as_str()).collect();
         for v in list.as_array().ok_or("invalid catalog")?{
             let Some(id)=v["id"].as_str().filter(|id|resource_id(id)) else{continue;};
-            if !admin&&!allowed(&p,peer,id,"read",generation){continue;}
+            if !(admin||readable.contains(id)&&allowed(&p,peer,id,"read",generation)){continue;}
             if admin||v["kind"]=="data"{visible.push(v.clone());}
             else{visible.push(json!({"id":id,"kind":v["kind"]}));}
         }
