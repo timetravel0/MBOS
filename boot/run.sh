@@ -24,10 +24,11 @@ web_port() {
     [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((10#$PORT >= 1024 && 10#$PORT <= 65535)) || { echo "Invalid web port"; exit 1; }
     NET=(-nic "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:$PORT-:8080")
 }
-if [[ ${MBOS_SECURE:-0} == 1 ]]; then
+# Default: secure runtime profile with its web gateway. MBOS_SECURE=0 boots the legacy v0.3 workspace.
+if [[ ${MBOS_SECURE:-1} == 1 ]]; then
     EXTRA="mbos.secure=1"
-    # Opt-in: the runtime web gateway, a non-root broker client, reachable only from host loopback.
-    if [[ ${MBOS_WEB:-0} == 1 ]]; then
+    # The runtime web gateway is a non-root broker client, reachable only from host loopback.
+    if [[ ${MBOS_WEB:-1} == 1 ]]; then
         web_port; EXTRA="$EXTRA mbos.web=1"
         echo "Secure runtime profile with web gateway: http://127.0.0.1:$PORT (console token required)"
     else
@@ -36,7 +37,7 @@ if [[ ${MBOS_SECURE:-0} == 1 ]]; then
 elif [[ ${MBOS_WEB:-1} == 1 ]]; then
     web_port
     EXTRA="mbos.web=1"
-    echo "Workspace URL: http://127.0.0.1:$PORT (console token required)"
+    echo "Legacy workspace (not secure): http://127.0.0.1:$PORT (console token required)"
 fi
 exec qemu-system-x86_64 -machine q35 -cpu max -m "${MBOS_RAM:-512}" -smp 2 -nographic -no-reboot "${NET[@]}" \
     -kernel vmlinuz -initrd initramfs.cpio.gz \

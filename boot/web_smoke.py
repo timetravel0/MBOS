@@ -4,7 +4,7 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
-    env=dict(os.environ,MBOS_WEB="1",MBOS_WEB_PORT=str(port),MBOS_DISK=str(pathlib.Path(tmp)/"disk.img"))
+    env=dict(os.environ,MBOS_WEB="1",MBOS_SECURE="0",MBOS_WEB_PORT=str(port),MBOS_DISK=str(pathlib.Path(tmp)/"disk.img"))
     p=subprocess.Popen(["bash","boot/run.sh"],cwd=ROOT,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     buf=b""
     try:

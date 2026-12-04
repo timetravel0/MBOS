@@ -15,6 +15,8 @@ sudo apt-get install qemu-system-x86 e2fsprogs
 bash boot/run.sh
 ```
 
+By default this boots the secure runtime profile with its web gateway (see [Runtime web gateway](#runtime-web-gateway-secure-profile-browser)). The commands below use the legacy v0.3 workspace: start it with `MBOS_SECURE=0 MBOS_WEB=0 bash boot/run.sh`.
+
 Expected console: `MBOS BOOT OK` and shell prompt. No networking is enabled. The runner creates a 128 MiB persistent data disk on first launch; it never formats an existing disk.
 
 ```sh
@@ -24,7 +26,7 @@ mbos put proof data 0 '{"value":271828}'
 mbos shutdown
 ```
 
-On the host run `bash boot/run.sh` again. In the guest run `mbos get proof`: expect revision 1 and value 271828. Exit with `mbos shutdown`. QEMU emergency exit: Ctrl-A then X (unclean shutdown). Use a fresh disk for first-run tests; set MBOS_DISK to another path on the host to isolate tests.
+On the host run `MBOS_SECURE=0 MBOS_WEB=0 bash boot/run.sh` again. In the guest run `mbos get proof`: expect revision 1 and value 271828. Exit with `mbos shutdown`. QEMU emergency exit: Ctrl-A then X (unclean shutdown). Use a fresh disk for first-run tests; set MBOS_DISK to another path on the host to isolate tests.
 
 ### Build and test from source (Ubuntu x86-64)
 
@@ -124,12 +126,12 @@ Download the boot artifact and extract all four files. On Ubuntu with QEMU and e
 
 ```sh
 sha256sum -c SHA256SUMS
-bash run.sh
+MBOS_SECURE=0 bash run.sh
 ```
 
-Open http://127.0.0.1:8080 on the host. Copy the temporary token printed after MBOS WEB READY in the guest console into the login dialog. Create a Data object called budget with amount 50, then a Document called report. Enable template mode and insert a live reference to budget.amount. Save, change budget to 60, and refresh the report preview. Create a baseline, inspect history and impact, and verify the journal. Shut down via the guest console using `mbos shutdown`.
+This is the legacy v0.3 workspace; plain `bash run.sh` boots the secure runtime page instead. Open http://127.0.0.1:8080 on the host. Copy the temporary token printed after MBOS WEB READY in the guest console into the login dialog. Create a Data object called budget with amount 50, then a Document called report. Enable template mode and insert a live reference to budget.amount. Save, change budget to 60, and refresh the report preview. Create a baseline, inspect history and impact, and verify the journal. Shut down via the guest console using `mbos shutdown`.
 
-The interface is a dependency-free responsive HTML/CSS/JS prototype served by the Rust core. The model API accepts only explicit operations and expected revisions. The browser never accesses SQLite or chooses its actor. One local actor, ephemeral 256-bit token, same-origin checks, bounded HTTP requests, no CORS, no LAN binding. HTTP is unencrypted and intended only for a trusted local host. Do not forward the port or expose it to the LAN. This is not production authentication; multiuser identities, sessions, TLS, rate limiting and authorization policies are future gates. For offline boot use `MBOS_WEB=0 bash run.sh`; change the local port with MBOS_WEB_PORT=8081.
+The interface is a dependency-free responsive HTML/CSS/JS prototype served by the Rust core. The model API accepts only explicit operations and expected revisions. The browser never accesses SQLite or chooses its actor. One local actor, ephemeral 256-bit token, same-origin checks, bounded HTTP requests, no CORS, no LAN binding. HTTP is unencrypted and intended only for a trusted local host. Do not forward the port or expose it to the LAN. This is not production authentication; multiuser identities, sessions, TLS, rate limiting and authorization policies are future gates. For offline boot use `MBOS_SECURE=0 MBOS_WEB=0 bash run.sh`; change the local port with MBOS_WEB_PORT=8081.
 
 Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected markers MBOS WEB GUEST SEMANTIC PASS (semantic context, reviewed import, live render, impact, trace, agent token denied writes) and MBOS WEB GUEST PASS. Host test of the agent token: `cargo test --locked --test web agent_token_is_read_and_preview_only`. Existing ModelFS and boot regression tests remain mandatory.
 
@@ -332,11 +334,11 @@ It does not establish a hardware secure boot chain. See ADR-0015.
 ## Secure guest profile
 
 ```sh
-MBOS_SECURE=1 bash boot/run.sh
+MBOS_WEB=0 bash boot/run.sh      # secure is the default profile
 ```
 
-Expected console marker: MBOS SECURE BOOT OK. No network interface or legacy
-web service in this mode. The console is a trusted root administrator, not an
+Expected console marker: MBOS SECURE BOOT OK. With `MBOS_WEB=0`: no network interface or legacy
+web service. The console is a trusted root administrator, not an
 authenticated graphical user session. Fresh dedicated store on the data disk.
 
 ```sh
@@ -405,7 +407,7 @@ client running as UID 61900: it never opens the database and sees only what `run
 grants to `uid:61900`.
 
 ```sh
-MBOS_SECURE=1 MBOS_WEB=1 bash boot/run.sh      # optional MBOS_WEB_PORT, default 8080
+bash boot/run.sh      # the default; optional MBOS_WEB_PORT, default 8080
 ```
 
 Open http://127.0.0.1:8080 on the host and paste the token printed after `MBOS WEB READY` on

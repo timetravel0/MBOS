@@ -9,7 +9,7 @@ import select
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def session(disk, commands):
-    env = dict(os.environ, MBOS_DISK=str(disk), MBOS_WEB="0")
+    env = dict(os.environ, MBOS_DISK=str(disk), MBOS_WEB="0", MBOS_SECURE="0")
     p = subprocess.Popen(["bash", "boot/run.sh"], cwd=ROOT, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)

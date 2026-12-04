@@ -196,3 +196,6 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## v0.4 criterion 1: denial-of-service bounds (T-08)
 - A UID with no connection in flight is always admitted: 9 UIDs holding 8 connections each no longer lock other users out.
 - Load measurement on 10,000 objects and 10,000 grants found `list` unanswered (over 10 s), `proposal-mine` at 5.3 s and root waiting over 10 s behind one UID's 8 `list` loops. Fixes: `Store::ids(prefix)`/`Store::rev(id)` instead of full catalog scans; the validated policy cached per revision; `list` linear; the journal queue serves root first, then one request per UID in turn. Asserted bounds in `MBOS BROKER LOAD PASS`.
+
+## Secure profile is the default boot
+- `bash run.sh` boots the secure runtime profile with its web gateway (`runtime.html`). `MBOS_WEB=0` keeps the console only; `MBOS_SECURE=0` boots the legacy v0.3 workspace (`index.html`). `boot/smoke.py` and `boot/web_smoke.py` pin `MBOS_SECURE=0`.
