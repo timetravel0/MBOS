@@ -13,7 +13,7 @@
 - Secure workspace: authenticated LAN mode with TLS, sessions, actor mapping and policy checks; no LAN exposure before these gates.
 - v0.2.3+: typed relationship graph, traceability, predictive impact, coverage and ontology registry.
 - Semantic import track: artifact ingestion, versioned ontology proposals, evidence-linked AI extraction, identity reconciliation, staged approval and atomic import; ASC-10 (Challenge Suite v0.3). Start deterministic fixtures before live AI and DOCX/PDF adapters.
-- v0.3: workspace editor and impact views. Static read-only file view (`render`) implemented early on branch `asot-core`; a live FUSE view with write-back through `put` is the next candidate.
+- v0.3: Semantic Operating Environment (integrated candidate): native ontology, reconciliation, trace, what-if, coverage and document import. Full ASC-10/live AI acceptance remains open. Static read-only file view (`render`) implemented early on branch `asot-core`; write-back remains a future candidate.
 - v0.4: constrained executable behavior and reconciliation.
 - v0.5: agent adapters, provenance and approval boundaries.
 - v0.6: independent x86-64 kernel research track, staged conformance against Linux-backed model services; see ADR-0009.

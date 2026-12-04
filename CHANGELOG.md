@@ -78,3 +78,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Single inheritance, stable ancestry, bounded historical graph and typed property references.
 - Deterministic atomic import preview/approval, immutable text artifact and plan receipt, source anchor checks, stale-head and replay protection.
 - Optional local Ollama proposal adapter, JSON workspace import and deterministic end-to-end acceptance. Live AI and document format adapters remain unverified/unimplemented.
+
+## v0.3 integrated candidate
+- Native domain ontology starter, exact semantic identities, reconciliation review, snapshot-bound what-if and evidence coverage.
+- Host document adapters and original artifact preservation; Workspace analysis actions, deterministic acceptance fixtures.
+- Live AI, full browser/guest scenario and advanced semantic gates remain open.

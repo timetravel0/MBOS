@@ -228,6 +228,53 @@ the complete proposal before approval. No PDF/DOCX/OCR, general OWL reasoning,
 automatic cross-ontology equivalence, semantic coverage or predictive rules
 are claimed. CI and live AI evaluation are separate; no live AI evaluated yet.
 
+## v0.3 Semantic Operating Environment — integrated candidate
+
+Install the native starter ontology (one namespace, not independent interoperable
+OWL packages):
+
+```sh
+cargo build --locked
+DB=$(mktemp -d)/semantic.db
+target/debug/mbos "$DB" ontology native 0 examples/ontology/native.json
+target/debug/mbos "$DB" ontologies
+cargo test --locked --test v03 --test semantic --test ontology
+python3 tools/test_document_extract.py
+```
+
+The host planner now accepts TXT, Markdown, DOCX, XLSX and text PDF (PDF requires
+pdftotext from poppler-utils). It preserves original bytes in a bounded immutable
+artifact and produces canonical extracted text with paragraph/page/cell labels.
+DOCX body only, XLSX raw worksheet names and values/formula text, PDF text layer
+only; no OCR, layout fidelity, embedded objects, formula evaluation or complete
+document semantics. Original max 8 MiB, extracted text max 1 MiB, web API plan
+size remains 64 KiB: larger plans use CLI. Optional local Ollama planner:
+
+```sh
+python3 tools/semantic_planner.py "$DB" input.docx plan.json --model YOUR_LOCAL_MODEL
+target/debug/mbos "$DB" reconcile plan.json
+target/debug/mbos "$DB" import-preview plan.json
+# Review all source anchors and changes; copy exact approval hash.
+target/debug/mbos "$DB" import-commit plan.json APPROVAL_HASH
+target/debug/mbos "$DB" trace DOCUMENT_ID
+target/debug/mbos "$DB" verify
+```
+
+New commands what-if ID EXPECTED PAYLOAD.json, coverage RULE.json [BASELINE],
+reconcile PLAN.json. Coverage rule is an explicit ontology/subject_type/relation
+triple; evidence properties subject_id, subject_rev, result are evaluated against
+the selected revision. What-if validates a proposed write then rolls back and
+reports field changes, conservative transitive dependencies and schema migration
+review. It does not predict physical effects. Stable identity constraints are
+optional per concrete type, exact keys, immutable values; fuzzy matching and
+cross-ontology equivalence remain review tasks. JSON Workspace actions expose
+these operations; no full graphical ontology designer or in-guest AI yet.
+
+This is an integrated candidate, not a passed v0.3 release. Full 10-document
+live-AI evaluation, multi-authority authentication, general ontology reasoner,
+durable revalidation workflow, ontology package composition, source-format
+fidelity and browser/guest end-to-end semantic acceptance remain gates.
+
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)
 - [Architecture](docs/ARCHITECTURE.md)

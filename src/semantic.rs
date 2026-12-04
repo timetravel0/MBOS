@@ -7,7 +7,7 @@ use sha2::{Digest,Sha256};
 
 fn hash(text:&str)->String{Sha256::digest(text.as_bytes()).iter().map(|b|format!("{b:02x}")).collect()}
 fn string<'a>(v:&'a Value,k:&str)->Result<&'a str>{v[k].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("missing {k}").into())}
-fn rows(c:&Connection,baseline:Option<&str>)->Result<BTreeMap<String,i64>>{
+pub(crate) fn rows(c:&Connection,baseline:Option<&str>)->Result<BTreeMap<String,i64>>{
     if let Some(b)=baseline{
         let raw:String=c.query_row("SELECT manifest FROM baselines WHERE name=?",[b],|r|r.get(0))?;
         return Ok(serde_json::from_str(&raw)?);
@@ -16,7 +16,7 @@ fn rows(c:&Connection,baseline:Option<&str>)->Result<BTreeMap<String,i64>>{
     let r=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
     Ok(r.collect::<std::result::Result<_,_>>()?)
 }
-fn payload(c:&Connection,id:&str,rev:i64)->Result<(String,Value,String)>{
+pub(crate) fn payload(c:&Connection,id:&str,rev:i64)->Result<(String,Value,String)>{
     let (k,p,a):(String,String,String)=c.query_row("SELECT kind,payload,authority FROM revisions WHERE id=? AND rev=?",params![id,rev],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     Ok((k,serde_json::from_str(&p)?,a))
 }
@@ -49,7 +49,8 @@ pub(crate) fn trace(c:&Connection,id:&str,baseline:Option<&str>,limit:usize)->Re
         let (kind,p,_)=payload(&tx,&src,rev)?;
         let mut links:Vec<(&str,&str,Option<i64>,&str)>=crate::doc_refs(&kind,&p).into_iter().map(|(t,f,r)|(t,f,r,"field")).collect();
         links.extend(crate::ontology::edges(&kind,&p).into_iter().map(|(t,f,r)|(t,f,r,"semantic")));
-        if kind=="instance"{links.push((string(&p,"ontology")?,"conforms_to",p["ontology_rev"].as_i64(),"schema"));}
+        if kind=="document"{if let Some(a)=p["source_artifact"].as_str(){links.push((a,"source",Some(1),"provenance"));}}
+        if kind=="import_receipt"{for r in p["revisions"].as_array().into_iter().flatten(){links.push((string(r,"id")?,"imported",r["rev"].as_i64(),"provenance"));}}
         for (target,label,pin,edge_kind) in links{
             let target_rev=pin.or_else(||manifest.get(target).copied()).ok_or("trace target absent")?;
             if pin.is_some(){pending.push_back((target.to_owned(),target_rev));}
@@ -85,21 +86,23 @@ pub(crate) fn trace(c:&Connection,id:&str,baseline:Option<&str>,limit:usize)->Re
 /// bytes. This first contract supports text, not PDF layout or inferred facts.
 pub(crate) fn import(c:&mut Connection,plan:&Value,actor:&str,approve:Option<&str>)->Result<Value>{
     if plan["contract"]!="mbos.semantic.v1"{return Err("unknown import contract".into());}
-    if plan["unresolved"].as_array().ok_or("unresolved array required")?.len()>0{return Err("unresolved import issues require review".into());}
+    if !plan["unresolved"].as_array().ok_or("unresolved array required")?.is_empty(){return Err("unresolved import issues require review".into());}
     let source=string(plan,"source")?;
     if source.len()>1024*1024{return Err("source exceeds 1 MiB".into());}
     let source_hash=hash(source);
+    let original=plan.get("original");
+    if let Some(o)=original{validate_original(o)?;}
     if plan["source_hash"]!=source_hash{return Err("source hash mismatch".into());}
     string(plan,"planner")?;
     let operations=plan["operations"].as_array().ok_or("operations array required")?;
-    if operations.is_empty()||operations.len()>1000{return Err("invalid operation count".into());}
+    if operations.len()>1000{return Err("invalid operation count".into());}
     let document=string(plan,"document_id")?;check_id(document)?;
     let template=string(plan,"template")?;
     let mut doc=template_payload(template)?;
     let plan_hash=digest_of(&json!({"plan":plan,"actor":actor}));
     if approve.is_some_and(|h|h!=plan_hash){return Err("approval hash mismatch".into());}
     let receipt=format!("import-{plan_hash}");
-    let artifact=format!("source-{source_hash}");
+    let artifact=format!("source-{}",original.and_then(|o|o["sha256"].as_str()).unwrap_or(&source_hash));
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing:Option<String>=tx.query_row("SELECT payload FROM revisions WHERE id=? AND kind='import_receipt' ORDER BY rev DESC LIMIT 1",[&receipt],|r|r.get(0)).optional()?;
     if let Some(raw)=existing{
@@ -107,6 +110,9 @@ pub(crate) fn import(c:&mut Connection,plan:&Value,actor:&str,approve:Option<&st
         if v["plan_hash"]!=plan_hash||v["source_hash"]!=source_hash||v["actor"]!=actor||v["plan"]!=*plan{return Err("receipt collision".into());}
         return Ok(json!({"status":"already_imported","plan_hash":plan_hash,"receipt":receipt}));
     }
+    let mut receipts=tx.prepare("SELECT payload FROM revisions WHERE kind='import_receipt'")?;
+    let prior=receipts.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;drop(receipts);
+    for raw in prior{let p:Value=serde_json::from_str(&raw)?;if p["source_hash"]==source_hash&&p["plan"]["document_id"]==document&&p["plan"].get("original")==original{return Err("source already imported for this document; reuse existing document".into());}}
     if plan["head"]!=head(&tx)?{return Err("stale import plan".into());}
     let mut ids=BTreeSet::new();
     let mut revisions=Vec::new();
@@ -123,8 +129,8 @@ pub(crate) fn import(c:&mut Connection,plan:&Value,actor:&str,approve:Option<&st
     let old_artifact:Option<String>=tx.query_row("SELECT payload FROM revisions WHERE id=? AND rev=1 AND kind='artifact'",[&artifact],|r|r.get(0)).optional()?;
     if let Some(raw)=old_artifact{
         let v:Value=serde_json::from_str(&raw)?;
-        if v["sha256"]!=source_hash||v["text"]!=source{return Err("artifact collision".into());}
-    }else{write(&artifact,"artifact",0,json!({"sha256":source_hash,"text":source,"media_type":"text/plain"}))?;}
+        if v["sha256"]!=source_hash||v["text"]!=source||v.get("original")!=original{return Err("artifact collision".into());}
+    }else{let mut a=json!({"sha256":source_hash,"text":source,"media_type":"text/plain"});if let Some(o)=original{a["original"]=o.clone();}write(&artifact,"artifact",0,a)?;}
     for op in operations{
         let id=string(op,"id")?;let kind=string(op,"kind")?;
         if !matches!(kind,"ontology"|"instance")||id.starts_with("source-")||id.starts_with("import-")||id==document||!ids.insert(id){return Err("invalid or duplicate import operation".into());}
@@ -162,4 +168,26 @@ pub(crate) fn import(c:&mut Connection,plan:&Value,actor:&str,approve:Option<&st
     let result=json!({"status":if approve.is_some(){"committed"}else{"preview"},"plan_hash":plan_hash,"receipt":receipt,"source":artifact,"document_rev":doc_rev,"revisions":revisions});
     if approve.is_some(){tx.commit()?;}else{tx.rollback()?;}
     Ok(result)
+}
+
+pub(crate) fn validate_artifact(v:&Value)->Result<()>{
+    let source=string(v,"text")?;
+    if v["sha256"]!=hash(source){return Err("artifact text digest mismatch".into());}
+    if let Some(o)=v.get("original"){validate_original(o)?;}
+    Ok(())
+}
+pub(crate) fn validate_receipt(v:&Value)->Result<()>{
+    let actor=string(v,"actor")?;
+    if v["plan_hash"]!=digest_of(&json!({"plan":v["plan"],"actor":actor})){return Err("receipt plan digest mismatch".into());}
+    if v["source_hash"]!=v["plan"]["source_hash"]{return Err("receipt source mismatch".into());}
+    Ok(())
+}
+
+fn validate_original(v:&Value)->Result<()>{
+    let hex=string(v,"hex")?;
+    if hex.len()>16*1024*1024||hex.len()%2!=0||!hex.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid original bytes or size".into());}
+    let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16)).collect::<std::result::Result<Vec<_>,_>>()?;
+    let digest=Sha256::digest(&bytes).iter().map(|b|format!("{b:02x}")).collect::<String>();
+    if v["sha256"]!=digest{return Err("original digest mismatch".into());}
+    string(v,"media_type")?;Ok(())
 }

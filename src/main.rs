@@ -17,6 +17,9 @@ fn run()->Result<()> {
     let output=match arg(1)? {
         "fs-list"=>{for name in store.model_files()?{println!("{name}");}return Ok(());}
         "fs-read"=>{print!("{}",store.model_file(arg(2)?)?);return Ok(());}
+        "what-if"=>store.what_if(arg(2)?,arg(3)?.parse()?,serde_json::from_str(&std::fs::read_to_string(arg(4)?)?)?,actor)?,
+        "coverage"=>store.coverage(&serde_json::from_str(&std::fs::read_to_string(arg(2)?)?)?,a.get(3).map(String::as_str))?,
+        "reconcile"=>store.reconcile(&serde_json::from_str(&std::fs::read_to_string(arg(2)?)?)?)?,
         "semantic-context"=>store.semantic_context()?,
         "trace"=>store.trace(arg(2)?,a.get(3).map(String::as_str),1000)?,
         "import-preview"|"import-commit"=>{let p:Value=serde_json::from_str(&std::fs::read_to_string(arg(2)?)?)?;store.semantic_import(&p,actor,if arg(1)?=="import-commit"{Some(arg(3)?)}else{None})?},

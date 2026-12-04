@@ -7,6 +7,7 @@
 pub mod model_api;
 pub mod ontology;
 pub mod semantic;
+pub mod analysis;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -113,6 +114,9 @@ impl Store {
         Ok(body)
     }
 
+    pub fn what_if(&mut self,id:&str,expected:i64,value:Value,actor:&str)->Result<Value>{analysis::what_if(&mut self.0,id,expected,value,actor)}
+    pub fn coverage(&self,rule:&Value,baseline:Option<&str>)->Result<Value>{analysis::coverage(&self.0,rule,baseline)}
+    pub fn reconcile(&self,plan:&Value)->Result<Value>{analysis::reconcile(&self.0,plan)}
     pub fn semantic_context(&self) -> Result<Value> { semantic::context(&self.0) }
     pub fn trace(&self,id:&str,baseline:Option<&str>,limit:usize)->Result<Value>{semantic::trace(&self.0,id,baseline,limit)}
     pub fn semantic_import(&mut self,plan:&Value,actor:&str,approve:Option<&str>)->Result<Value>{semantic::import(&mut self.0,plan,actor,approve)}
@@ -412,7 +416,7 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
             if matches!(kind,"artifact"|"import_receipt") && previous.is_some(){return Err("immutable import record".into());}
             if kind=="instance" {
                 let old=previous.as_ref().map(|p|serde_json::from_str::<Value>(&p.3)).transpose()?;
-                ontology::validate_instance(tx,payload,old.as_ref())?;
+                ontology::validate_instance(tx,id,payload,old.as_ref())?;
             }
             for (target, field, pin) in doc_refs(kind, payload) {
                 let raw: String = tx
@@ -559,7 +563,8 @@ fn validate(kind: &str, value: &Value) -> Result<()> {
     match kind {
         "data" | "instance" if value.is_object() => Ok(()),
         "ontology" => ontology::validate_ontology(value),
-        "artifact" | "import_receipt" if value.is_object() => Ok(()),
+        "artifact" => semantic::validate_artifact(value),
+        "import_receipt" => semantic::validate_receipt(value),
         "document" if value["text"].is_string() && value["refs"].is_array() => {
             if value["template"]==json!(true) && template_payload(value["text"].as_str().ok_or("invalid template text")?)?["refs"]!=value["refs"] {return Err("template refs must match tokens".into());}
             for r in value["refs"].as_array().into_iter().flatten() {

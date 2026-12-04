@@ -5,6 +5,9 @@ pub fn dispatch(s:&mut Store,p:&Value,actor:&str)->Result<Value>{
     let str_arg=|key:&str|p[key].as_str().ok_or_else(||format!("Missing {key}"));
     let rev=||p["expected"].as_i64().ok_or("Missing expected revision");
     Ok(match str_arg("op")?{
+        "what-if"=>s.what_if(str_arg("id")?,rev()?,p["payload"].clone(),actor)?,
+        "coverage"=>s.coverage(&p["rule"],p["baseline"].as_str())?,
+        "reconcile"=>s.reconcile(&p["plan"])?,
         "semantic-context"=>s.semantic_context()?,
         "trace"=>s.trace(str_arg("id")?,p["baseline"].as_str(),1000)?,
         "import-preview"=>s.semantic_import(&p["plan"],actor,None)?,

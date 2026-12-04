@@ -57,11 +57,11 @@ pub fn validate_ontology(v:&Value)->Result<()>{
     if types.is_empty(){return Err("ontology requires at least one type".into());}
     for (n,t) in types{
         check_id(n)?;
-        keys(object(t,"type")?,&["properties","extends"])?;
+        keys(object(t,"type")?,&["properties","extends","identity"])?;
         if !t["extends"].is_null(){name(&t["extends"])?;}
         for (p,rule) in object(&t["properties"],"properties")?{check_id(p)?;property(rule)?;}
     }
-    for n in types.keys(){effective(v,n)?;}
+    for (n,t) in types{let props=effective(v,n)?;if let Some(keys)=t.get("identity"){let keys=keys.as_array().ok_or("identity must be array")?;if keys.is_empty(){return Err("identity cannot be empty".into());}let mut seen=BTreeSet::new();for k in keys{let key=name(k)?;if !seen.insert(key)||props.get(key).is_none_or(|r|r["required"]!=true){return Err("identity requires distinct required properties".into());}}}}
     for (n,r) in object(&v["relations"],"relations")?{
         check_id(n)?;
         keys(object(r,"relation")?,&["from","to","min","max"])?;
@@ -76,7 +76,7 @@ fn load(c:&Connection,id:&str,rev:Option<i64>,kind:&str)->Result<(i64,Value)>{
     if k!=kind{return Err("semantic reference kind mismatch".into());}
     Ok((n,serde_json::from_str(&raw)?))
 }
-pub(crate) fn validate_instance(c:&Connection,v:&Value,previous:Option<&Value>)->Result<()>{
+pub(crate) fn validate_instance(c:&Connection,id:&str,v:&Value,previous:Option<&Value>)->Result<()>{
     keys(object(v,"instance")?,&["ontology","ontology_rev","type","properties","relations"])?;
     let ontology=name(&v["ontology"])?;
     let rev=v["ontology_rev"].as_i64().filter(|n|*n>0).ok_or("ontology revision required")?;
@@ -97,6 +97,12 @@ pub(crate) fn validate_instance(c:&Connection,v:&Value,previous:Option<&Value>)-
         }
     }
     for (k,r) in &rules{if r["required"]==true&&!props.contains_key(k){return Err(format!("required property missing: {k}").into());}}
+    if let Some(keys)=schema["types"][typ]["identity"].as_array(){
+        if let Some(old)=previous{for k in keys{let k=name(k)?;if old["properties"][k]!=v["properties"][k]{return Err("identity property is immutable".into());}}}
+        let mut q=c.prepare("SELECT r.id,r.payload FROM revisions r WHERE r.kind='instance' AND r.rev=(SELECT MAX(rev) FROM revisions WHERE id=r.id) AND r.id<>?")?;
+        let rows=q.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
+        for row in rows{let (other,raw)=row?;let p:Value=serde_json::from_str(&raw)?;if p["ontology"]==ontology&&p["type"]==typ&&keys.iter().all(|k|k.as_str().is_some_and(|k|p["properties"][k]==v["properties"][k])){return Err(format!("duplicate semantic identity: {other}").into());}}
+    }
     let relations=v["relations"].as_array().ok_or("relations must be array")?;
     let rules=object(&schema["relations"],"relations")?;
     let mut seen=BTreeSet::new();
@@ -156,6 +162,7 @@ fn effective(schema:&Value,typ:&str)->Result<Map<String,Value>>{
 pub(crate) fn evolution(old:&Value,new:&Value)->Result<()>{
     for (typ,def) in object(&old["types"],"types")?{
         let next=new["types"].get(typ).ok_or("existing type removal is not supported")?;
+        if def["identity"]!=next["identity"]{return Err("existing identity definition cannot change".into());}
         if def["extends"]!=next["extends"]{return Err("existing type ancestry cannot change".into());}
     }
     Ok(())
