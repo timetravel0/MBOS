@@ -172,10 +172,20 @@ def main():
                 seen=web("service-observe")["result"]
                 assert seen["D"]["observed"]=="running" and seen["A"]["observed"]=="stopped",seen
                 project=web("read",id="project")["result"]
-                assert web("proposal-submit",id="project",expected=project["rev"],payload={"budget":1})["ok"]
+                submitted=web("proposal-submit",id="project",expected=project["rev"],payload={"budget":1})["result"]["proposal"]
+                mine=web("proposal-mine")["result"]
+                assert [(m["proposal"],m["status"]) for m in mine]==[(submitted,"pending")],mine
+                assert all(m["proposal"]!=submitted for m in as_uid(61001,sock,db,{"op":"proposal-mine"})["response"]["result"]) # only one's own
+                hist=web("history",id="project")["result"]
+                assert hist[-1]["rev"]==project["rev"] and hist[-1]["payload"]==project["payload"] and "actor" in hist[-1],hist
+                assert not web("history",id="secret")["ok"] # no read grant
                 for op,kw in (("write",dict(id="project",expected=project["rev"],payload={"budget":2})),("service-reconcile",{}),("service-config-preview",dict(id="C",expected=2,payload={"memory_mib":1})),("policy",{}),("proposal-approve",{}),("read",dict(id="runtime-services")),("model-admin",dict(request={"op":"verify"}))):
                     assert not web(op,**kw)["ok"],op
                 assert request(sock,{"op":"read","id":"project"})["result"]["rev"]==project["rev"] # nothing written
+                review=request(sock,{"op":"proposal-review","proposal":submitted})["result"]
+                assert request(sock,{"op":"proposal-approve","proposal":submitted,"head":review["head"]})["ok"]
+                assert web("proposal-mine")["result"][0]["status"]=="committed"
+                assert web("history",id="project")["result"][-1]["payload"]["budget"]==1
                 print("MBOS RUNTIME WEB GATEWAY PASS")
             finally:
                 gw.terminate();gw.wait(timeout=5)

@@ -158,6 +158,20 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         if !admin&&!(op=="service-observe"&&allowed(&p,peer,SERVICES_VIEW,"read",generation)){return Err("denied".into());}
         return services.dispatch(s,op,req);
     }
+    if op=="proposal-mine"{
+        // A principal's own proposals and their status, as proposal-review would judge them.
+        let mut out=Vec::new();
+        for x in s.list()?.as_array().ok_or("invalid catalog")?{
+            let Some(hash)=x["id"].as_str().and_then(|i|i.strip_prefix("runtime-proposal-")) else{continue;};
+            let (_,_,r)=s.get(&format!("runtime-proposal-{hash}"),None)?;
+            if r["uid"].as_u64()!=Some(u64::from(peer)){continue;}
+            let target=r["target"].as_str().ok_or("invalid proposal")?;
+            let status=if s.history(target)?.iter().any(|h|h["payload"]["_runtime_proposal"]==hash){"committed"}
+                else if s.get(target,None)?.0!=r["expected"].as_i64().unwrap_or(-1)||r["policy_generation"]!=json!(generation){"stale"}else{"pending"};
+            out.push(json!({"proposal":hash,"target":target,"expected":r["expected"],"status":status}));
+        }
+        return Ok(json!(out));
+    }
     if matches!(op,"proposal-submit"|"proposal-review"|"proposal-approve"){
         return proposal(s,&p,generation,peer,op,req);
     }
@@ -189,6 +203,15 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     }
     let id=req["id"].as_str().filter(|x|resource_id(x)).ok_or("denied")?;
     match op{
+        "history"=>{
+            // Read grant on the object covers its own past revisions. Document text is omitted:
+            // raw templates can name objects this principal cannot read.
+            if !admin&&!allowed(&p,peer,id,"read",generation){return Err("denied".into());}
+            Ok(json!(s.history(id)?.iter().map(|r|{
+                let shown=matches!(r["kind"].as_str(),Some("data"|"instance"));
+                json!({"rev":r["rev"],"actor":r["actor"],"ts":r["ts"],"kind":r["kind"],"payload":if shown{r["payload"].clone()}else{Value::Null}})
+            }).collect::<Vec<_>>()))
+        }
         "semantic-read"=>{
             if !admin&&!allowed(&p,peer,id,"read",generation){return Err("denied".into());}
             let (rev,kind,v)=s.get(id,None)?;

@@ -378,7 +378,8 @@ mbos runtime '{"op":"policy-replace","expected":1,"policy":{"grants":[
 
 `runtime-services` + `read` allows observing services (desired and observed state from the
 journal) and nothing else. The page shows services (refreshed every 2 s), the gateway's
-capabilities, readable objects and documents, and submits proposals; approval stays on the
+capabilities, readable objects and documents with their history (values for data, revision/author/time
+only for documents), submits proposals and shows their status (pending, stale, committed); approval stays on the
 console (`proposal-review`, `proposal-approve`). Single principal for everyone using the page: no per-user sessions, no TLS, no
 LAN (v0.4.x).
 

@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory() as d:
         command(p,"mbos runtime '{\"op\":\"policy-replace\",\"expected\":%d,\"policy\":{\"grants\":[{\"uid\":61900,\"id\":\"proof\",\"op\":\"read\"},{\"uid\":61900,\"id\":\"runtime-services\",\"op\":\"read\"}]}}'"%gen,b'"ok": true')
         assert web("read",id="proof")["result"]["payload"]=={"value":271828}
         assert web("service-observe")["ok"]
+        assert web("history",id="proof")["result"][0]["payload"]=={"value":271828}
+        assert web("proposal-mine")["result"]==[]
         assert not web("write",id="proof",expected=1,payload={"value":1})["ok"]
         p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
         print("MBOS SECURE WEB GATEWAY PASS")

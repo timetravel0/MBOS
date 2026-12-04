@@ -22,6 +22,7 @@ pre{white-space:pre-wrap;background:#f1f3f6;padding:8px;border-radius:6px;min-he
 <section><h2>Propose a change</h2><p>Approval stays on the administrator console.</p>
 <input id="pid" placeholder="object id"><input id="pexp" placeholder="expected revision" inputmode="numeric">
 <textarea id="pbody" rows="3" placeholder='data: {"value":1} · document: new text'></textarea><button id="propose">Submit proposal</button><pre id="presult"></pre></section>
+<section><h2>My proposals</h2><table><thead><tr><th>Object</th><th>Based on rev</th><th>Status</th></tr></thead><tbody id="proposals"></tbody></table></section>
 </main>
 <script>
 let token="";const $=id=>document.getElementById(id);
@@ -37,10 +38,12 @@ async function services(){
 async function load(){
   const me=await call("identity");$("who").textContent="uid "+me.uid+" (policy generation "+me.policy_generation+")";
   rows($("caps"),(await call("my-capabilities")).map(g=>[text("td",g.op),text("td",g.id)]));
-  rows($("objects"),(await call("list")).map(o=>{const b=text("button","open");b.onclick=()=>open(o.id,o.kind);return [text("td",o.id),text("td",o.kind),(()=>{const td=document.createElement("td");td.append(b);return td})()]}));
-  await services()}
+  rows($("objects"),(await call("list")).map(o=>{const td=document.createElement("td"),b=text("button","open"),h=text("button","history");b.onclick=()=>open(o.id,o.kind);h.onclick=()=>history(o.id);td.append(b," ",h);return [text("td",o.id),text("td",o.kind),td]}));
+  await services();await proposals()}
+async function proposals(){try{rows($("proposals"),(await call("proposal-mine")).map(p=>[text("td",p.target),text("td",p.expected),text("td",p.status,p.status==="committed"?"running":p.status==="stale"?"failed":"blocked")]))}catch(e){}}
+async function history(id){try{$("object").textContent=(await call("history",{id})).map(r=>`rev ${r.rev} · ${r.actor} · ${new Date(r.ts).toLocaleString()}`+(r.payload?" · "+JSON.stringify(r.payload):"")).join("\n")}catch(e){$("object").textContent=e.message}}
 async function open(id,kind){try{const v=kind==="document"?(await call("render",{id})).text:JSON.stringify(await call("read",{id}),null,2);$("object").textContent=v}catch(e){$("object").textContent=e.message}}
-$("connect").onclick=async()=>{token=$("token").value.trim();try{await load();$("login").classList.add("hidden");$("app").classList.remove("hidden");setInterval(services,2000)}catch(e){alert(e.message)}};
+$("connect").onclick=async()=>{token=$("token").value.trim();try{await load();$("login").classList.add("hidden");$("app").classList.remove("hidden");setInterval(()=>{services();proposals()},2000)}catch(e){alert(e.message)}};
 $("propose").onclick=async()=>{const id=$("pid").value.trim(),expected=Number($("pexp").value),body=$("pbody").value;let args={id,expected};
   try{args.payload=JSON.parse(body)}catch{args.text=body}
   try{$("presult").textContent=JSON.stringify(await call("proposal-submit",args),null,2)}catch(e){$("presult").textContent=e.message}};
