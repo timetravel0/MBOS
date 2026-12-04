@@ -226,7 +226,7 @@ impl Store {
             )?;
             let (file, body) = if kind == "document" {
                 let doc = resolve_in(tx, id, baseline)?;
-                let mut md = format!("{}\n\n", doc["text"].as_str().unwrap_or_default());
+                let mut md = format!("{}\n\n", doc["rendered"].as_str().or_else(||doc["text"].as_str()).unwrap_or_default());
                 for r in doc["resolved"].as_array().into_iter().flatten() {
                     md += &format!("- `{}.{}` = {} (revision {})\n", r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["value"], r["rev"]);
                 }
@@ -302,7 +302,11 @@ fn resolve_in(tx: &Connection, id: &str, baseline: Option<&str>) -> Result<Value
             let p: Value = serde_json::from_str(&raw)?;
             values.push(json!({"id": target, "field": field, "rev": rev, "value": p[field]}));
         }
-        Ok(json!({"text": doc["text"], "resolved": values}))
+        let mut result=json!({"text": doc["text"], "resolved": values});
+        if doc["template"]==json!(true) {
+            result["rendered"]=json!(interpolate(doc["text"].as_str().ok_or("invalid template text")?, &doc, &values)?);
+        }
+        Ok(result)
 }
 
 /// Validate one journal record against current projections, append it to the journal and
@@ -444,10 +448,63 @@ pub fn digest_of(record: &Value) -> String {
     Sha256::digest(r.to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Parse explicit {{object:field}} or {{object:field@revision}} tokens.
+pub fn template_payload(text: &str) -> Result<Value> {
+    let mut refs=Vec::new();
+    for (_,token) in template_tokens(text)? {
+        let (target,field)=token.split_once(':').ok_or("template token requires object:field")?;
+        check_id(target)?;
+        let (field,pin)=match field.split_once('@') {
+            Some((f,n))=>(f,Some(n.parse::<i64>()?)),
+            None=>(field,None),
+        };
+        if field.is_empty() || !field.chars().all(|c|c.is_ascii_alphanumeric() || matches!(c,'_'|'-'|'.')) || pin.is_some_and(|n|n<=0) {
+            return Err("invalid template field or revision".into());
+        }
+        let reference=json!({"id":target,"field":field,"rev":pin});
+        if !refs.contains(&reference){refs.push(reference);}
+    }
+    Ok(json!({"text":text,"refs":refs,"template":true}))
+}
+
+fn template_tokens(text:&str)->Result<Vec<(std::ops::Range<usize>, &str)>> {
+    let mut out=Vec::new();
+    let mut offset=0;
+    while let Some(i)=text[offset..].find("{{") {
+        let start=offset+i;
+        let body=start+2;
+        let end=body+text[body..].find("}}").ok_or("unclosed template token")?;
+        let token=&text[body..end];
+        if token.contains('{') || token.contains('}') {return Err("nested template token".into());}
+        out.push((start..end+2,token));
+        offset=end+2;
+    }
+    Ok(out)
+}
+
+fn interpolate(text:&str,doc:&Value,values:&[Value])->Result<String> {
+    let mut result=String::new();
+    let mut offset=0;
+    for (range,token) in template_tokens(text)? {
+        let (id,field)=token.split_once(':').ok_or("invalid template token")?;
+        let (field,pin)=match field.split_once('@'){
+            Some((f,n))=>(f,Some(n.parse::<i64>()?)),None=>(field,None),
+        };
+        let index=doc["refs"].as_array().ok_or("missing refs")?.iter().position(|r|r["id"]==id && r["field"]==field && r["rev"].as_i64()==pin).ok_or("template reference missing")?;
+        let value=&values.get(index).ok_or("unresolved template reference")?["value"];
+        result.push_str(&text[offset..range.start]);
+        if let Some(s)=value.as_str(){result.push_str(s);}else{result.push_str(&value.to_string());}
+        offset=range.end;
+    }
+    result.push_str(&text[offset..]);
+    Ok(result)
+}
+
 fn validate(kind: &str, value: &Value) -> Result<()> {
     match kind {
         "data" if value.is_object() => Ok(()),
         "document" if value["text"].is_string() && value["refs"].is_array() => {
+            if value["template"]==json!(true) && template_payload(value["text"].as_str().ok_or("invalid template text")?)?["refs"]!=value["refs"] {return Err("template refs must match tokens".into());}
             for r in value["refs"].as_array().into_iter().flatten() {
                 let pin_ok = r["rev"].is_null() || r["rev"].as_i64().is_some_and(|n| n > 0);
                 if r["id"].as_str().is_none_or(str::is_empty) || !r["field"].is_string() || !pin_ok {

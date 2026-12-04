@@ -5,7 +5,7 @@ fn run()->Result<()> {
     let a:Vec<String>=std::env::args().skip(1).collect();
     let arg=|i:usize| a.get(i).map(String::as_str).ok_or("missing argument");
     if a.is_empty() || matches!(a.first().map(String::as_str),Some("--help"|"help")) {
-        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay. See README for arguments.");
+        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay. See README for arguments.");
         return Ok(());
     }
     let mut store=Store::open(arg(0)?)?;
@@ -28,11 +28,24 @@ fn run()->Result<()> {
             payload[field]=value;
             json!(store.put(id,&kind,rev,payload,actor)?)
         }
+        "template"=>json!(store.put(arg(2)?,"document",0,mbos::template_payload(arg(3)?)?,actor)?),
+        "edit-template"=>{
+            let id=arg(2)?;
+            let (rev,kind,payload)=store.get(id,None)?;
+            if kind!="document" || payload["template"]!=json!(true){return Err("edit-template requires a template document".into());}
+            json!(store.put(id,&kind,rev,mbos::template_payload(arg(3)?)?,actor)?)
+        }
+        "read"=>{
+            let doc=store.resolve_at(arg(2)?,a.get(3).map(String::as_str))?;
+            println!("{}",doc["rendered"].as_str().or_else(||doc["text"].as_str()).ok_or("missing text")?);
+            return Ok(());
+        }
         "document"=>json!(store.put(arg(2)?,"document",0,json!({"text":arg(3)?,"refs":[]}),actor)?),
         "link"=>{
             let id=arg(2)?;
             let (rev,kind,mut payload)=store.get(id,None)?;
             if kind!="document"{return Err("link requires a document".into());}
+            if payload["template"]==json!(true){return Err("use edit-template to change template references".into());}
             let pin=match a.get(5).map(String::as_str){None|Some("live")=>None,Some(n)=>Some(n.parse::<i64>()?)};
             let reference=json!({"id":arg(3)?,"field":arg(4)?,"rev":pin});
             let refs=payload["refs"].as_array_mut().ok_or("invalid document")?;
@@ -44,6 +57,7 @@ fn run()->Result<()> {
             let id=arg(2)?;
             let (rev,kind,mut payload)=store.get(id,None)?;
             if kind!="document"{return Err("text requires a document".into());}
+            if payload["template"]==json!(true){return Err("use edit-template".into());}
             payload["text"]=json!(arg(3)?);
             json!(store.put(id,&kind,rev,payload,actor)?)
         }

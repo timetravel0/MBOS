@@ -49,3 +49,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Single-snapshot render and verify; compare journal digest column during replay; reject nonempty replay projections.
 - Guided workspace menu, status and verified journal backup on guest disk.
 - Host and guest verification pending. No schema change.
+
+## Step 7 — Model-native text (candidate)
+- Explicit live and pinned inline tokens; derived references and atomic validation through journal apply.
+- Plain-text read, guided template editing and rendered Markdown; host and guest acceptance tests.
+- Schema unchanged; older binaries must not edit template workspaces. CI pending.

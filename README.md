@@ -72,13 +72,33 @@ Expected: report shows 60000, contract 50000; three objects and approved baselin
 
 Host test: `cargo test --locked --test usability`. Guest test: `python3 boot/smoke.py`. Both must pass before promoting this candidate. Boot artifacts from previous runs do not contain these new commands.
 
-## v0.1.3 stabilization candidate
+## v0.1.3 stabilization — CI verified
 
 In the guest run `mbos workspace` for a guided menu; choose 0 to return to the shell. Create a data object, set its field, create a document, link the field and read the document using menu choices 2, 3, 4, 6, 7. No JSON is necessary. `mbos status` lists schema, actor, counts and journal head.
 
 Create a verified backup with `mbos backup first`. Expected: MBOS BACKUP OK and /mnt/data/backups/first.db. Backups are on the same disk; copy the entire disk after a clean shutdown for independent protection. Verify a backup with `mbos-core /mnt/data/backups/first.db verify`. To recover without overwriting existing data, use a new destination: `mbos-core /mnt/data/backups/first.db replay /mnt/data/recovered.db`, then `mbos-core /mnt/data/recovered.db verify`. This does not switch the active workspace automatically.
 
-Render and verify now use a single SQLite read snapshot. The rendered manifest head identifies the snapshot of the journal (not necessarily the baseline creation event). Files are static projections, not a live filesystem. Test with `cargo test --locked --all-targets` and `python3 boot/smoke.py`. New candidate CI is pending; prior v0.1.2 remains the verified build.
+Render and verify now use a single SQLite read snapshot. The rendered manifest head identifies the snapshot of the journal (not necessarily the baseline creation event). Files are static projections, not a live filesystem. Test with `cargo test --locked --all-targets` and `python3 boot/smoke.py`. Verified at 21d0278: [host run 16](https://github.com/timetravel0/MBOS/actions/runs/47233554854), [boot run 10](https://github.com/timetravel0/MBOS/actions/runs/47233554837).
+
+## v0.1.4 candidate — model-native documents
+
+Use a fresh guest database or unique object IDs:
+
+```sh
+mbos create cost
+mbos set cost amount 50000
+mbos template offer 'Budget: {{cost:amount}} GBP. Approved: {{cost:amount@2}} GBP.'
+mbos baseline initial
+mbos set cost amount 60000
+mbos read offer
+mbos read offer initial
+mbos render /mnt/data/offer-view
+cat /mnt/data/offer-view/offer.md
+mbos impact cost
+mbos verify
+```
+
+Expected: live prose says 60000 and approved says 50000; baseline prose contains 50000 in both positions. Rendered Markdown starts with the same live prose. Impact lists offer. Edit using `mbos edit-template offer 'New budget: {{cost:amount}}'`; references are regenerated atomically. Invalid or nonexistent references fail the entire write. Tokens are explicit top-level fields; repeated identical tokens share one reference. Existing ordinary documents are unchanged. New template documents use schema 4 but older binaries do not enforce template semantics: do not downgrade a workspace containing templates. This is a static file projection, not a mounted filesystem. No recursive text evaluation; strings are inserted verbatim. Host test: `cargo test --locked --test templates`. Guest test: `python3 boot/smoke.py`. Verification pending for this candidate.
 
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)

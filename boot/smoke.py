@@ -53,7 +53,9 @@ with tempfile.TemporaryDirectory() as tmp:
                    ("mbos document proposal Budget", b"\r\n1"),
                    ("mbos link proposal sample amount", b"\r\n2"),
                    ("mbos resolve proposal", b'"value": 42000'),
+                   ("mbos template letter 'Budget: {{sample:amount}}'", b"\r\n1"),
+                   ("mbos read letter", b"Budget: 42000"),
                    ("mbos backup first", b"MBOS BACKUP OK:"),
                    ("mbos status", b'"schema": 4')])
-    session(disk, [("mbos get proof", b"271828"), ("mbos resolve proposal", b'"value": 42000'), ("mbos list", b'"id": "sample"'), ("mbos-core /mnt/data/backups/first.db verify", b'"head":')])
+    session(disk, [("mbos get proof", b"271828"), ("mbos read letter", b"Budget: 42000"), ("mbos resolve proposal", b'"value": 42000'), ("mbos list", b'"id": "sample"'), ("mbos-core /mnt/data/backups/first.db verify", b'"head":')])
 print("MBOS BOOT + PERSISTENCE PASS")

@@ -14,3 +14,5 @@ Proposed minimal metamodel, not a SysML implementation.
 Authority is scoped by object and operation; conflicts are rejected or explicitly resolved. A reference may target a field path. Floating references resolve in a consistent transaction snapshot; pinned references resolve exact revisions. Deletion checks inbound dependencies and retention rules. Cycles are allowed for descriptive relations but rejected for executable dependency cycles in MVP.
 
 Implemented on branch `asot-core`: Entity (stable ID, type, authority), Revision (actor, timestamp, payload, digest, chained to its predecessor), Relationship (`refs`, floating or pinned, top-level field only), Baseline, Event (journal record). Not yet: schema version, lifecycle state, Requirement/Evidence, Function/Interface/Behaviour, Policy beyond authority, field paths.
+
+Candidate v0.1.4: document payloads may opt into template semantics with template=true. Explicit tokens derive the refs array deterministically; replay validates the same invariant. Resolved prose is a projection, not authoritative stored text.

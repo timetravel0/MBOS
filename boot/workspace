@@ -3,7 +3,7 @@
 set -u
 ask(){ printf '%s' "$1"; IFS= read -r answer; }
 while :; do
-    printf '\nMBOS WORKSPACE\n1 Objects  2 Create data  3 Set field\n4 Create document  5 Edit document  6 Link field\n7 Read document  8 History  9 Impact\n10 Baseline  11 Verify  12 Backup  0 Back\n'
+    printf '\nMBOS WORKSPACE\n1 Objects  2 Create data  3 Set field\n4 Create document  5 Edit document  6 Link field\n7 Read document  8 History  9 Impact\n10 Baseline  11 Verify  12 Backup  13 Template  14 Edit template  15 Read prose  0 Back\n'
     ask 'Select: ' || exit 0
     case "$answer" in
       1) mbos list ;;
@@ -15,6 +15,8 @@ while :; do
       10) ask 'Baseline name: ' || exit; mbos baseline "$answer" ;;
       11) mbos verify ;;
       12) ask 'Backup name (new file): ' || exit; mbos backup "$answer" ;;
+      13|14) action=template; [ "$answer" = 14 ] && action=edit-template; ask 'Document ID: ' || exit; id=$answer; ask 'Text ({{object:field}}): ' || exit; mbos "$action" "$id" "$answer" ;;
+      15) ask 'Document ID: ' || exit; mbos read "$answer" ;;
       0) exit 0 ;;
       *) echo 'Unknown selection' ;;
     esac
