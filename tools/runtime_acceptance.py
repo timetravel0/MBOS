@@ -1,5 +1,5 @@
 """Linux-only OS isolation acceptance; run as root in disposable CI/VM."""
-import json, os, pathlib, socket, subprocess, sys, tempfile, time, urllib.request
+import json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=ROOT/"target/debug/mbos"
 def request(path,obj):
@@ -127,6 +127,11 @@ def main():
             assert not request(sock,{"op":"service-config-put","id":"C","expected":1,"payload":good,"head":preview["head"],"approval":preview["approval"]})["ok"]
             assert not as_uid(61001,sock,db,{"op":"service-config-preview","id":"C","expected":1,"payload":good})["response"]["ok"]
             d_history=len(history("runtime-observed-D"))
+            # Metrics for v0.4 criterion 6 (same definitions as tools/compare_systemd.py).
+            remove_b=service("B",1,{**b,"desired":False})
+            assert not remove_b["ok"]
+            scenario=["C","runbook","runtime-service-A","runtime-service-B","runtime-service-D"]
+            holding=[i for i in scenario if re.search(r"\b64\b",json.dumps(request(sock,{"op":"model-admin","request":{"op":"get","id":i}})["result"]))]
             # Inject a real restart failure: 1 MiB address space cannot start a worker.
             _,put=config(1,bad)
             assert put["ok"] and put["result"]["observed"]["A"]["observed"]=="failed",put
@@ -136,6 +141,7 @@ def main():
             assert len(history("runtime-observed-A"))==failures
             assert request(sock,{"op":"service-observe"})["result"]["A"]["observed"]=="failed"
             assert history("runtime-observed-A")[-1]["payload"]["observed"]=="failed"
+            runbook_during_failure=request(sock,{"op":"model-admin","request":{"op":"resolve","id":"runbook"}})["result"]["rendered"]
             # Safe retry: explicit, and still failing while C is wrong; then fix C.
             assert request(sock,{"op":"service-reconcile"})["result"]["A"]["observed"]=="failed"
             _,put=config(2,good)
@@ -143,6 +149,15 @@ def main():
             assert request(sock,{"op":"model-admin","request":{"op":"resolve","id":"runbook"}})["result"]["rendered"]=="A runs with 64 MiB"
             # D unaffected: no observed-state change recorded for D during the whole scenario.
             assert len(history("runtime-observed-D"))==d_history
+            print("ASC08_METRICS "+json.dumps({"stack":"mbos",
+                "remove_b_while_a_desired":"refused before any effect",
+                "impact_preview_lists":{"services":preview["services"],"documents":preview["documents"]},
+                "artefacts_holding_value":holding,
+                "automatic_restarts_after_failure":len(history("runtime-observed-A"))-failures,
+                "failure_recorded":"journal record runtime-observed-A (hash-chained)",
+                "document_shows_configured_value":runbook_during_failure=="A runs with 1 MiB",
+                "recovery_steps":["service-config-preview","service-config-put"],
+                "d_unaffected":True}))
             print("MBOS ASC-08 PASS")
             assert not service("B",1,{**b,"desired":False})["ok"]
             assert not as_uid(61001,sock,db,{"op":"service-reconcile"})["response"]["ok"]

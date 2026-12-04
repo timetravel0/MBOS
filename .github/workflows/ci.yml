@@ -20,6 +20,8 @@ jobs:
         run: |
           cargo build --locked
           sudo python3 tools/runtime_acceptance.py
+      - name: ASC-08 comparison with systemd (v0.4 criterion 6)
+        run: sudo python3 tools/compare_systemd.py
       - name: Document extraction fixtures
         run: |
           python3 tools/test_document_extract.py
