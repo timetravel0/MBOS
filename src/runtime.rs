@@ -14,7 +14,11 @@ use mbos::{ADMIN,POLICY,principal};
 // Requests up to 1.5 MiB: a 1 MiB document in base64. Bounded by the connection limits (≤ 96 MiB).
 const MAX:usize=1536*1024;
 use libc::{pollfd as PollFd,POLLIN,POLLOUT};
-fn limit(resource:libc::__rlimit_resource_t,value:u64)->bool{unsafe{libc::setrlimit(resource,&libc::rlimit{rlim_cur:value,rlim_max:value})==0}}
+#[cfg(target_env="gnu")]
+type Resource=libc::__rlimit_resource_t;
+#[cfg(not(target_env="gnu"))]
+type Resource=libc::c_int;
+fn limit(resource:Resource,value:u64)->bool{unsafe{libc::setrlimit(resource,&libc::rlimit{rlim_cur:value,rlim_max:value})==0}}
 /// PR_SET_PDEATHSIG(SIGKILL), PR_SET_NO_NEW_PRIVS, and the parent is still `parent`.
 fn isolate(parent:i32)->bool{unsafe{libc::prctl(libc::PR_SET_PDEATHSIG,libc::SIGKILL as libc::c_ulong,0,0,0)==0&&libc::prctl(libc::PR_SET_NO_NEW_PRIVS,1 as libc::c_ulong,0,0,0)==0&&libc::getppid()==parent}}
 fn uid(stream:&UnixStream)->Result<u32>{
