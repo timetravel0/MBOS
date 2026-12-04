@@ -228,3 +228,4 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `MBOS_LAN=1 MBOS_LAN_HOST=NAME bash run.sh` forwards the port on all host addresses; refused without the secure profile and its web gateway, or without a valid host name.
 - `mbos SOCKET gateway ADDR UID TLS_DIR PUBLIC_HOST`: a public host requires TLS, is added to the generated certificate and to the accepted `Host` names; the console token is disabled (`MBOS WEB READY ... LAN NAME SESSIONS ONLY`).
 - Tests: `lan_gateway_requires_tls_and_accepts_only_sessions` (host), `MBOS SECURE LAN GATE PASS` in `secure_smoke.py` (guest reached through the runner's non-loopback address).
+- Guest: in LAN mode a default route via 10.0.2.2, because QEMU shows non-loopback clients with their real address; `restrict=on` still blocks guest-initiated traffic.

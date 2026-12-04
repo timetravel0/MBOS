@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `b1a6f6b` on `master`.
-Latest evidence: [verification run 47447583327](https://github.com/timetravel0/MBOS/actions/runs/47447583327)
-and [boot run 47447583265](https://github.com/timetravel0/MBOS/actions/runs/47447583265), all steps green.
+Last updated at commit `cd28fa3` on `master`.
+Latest evidence: [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
+and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green.
 
 ## Milestones
 
@@ -26,7 +26,7 @@ and [boot run 47447583265](https://github.com/timetravel0/MBOS/actions/runs/4744
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Done | Latest evidence above. Host: `acceptance_v03` (ten documents), `agent_token_is_read_and_preview_only`. Guest: `web_smoke.py` marker `MBOS WEB GUEST SEMANTIC PASS` (semantic context, reviewed import, live render, impact, trace, agent denial). Browser: `browser_test.py` import review. Live AI acceptance moved to v0.5 |
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
 | **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Done** | All 7 exit criteria done |
-| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Open | [v0.4.x exit criteria](#v04x-exit-criteria), design [ADR-0019](adr/0019-web-users-and-sessions.md) |
+| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Done | All five [v0.4.x exit criteria](#v04x-exit-criteria) with evidence; design [ADR-0019](adr/0019-web-users-and-sessions.md) |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
 | v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts, documented trust model | Not started | |
@@ -52,7 +52,7 @@ the ASC-08 fixture → criterion 6~~ done. v0.4 complete.
 
 ## v0.4.x exit criteria
 
-Design: [ADR-0019](adr/0019-web-users-and-sessions.md). Order agreed with the owner: 1 → 2 → 3 → 4 → 5.
+Design: [ADR-0019](adr/0019-web-users-and-sessions.md). Order agreed with the owner: 1 → 2 → 3 → 4 → 5. v0.4.x complete.
 
 | # | Criterion | Requirements | Status | Evidence | Missing |
 |---|---|---|---|---|---|
@@ -60,7 +60,7 @@ Design: [ADR-0019](adr/0019-web-users-and-sessions.md). Order agreed with the ow
 | 2 | TLS for the gateway (generated certificate, fingerprint on the console, replaceable) | R-020, R-027 | Done | Commit `9196043`: [verification run 47443564407](https://github.com/timetravel0/MBOS/actions/runs/47443564407) (`gateway_serves_tls_with_a_generated_pinned_certificate`: certificate verified for 127.0.0.1 by a client trusting only it, fingerprint printed = served, kept across restarts, key 0600, `http` origin refused, plain HTTP gets no page; `MBOS WEB TLS PASS`: key root-owned 0600 in a 0700 directory, gateway UID 61900, all gateway and session traffic over verified HTTPS) and [boot run 47443564464](https://github.com/timetravel0/MBOS/actions/runs/47443564464) (`MBOS SECURE WEB GATEWAY PASS`: host pins the console fingerprint, HTTPS to the guest, plain HTTP not served) | — (no post-quantum key exchange with the ring provider; no certificate rotation; the user must compare the fingerprint once) |
 | 3 | Multi-authority approvals declared in the policy | R-020, R-022 | Done | Commit `b09bdb1`: [verification run 47444597228](https://github.com/timetravel0/MBOS/actions/runs/47444597228) (`MBOS MULTI-AUTHORITY APPROVAL PASS`: invalid rules refused (duplicates, zero, more required than approvers, reserved object); rule "2 of alice, bob, uid 61001" on `contract`; root (not listed), the proposer and a reader not listed cannot approve; alice sees the proposal in `proposal-pending`, her approval counts once and commits nothing; bob's approval commits as `runtime-admin` with `runtime-approval-HASH` = [62001, 62002]; a direct change to the object or a policy change makes a half-approved proposal stale) and [boot run 47444597215](https://github.com/timetravel0/MBOS/actions/runs/47444597215) | — (root can still write objects and rewrite the policy, journaled; T-28) |
 | 4 | Web abuse suite (brute force and rate limits, token reuse, CSRF, fixation, cross-user reads, slow or huge requests) | R-020, R-021 | Done | Code `651dbb5`, test fixes up to commit `b1a6f6b`: [verification run 47447583327](https://github.com/timetravel0/MBOS/actions/runs/47447583327) (`MBOS WEB ABUSE PASS` over HTTPS: forged `Origin`, `http` origin, `Sec-Fetch-Site: cross-site`, foreign `Host` and `text/plain` refused with a valid session, no cookie set; invented token refused, new token per login, no reuse after logout; bob cannot read alice's object, see others' proposals, list users or unblock; 70 KB body and 20 KB header refused; 8 connections dripping a real ClientHello all cut within 10 s, a 9th closed at once, normal service afterwards; 10 wrong passwords lock alice even for the right one, the address locks within 20 failures and blocks other accounts while existing sessions keep working; `failed`/`locked` journaled, unknown names not; `login-unblock` restores) and [boot run 47447583265](https://github.com/timetravel0/MBOS/actions/runs/47447583265) | — (not driven from a real browser; lockout can be used to deny logins for 15 minutes, T-26; in the VM all host clients share one address, T-29) |
-| 5 | LAN gate: beyond host loopback only with TLS and sessions | R-020, R-021 | Not started | | all |
+| 5 | LAN gate: beyond host loopback only with TLS and sessions | R-020, R-021 | Done | Code `c95e487`, guest route fix `cd28fa3`: [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961) (`lan_gateway_requires_tls_and_accepts_only_sessions`: public host without TLS refused; certificate names the host; no console token; only that `Host`; nothing reaches the broker without a session) and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054) (`MBOS SECURE LAN GATE PASS`: `MBOS_LAN=1` guest reached through the runner's non-loopback address, certificate verified for it against the console fingerprint, no token printed or accepted, user created on the console, enroll/identity/logout over the network). `run.sh` refuses `MBOS_LAN` without the secure profile, its gateway or a valid host name | — (passwords and limits only, no MFA or client certificates; exposure depends on the host firewall; T-30) |
 
 Per-object read permissions already exist (per-UID grants, v0.3.x) and apply unchanged to web users.
 
