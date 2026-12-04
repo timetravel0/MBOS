@@ -29,3 +29,14 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 - R-010 (partial): per-object authority enforced on writes and on replay with declared identities (ADR-0004). Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`. Authentication remains v0.2.
 - Integrity (METAMODEL timestamp and digest; SECURITY journal corruption): hash-chained journal and `verify` (ADR-0005). Test: `journal_hash_chain_detects_tampering`.
 - Representation (Manifesto 5): read-only file view with traceable manifest (ADR-0006). Tests: `renders_model_as_files`, `rejects_unsafe_ids`.
+
+## Proposed extended requirements (not yet verified)
+
+| ID | Requirement | Acceptance evidence |
+|---|---|---|
+| R-013 | Typed bidirectional traceability, revision-aware paths | ASC-11 exact graph oracle and baseline traversal |
+| R-014 | Predictive field-sensitive impact, explainable paths | ASC-12 no-mutation simulation and stale-preview rejection |
+| R-015 | Mandatory trace coverage and evidence lifecycle | ASC-13 exact missing/failed/stale counts and release gate |
+| R-016 | Durable post-commit invalidation and revalidation | ASC-14 restart/idempotence and approval gating |
+
+These are proposed acceptance requirements, not implemented capability claims. Existing generic object-level impact does not satisfy them in full.

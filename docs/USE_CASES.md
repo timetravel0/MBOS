@@ -16,4 +16,4 @@ Validate a desired configuration against capabilities and constraints, reconcile
 Reuse structured facts across documents without duplication, export data and preserve historical approved versions.
 
 ## Extended acceptance suite
-See [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md) for ten practical comparative scenarios, their oracles and implementation gates. Proposed scenarios are not test evidence.
+See [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md) for fourteen practical comparative scenarios, their oracles and implementation gates. Proposed scenarios are not test evidence.

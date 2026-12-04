@@ -157,7 +157,7 @@ Expected MBOS BROWSER PASS: login, create and edit data, insert a document refer
 - [Metamodel](docs/METAMODEL.md)
 - [Requirements](docs/REQUIREMENTS.md)
 - [Use cases](docs/USE_CASES.md)
-- [ASOT Challenge Suite — 10 comparative acceptance scenarios](docs/ASOT_CHALLENGE_SUITE.md)
+- [ASOT Challenge Suite — 14 comparative acceptance scenarios](docs/ASOT_CHALLENGE_SUITE.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Security](docs/SECURITY.md)
 - [Prior art](docs/PRIOR_ART.md)

@@ -1,4 +1,4 @@
-# MBOS ASOT Challenge Suite — v0.1 specification
+# MBOS ASOT Challenge Suite — v0.2 specification — 14 scenarios
 
 Status: proposed acceptance specification, not implemented test results.
 Purpose: demonstrate whether a common authoritative, revisioned model reduces
@@ -142,11 +142,77 @@ Readiness: same-schema replay exists; portable export/import and dedicated kerne
 missing. Host-to-host milestone precedes kernel parity.
 Requirements: R-001/003/004/009/010/012.
 
+## ASC-11 — Bidirectional end-to-end traceability
+Fixture: customer needs, requirements, functions, components, tests, evidence and
+approved baselines. Typed relations (derives, satisfies, verifies, evidence-for),
+branching paths, a cycle, unrelated objects and a later ownership/revision change.
+Action: start from each endpoint and traverse upstream/downstream, filter by
+relation type, retrieve exact revision paths in each baseline and explain provenance.
+Oracle: exact node/edge sets and paths against independently frozen oracle, correct
+source/target revision and type, no dangling refs, finite cycle handling; historical
+queries never silently mix current revisions. Stress: 10,000 nodes, 50,000 edges;
+use bounded path queries, report truncation rather than claim exhaustive enumeration.
+Comparator: manually maintained traceability matrix, cross-tool links and scripts.
+Readiness: generic references, history, baselines and reverse impact exist; typed
+bidirectional traversal, provenance paths and baseline graph queries missing.
+Requirements: R-001/003/004/009/013.
+
+## ASC-12 — Predictive impact / what-if analysis
+Fixture: vehicle payload 3500 kg, proposed 4000 kg, modeled conditional thresholds,
+direct and indirect dependencies, diamond, cycle, pinned edge, unrelated component.
+Action: simulate a proposed field change without committing; return direct/indirect
+impact, paths, rule outcomes, unknowns and required revalidation. Compare proposals
+on the same snapshot. Change underlying revision before attempting approval.
+Oracle: exact impact classification against explicit fixture rules; no duplicates;
+pinned paths excluded from live propagation as specified; unknown/unmodeled effects
+reported as unknown, not safe. Journal head and object revisions unchanged during
+preview. Stale preview cannot authorize a commit on a different snapshot. No claim
+of predicting real physical effects from graph links alone.
+Comparator: manual change-impact review, trace matrix and spreadsheet simulations.
+Readiness: current live reverse impact exists; field-sensitive conditional rules,
+hypothetical snapshot evaluation and commit binding missing.
+Requirements: R-005/008/014.
+
+## ASC-13 — Traceability completeness and coverage
+Fixture: 100 requirements, 90 with valid current verification evidence, 5 with
+missing tests, 3 with failed tests, 2 with stale evidence. Include unrelated tests,
+duplicate links, and one requirement with a documented exemption in a separate
+fixture. Action: compute coverage by requirement and baseline; explain every gap;
+add missing evidence, then change a requirement and recalculate. Distinguish link
+coverage, executed-test coverage and passing current evidence; exemptions reported
+separately, never silently counted as passed.
+Oracle: 90/100 valid-current evidence coverage initially, exactly 10 gaps in
+correct categories; duplicates do not inflate metrics; release gate refuses
+uncovered mandatory requirements; coverage restored only after valid evidence or
+authorized exemption per policy. Historical baseline remains unchanged.
+Comparator: manually reconciled requirements/test spreadsheets and ALM reports.
+Readiness: basic refs/baselines exist; mandatory relationship schemas, evidence
+state, coverage queries and release gate missing.
+Requirements: R-002/005/009/013/015.
+
+## ASC-14 — Continuous change propagation and explainable revalidation
+Fixture: requirement -> design -> test -> evidence -> approval -> release, with
+separate independent branch, live/pinned references and an unchanged field.
+Action: commit a relevant source change, inspect stale dependents and reasons;
+simulate restart, duplicate delivery, failed revalidation and later successful
+revalidation. Also change unrelated field and verify no false invalidation under
+explicit field-level dependency rules.
+Oracle: exact affected set per rules, explainable paths to triggering change,
+no silent rewriting of evidence, no stale approval used for release; unaffected
+branches and historical pinned records stay valid under the fixture policy.
+Invalidation and pending work must be durable or deterministically reconstructible
+after crash; reprocessing is idempotent. Compare with ASC-12: this is post-commit
+reaction, not pre-commit simulation.
+Comparator: issue trackers, webhooks, CI pipelines and manual change notices.
+Readiness: generic impact and journal exist; field-sensitive invalidation, durable
+revalidation workflow and approval gating missing.
+Requirements: R-005/006/007/014/016.
+
 ## Release gates
 
-G1 (current engine): ASC-01, ASC-03 and partial ASC-09, with explicit limits.
+G1 (current engine): ASC-01, ASC-03 and partial ASC-09/11/12 graph primitives, with explicit limits.
 G2 (secure workspace): ASC-04 and ASC-08; authenticate and authorize before LAN.
-G3 (model execution): ASC-02, ASC-05, ASC-06, ASC-07 and full ASC-09.
+G3 (model execution and traceability): ASC-02, ASC-05, ASC-06, ASC-07, full ASC-09 and ASC-11–14.
 G4 (portability): ASC-10 host-to-host, then independent kernel conformance.
 Do not call G1-G4 complete until their full acceptance tests pass. Proposed
 suite does not replace existing unit, boot, browser and regression tests.
