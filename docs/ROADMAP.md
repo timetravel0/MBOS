@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `28d0ff2` on `master`.
-Latest evidence: [verification run 47346405837](https://github.com/timetravel0/MBOS/actions/runs/47346405837)
-and [boot run 47346405698](https://github.com/timetravel0/MBOS/actions/runs/47346405698), all steps green.
+Last updated at commit `d7359a5` on `master`.
+Latest evidence: [verification run 47442137833](https://github.com/timetravel0/MBOS/actions/runs/47442137833)
+and [boot run 47442137708](https://github.com/timetravel0/MBOS/actions/runs/47442137708), all steps green.
 
 ## Milestones
 
@@ -56,7 +56,7 @@ Design: [ADR-0019](adr/0019-web-users-and-sessions.md). Order agreed with the ow
 
 | # | Criterion | Requirements | Status | Evidence | Missing |
 |---|---|---|---|---|---|
-| 1 | Web users and broker-verified sessions (invite, argon2id password, expiry, logout, revocation, audit) | R-020 | Not started | | all |
+| 1 | Web users and broker-verified sessions (invite, argon2id password, expiry, logout, revocation, audit) | R-020 | Done | Commit `d7359a5`: [verification run 47442137833](https://github.com/timetravel0/MBOS/actions/runs/47442137833) (`MBOS WEB SESSIONS PASS`: user creation root-only and in UIDs 62000–62999; wrong or reused invite and short password refused; session runs as `uid:62001` with only its grants (secret, user record, write, policy, user-list, resource-open denied); wrong password and unknown user denied; login and sessions refused from a non-gateway UID; forged internal step closes the connection; logout, idle expiry, disable and reset end sessions; `runtime-session-log` = enrolled, login, logout, expired, login, revoked, enrolled, with no token or password in the journal) and [boot run 47442137708](https://github.com/timetravel0/MBOS/actions/runs/47442137708) | — (TLS, login rate limits and failed-login audit are criteria 2 and 4) |
 | 2 | TLS for the gateway (generated certificate, fingerprint on the console, replaceable) | R-020, R-027 | Not started | | all |
 | 3 | Multi-authority approvals declared in the policy | R-020, R-022 | Not started | | all |
 | 4 | Web abuse suite (brute force and rate limits, token reuse, CSRF, fixation, cross-user reads, slow or huge requests) | R-020, R-021 | Not started | | all |
