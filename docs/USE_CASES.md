@@ -14,3 +14,6 @@ Validate a desired configuration against capabilities and constraints, reconcile
 
 ## UC-05 — Personal knowledge
 Reuse structured facts across documents without duplication, export data and preserve historical approved versions.
+
+## Extended acceptance suite
+See [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md) for ten practical comparative scenarios, their oracles and implementation gates. Proposed scenarios are not test evidence.
