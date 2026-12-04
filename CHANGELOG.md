@@ -155,3 +155,6 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## README for public readers
 - README rewritten for a first-time reader: the problem, the idea, a two-minute local try, what MBOS is not, and a documentation map.
 - The previous README, a complete usage and test manual, moved unchanged to [docs/USAGE.md](docs/USAGE.md); the Definition of Done and CONTRIBUTING now point there.
+
+## License
+- Apache-2.0 approved by the owner: `LICENSE`, `Cargo.toml` `license`, `docs/LICENSING.md` with dependency licenses.

@@ -86,4 +86,4 @@ is stated, with CI evidence for each claim.
 
 ## License
 
-Not yet licensed: see [Licensing](docs/LICENSING.md).
+[Apache License 2.0](LICENSE). Details: [Licensing](docs/LICENSING.md).
