@@ -188,6 +188,7 @@ dependencies = [
 name = "mbos"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "miniz_oxide",
  "rusqlite",
  "serde_json",

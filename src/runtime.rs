@@ -13,33 +13,19 @@ use std::os::unix::process::CommandExt;
 use mbos::{ADMIN,POLICY,principal};
 // Requests up to 1.5 MiB: a 1 MiB document in base64. Bounded by the connection limits (≤ 96 MiB).
 const MAX:usize=1536*1024;
-#[repr(C)]
-struct Limit{current:u64,max:u64}
-#[repr(C)]
-struct PollFd{fd:i32,events:i16,revents:i16}
-#[repr(C)]
-struct Peer {pid:i32,uid:u32,gid:u32}
-unsafe extern "C" {
-    fn getsockopt(fd:i32,level:i32,name:i32,value:*mut std::ffi::c_void,len:*mut u32)->i32;
-    fn geteuid()->u32;
-    fn umask(mask:u32)->u32;
-    fn flock(fd:i32,operation:i32)->i32;
-    fn prctl(option:i32,...) -> i32;
-    fn getppid()->i32;
-    fn setgroups(size:usize,list:*const u32)->i32;
-    fn poll(fds:*mut PollFd,nfds:usize,timeout:i32)->i32;
-    fn setrlimit(resource:i32,limit:*const Limit)->i32;
-}
+use libc::{pollfd as PollFd,POLLIN,POLLOUT};
+fn limit(resource:libc::__rlimit_resource_t,value:u64)->bool{unsafe{libc::setrlimit(resource,&libc::rlimit{rlim_cur:value,rlim_max:value})==0}}
+/// PR_SET_PDEATHSIG(SIGKILL), PR_SET_NO_NEW_PRIVS, and the parent is still `parent`.
+fn isolate(parent:i32)->bool{unsafe{libc::prctl(libc::PR_SET_PDEATHSIG,libc::SIGKILL as libc::c_ulong,0,0,0)==0&&libc::prctl(libc::PR_SET_NO_NEW_PRIVS,1 as libc::c_ulong,0,0,0)==0&&libc::getppid()==parent}}
 fn uid(stream:&UnixStream)->Result<u32>{
-    let mut peer=Peer{pid:0,uid:0,gid:0};
-    let mut len=std::mem::size_of::<Peer>() as u32;
-    // Linux SOL_SOCKET=1, SO_PEERCRED=17. Kernel fills exactly struct ucred.
-    // The fd is borrowed for this call and both output buffers are valid.
-    let rc=unsafe{getsockopt(stream.as_raw_fd(),1,17,(&mut peer as *mut Peer).cast(),&mut len)};
-    if rc!=0||len as usize!=std::mem::size_of::<Peer>(){return Err("peer credentials unavailable".into());}
+    let mut peer=libc::ucred{pid:0,uid:0,gid:0};
+    let mut len=std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // Kernel fills exactly struct ucred. The fd is borrowed for this call and both output buffers are valid.
+    let rc=unsafe{libc::getsockopt(stream.as_raw_fd(),libc::SOL_SOCKET,libc::SO_PEERCRED,(&mut peer as *mut libc::ucred).cast(),&mut len)};
+    if rc!=0||len as usize!=std::mem::size_of::<libc::ucred>(){return Err("peer credentials unavailable".into());}
     Ok(peer.uid)
 }
-fn effective_uid()->u32{unsafe{geteuid()}}
+fn effective_uid()->u32{unsafe{libc::geteuid()}}
 fn trusted_path(path:&Path)->Result<()>{
     if !path.is_absolute(){return Err("absolute path required".into());}
     for p in path.ancestors(){let m=std::fs::symlink_metadata(p)?;if !m.is_dir()||m.uid()!=0||(m.mode()&0o022!=0&&m.mode()&0o1000==0){return Err("untrusted path ancestor".into());}}
@@ -156,7 +142,7 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
     }
     if op.starts_with("service-"){
         // Read-only observation for a principal granted read on SERVICES_VIEW (e.g. the web gateway).
-        if !admin&&!(op=="service-observe"&&allowed(&p,peer,SERVICES_VIEW,"read",generation)){return Err("denied".into());}
+        if !(admin||op=="service-observe"&&allowed(&p,peer,SERVICES_VIEW,"read",generation)){return Err("denied".into());}
         return services.dispatch(s,op,req);
     }
     if op=="proposal-mine"{
@@ -298,15 +284,15 @@ fn read_request(stream:&mut UnixStream)->Result<Vec<u8>>{
 pub fn serve(db:&Path,socket:&Path)->Result<()>{
     if effective_uid()!=0{return Err("initial runtime requires root broker; use isolated VM".into());}
     // Single-threaded startup, before any files are created.
-    unsafe{umask(0o077);if setgroups(0,std::ptr::null())!=0{return Err("cannot clear broker supplementary groups".into());}}
+    unsafe{libc::umask(0o077);if libc::setgroups(0,std::ptr::null())!=0{return Err("cannot clear broker supplementary groups".into());}}
     let dir=db.parent().ok_or("storage parent required")?;
     private_dir(dir)?;
     check_file(db)?;
     let lock_path=dir.join(".broker.lock");
     check_file(&lock_path)?;
     let lock=std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path)?;
-    // LOCK_EX | LOCK_NB, held for broker lifetime.
-    if unsafe{flock(lock.as_raw_fd(),6)}!=0{return Err("runtime already active".into());}
+    // Held for broker lifetime.
+    if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("runtime already active".into());}
     for suffix in ["-wal","-shm","-journal"]{
         let mut name=db.as_os_str().to_os_string();name.push(suffix);check_file(Path::new(&name))?;
     }
@@ -400,9 +386,9 @@ fn approval_of(v:&Value)->Result<String>{
 fn healthy(child:&mut Child)->bool{
     let (Some(i),Some(o))=(child.stdin.as_mut(),child.stdout.as_mut()) else{return false};
     if i.write_all(&[0;4]).is_err(){return false;}
-    let mut fd=PollFd{fd:o.as_raw_fd(),events:1,revents:0};
+    let mut fd=PollFd{fd:o.as_raw_fd(),events:POLLIN,revents:0};
     let mut b=[0;12];
-    let ready=unsafe{poll(&mut fd,1,500)};
+    let ready=unsafe{libc::poll(&mut fd,1,500)};
     ready==1&&o.read_exact(&mut b).is_ok()
 }
 #[derive(Default)]
@@ -490,12 +476,12 @@ impl Services{
         // Linux parent-death signal set after UID/GID change in pre_exec. No new
         // privileges; check parent again to close race with broker termination.
         unsafe{cmd.pre_exec(move||{
-            if setrlimit(9,&Limit{current:mem,max:mem})!=0||setrlimit(0,&Limit{current:cpu,max:cpu})!=0||setrlimit(4,&Limit{current:0,max:0})!=0{return Err(std::io::Error::other("resource limit setup failed"));}
-            if prctl(1,9usize,0usize,0usize,0usize)!=0||prctl(38,1usize,0usize,0usize,0usize)!=0||getppid()!=parent{return Err(std::io::Error::other("worker isolation setup failed"));}
+            if !(limit(libc::RLIMIT_AS,mem)&&limit(libc::RLIMIT_CPU,cpu)&&limit(libc::RLIMIT_CORE,0)){return Err(std::io::Error::other("resource limit setup failed"));}
+            if !isolate(parent){return Err(std::io::Error::other("worker isolation setup failed"));}
             Ok(())
         });}
         let mut child=cmd.spawn()?;
-        let ready=(||->Result<()> {let out=child.stdout.as_mut().ok_or("missing worker readiness pipe")?;let mut fd=PollFd{fd:out.as_raw_fd(),events:1,revents:0};if unsafe{poll(&mut fd,1,2000)}!=1{return Err("worker readiness timeout".into());}
+        let ready=(||->Result<()> {let out=child.stdout.as_mut().ok_or("missing worker readiness pipe")?;let mut fd=PollFd{fd:out.as_raw_fd(),events:POLLIN,revents:0};if unsafe{libc::poll(&mut fd,1,2000)}!=1{return Err("worker readiness timeout".into());}
     let mut b=[0];out.read_exact(&mut b)?;if b!=*b"R"{return Err("worker isolation not established".into());}Ok(())})();
         if let Err(e)=ready{let _=child.kill();let _=child.wait();return Err(e);}
         self.children.insert(id.to_owned(),child);Ok(())
@@ -621,8 +607,8 @@ fn sandboxed_extract(req:&Value)->Result<Value>{
     cmd.arg("runtime-parse").uid(PARSER_UID).gid(PARSER_UID).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     unsafe{cmd.pre_exec(move||{
         let mem=256*1024*1024;
-        if setrlimit(9,&Limit{current:mem,max:mem})!=0||setrlimit(0,&Limit{current:5,max:5})!=0||setrlimit(4,&Limit{current:0,max:0})!=0{return Err(std::io::Error::other("resource limit setup failed"));}
-        if prctl(1,9usize,0usize,0usize,0usize)!=0||prctl(38,1usize,0usize,0usize,0usize)!=0||getppid()!=parent{return Err(std::io::Error::other("parser isolation setup failed"));}
+        if !(limit(libc::RLIMIT_AS,mem)&&limit(libc::RLIMIT_CPU,5)&&limit(libc::RLIMIT_CORE,0)){return Err(std::io::Error::other("resource limit setup failed"));}
+        if !isolate(parent){return Err(std::io::Error::other("parser isolation setup failed"));}
         Ok(())
     });}
     let mut child=cmd.spawn()?;
@@ -642,16 +628,12 @@ fn sandboxed_extract(req:&Value)->Result<Value>{
 /// Syscall number, optionally with one argument check (byte offset in seccomp_data, mask, value).
 #[cfg(target_arch="x86_64")]
 type Rule=(u32,Option<(u32,u32,u32)>);
-#[cfg(target_arch="x86_64")]
-#[repr(C)]struct SockFilter{code:u16,jt:u8,jf:u8,k:u32}
-#[cfg(target_arch="x86_64")]
-#[repr(C)]struct SockProgram{len:u16,filter:*const SockFilter}
 /// Builds and installs a default-kill seccomp filter. Each rule is a syscall number, optionally
 /// with one argument check: (byte offset in seccomp_data, mask, required value); mask 0 = no mask.
 #[cfg(target_arch="x86_64")]
 fn install_filter(rules:&[Rule])->Result<()>{
     const KILL:u32=0x8000_0000;const ALLOW:u32=0x7fff_0000;
-    let f=|code,jt,jf,k|SockFilter{code,jt,jf,k};
+    let f=|code,jt,jf,k|libc::sock_filter{code,jt,jf,k};
     let mut p=vec![f(0x20,0,0,4),f(0x15,1,0,0xc000_003e),f(0x06,0,0,KILL),f(0x20,0,0,0),f(0x35,0,1,0x4000_0000),f(0x06,0,0,KILL)];
     for &(nr,arg) in rules{
         p.push(f(0x20,0,0,0));
@@ -667,8 +649,12 @@ fn install_filter(rules:&[Rule])->Result<()>{
         p.push(f(0x06,0,0,ALLOW));
     }
     p.push(f(0x06,0,0,KILL));
-    let program=SockProgram{len:p.len() as u16,filter:p.as_ptr()};
-    if unsafe{prctl(38,1usize,0usize,0usize,0usize)}!=0||unsafe{prctl(22,2usize,&program as *const SockProgram)}!=0{return Err("seccomp setup failed".into());}
+    seccomp(&mut p)
+}
+#[cfg(target_arch="x86_64")]
+fn seccomp(p:&mut [libc::sock_filter])->Result<()>{
+    let program=libc::sock_fprog{len:p.len() as u16,filter:p.as_mut_ptr()};
+    if unsafe{libc::prctl(libc::PR_SET_NO_NEW_PRIVS,1 as libc::c_ulong,0,0,0)}!=0||unsafe{libc::prctl(libc::PR_SET_SECCOMP,libc::SECCOMP_MODE_FILTER as libc::c_ulong,&program as *const libc::sock_fprog)}!=0{return Err("seccomp setup failed".into());}
     Ok(())
 }
 /// read(fd 0), write(fd 1), memory without PROT_EXEC, exit. Nothing else: no files, sockets,
@@ -676,14 +662,7 @@ fn install_filter(rules:&[Rule])->Result<()>{
 #[cfg(target_arch="x86_64")]
 const PARSER_RULES:[Rule;12]=[(0,Some((16,0,0))),(1,Some((16,0,1))),(9,Some((32,4,0))),(10,Some((32,4,0))),(11,None),(12,None),(15,None),(25,None),(28,None),(60,None),(231,None),(318,None)];
 #[cfg(target_arch="x86_64")]
-unsafe extern "C"{
-    #[link_name="read"]fn sys_read(fd:i32,buf:*mut std::ffi::c_void,len:usize)->isize;
-    #[link_name="write"]fn sys_write(fd:i32,buf:*const std::ffi::c_void,len:usize)->isize;
-    #[link_name="_exit"]fn sys_exit(status:i32)->!;
-    #[link_name="open"]fn sys_open(path:*const std::ffi::c_char,flags:i32,...)->i32;
-    #[link_name="mmap"]fn sys_mmap(addr:*mut std::ffi::c_void,len:usize,prot:i32,flags:i32,fd:i32,off:i64)->*mut std::ffi::c_void;
-    #[link_name="socket"]fn sys_socket(domain:i32,kind:i32,protocol:i32)->i32;
-}
+use libc::{read as sys_read,write as sys_write,_exit as sys_exit};
 /// Child side: the filter is installed before any untrusted byte is read.
 #[cfg(target_arch="x86_64")]
 pub fn parser(probe:Option<&str>)->Result<()>{
@@ -692,9 +671,9 @@ pub fn parser(probe:Option<&str>)->Result<()>{
     install_filter(&PARSER_RULES)?;
     // Self-test for the acceptance suite: each forbidden call must kill the process (SIGSYS).
     match probe{
-        Some("open")=>{unsafe{sys_open(c"/etc/passwd".as_ptr(),0)};}
-        Some("exec-memory")=>{unsafe{sys_mmap(std::ptr::null_mut(),4096,4,0x22,-1,0)};}
-        Some("socket")=>{unsafe{sys_socket(2,1,0)};}
+        Some("open")=>{unsafe{libc::open(c"/etc/passwd".as_ptr(),libc::O_RDONLY)};}
+        Some("exec-memory")=>{unsafe{libc::mmap(std::ptr::null_mut(),4096,libc::PROT_EXEC,libc::MAP_PRIVATE|libc::MAP_ANONYMOUS,-1,0)};}
+        Some("socket")=>{unsafe{libc::socket(libc::AF_INET,libc::SOCK_STREAM,0)};}
         Some(_)=>return Err("unknown probe".into()),
         None=>{}
     }
@@ -726,10 +705,8 @@ pub fn worker()->Result<()>{
     // Permit read(0), write(1), exit, exit_group, rt_sigreturn only.
     // The filter is installed before readiness; no filesystem/network/device/syscall
     // access after readiness. This is a fixed worker, not a general app sandbox.
-    #[repr(C)]struct Filter{code:u16,jt:u8,jf:u8,k:u32}
-    #[repr(C)]struct Program{len:u16,filter:*const Filter}
-    let ins=|code,jt,jf,k|Filter{code,jt,jf,k};
-    let filter=[
+    let ins=|code,jt,jf,k|libc::sock_filter{code,jt,jf,k};
+    let mut filter=[
         ins(0x20,0,0,4),ins(0x15,1,0,0xc000003e),ins(0x06,0,0,0x80000000),
         ins(0x20,0,0,0),
         ins(0x15,0,3,0),ins(0x20,0,0,16),ins(0x15,8,0,0),ins(0x06,0,0,0x80000000),
@@ -737,9 +714,8 @@ pub fn worker()->Result<()>{
         ins(0x15,2,0,60),ins(0x15,1,0,231),ins(0x15,0,1,15),
         ins(0x06,0,0,0x7fff0000),ins(0x06,0,0,0x80000000)
     ];
-    let program=Program{len:filter.len() as u16,filter:filter.as_ptr()};
-    unsafe extern "C"{fn read(fd:i32,buf:*mut std::ffi::c_void,len:usize)->isize;fn write(fd:i32,buf:*const std::ffi::c_void,len:usize)->isize;fn _exit(status:i32)->!;}
-    if unsafe{prctl(38,1usize,0usize,0usize,0usize)}!=0||unsafe{prctl(22,2usize,&program as *const Program)}!=0{return Err("seccomp setup failed".into());}
+    seccomp(&mut filter)?;
+    use libc::{read,write,_exit};
     fn raw_read(mut b:&mut [u8])->bool{
         while !b.is_empty(){let n=unsafe{read(0,b.as_mut_ptr().cast(),b.len())};if n<=0{return false;}b=&mut b[n as usize..];}true
     }
@@ -925,13 +901,13 @@ impl Services{
             let deadline=Instant::now()+Duration::from_secs(2);
             for chunk in frame.chunks(1024){
                 let ms=deadline.checked_duration_since(Instant::now()).ok_or("worker deadline")?.as_millis().min(2000) as i32;
-                let mut fd=PollFd{fd:input.as_raw_fd(),events:4,revents:0};
-                if unsafe{poll(&mut fd,1,ms)}!=1||fd.revents&4==0{return Err("worker input timeout".into());}
+                let mut fd=PollFd{fd:input.as_raw_fd(),events:POLLOUT,revents:0};
+                if unsafe{libc::poll(&mut fd,1,ms)}!=1||fd.revents&POLLOUT==0{return Err("worker input timeout".into());}
                 input.write_all(chunk)?;
             }
-            let mut fd=PollFd{fd:output.as_raw_fd(),events:1,revents:0};
+            let mut fd=PollFd{fd:output.as_raw_fd(),events:POLLIN,revents:0};
             let ms=deadline.checked_duration_since(Instant::now()).ok_or("worker deadline")?.as_millis().min(2000) as i32;
-            if unsafe{poll(&mut fd,1,ms)}!=1||fd.revents&1==0{return Err("worker output timeout".into());}
+            if unsafe{libc::poll(&mut fd,1,ms)}!=1||fd.revents&POLLIN==0{return Err("worker output timeout".into());}
             let mut out=[0u8;12];output.read_exact(&mut out)?;
             let n=u32::from_le_bytes(out[..4].try_into()?);
             if n as usize!=bytes.len(){return Err("worker framing mismatch".into());}

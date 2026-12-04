@@ -21,7 +21,7 @@ pub fn gateway(socket:&str,address:&str,uid:Option<u32>)->Result<()> {
 }
 #[cfg(target_os="linux")]
 fn drop_privileges(uid:Option<u32>)->Result<()>{
-    unsafe extern "C"{fn geteuid()->u32;fn setgroups(n:usize,g:*const u32)->i32;fn setgid(g:u32)->i32;fn setuid(u:u32)->i32;}
+    use libc::{geteuid,setgroups,setgid,setuid};
     if unsafe{geteuid()}!=0{return if uid.is_none_or(|u|u==unsafe{geteuid()}){Ok(())}else{Err("cannot change UID without root".into())};}
     let u=uid.filter(|u|*u!=0).ok_or("gateway must run as a non-root UID")?;
     if unsafe{setgroups(0,std::ptr::null())!=0||setgid(u)!=0||setuid(u)!=0||geteuid()!=u}{return Err("privilege drop failed".into());}
