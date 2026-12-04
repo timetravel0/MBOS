@@ -74,6 +74,39 @@ impl Store {
         Ok(json!(rows.collect::<std::result::Result<Vec<_>,_>>()?))
     }
 
+    /// A flat, live file namespace. Each file read uses one database snapshot.
+    pub fn model_files(&self) -> Result<Vec<String>> {
+        let mut q=self.0.prepare(&format!("SELECT r.id,r.kind FROM revisions r JOIN ({LATEST}) l ON r.id=l.id AND r.rev=l.rev ORDER BY r.id"))?;
+        let rows=q.query_map([],|r| {
+            let id:String=r.get(0)?;
+            let kind:String=r.get(1)?;
+            Ok(format!("{id}.{}",if kind=="document" {"md"} else {"json"}))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>,_>>()?)
+    }
+
+    pub fn model_file(&mut self, name:&str) -> Result<String> {
+        let (id,ext)=name.rsplit_once('.').ok_or("invalid model filename")?;
+        check_id(id)?;
+        let tx=self.0.transaction()?;
+        let (kind,raw):(String,String)=tx.query_row("SELECT kind,payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let body=match (kind.as_str(),ext) {
+            ("data","json")=>serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?+"\n",
+            ("document","md")=>{
+                let doc=resolve_in(&tx,id,None)?;
+                let mut text=doc["rendered"].as_str().or_else(||doc["text"].as_str()).ok_or("missing document text")?.to_owned();
+                text.push_str("\n\n");
+                for r in doc["resolved"].as_array().into_iter().flatten(){
+                    text+=&format!("- `{}.{}` = {} (revision {})\n",r["id"].as_str().unwrap_or_default(),r["field"].as_str().unwrap_or_default(),r["value"],r["rev"]);
+                }
+                text
+            }
+            _=>return Err("file type mismatch".into()),
+        };
+        tx.commit()?;
+        Ok(body)
+    }
+
     pub fn list_baselines(&self) -> Result<Value> {
         let mut q = self.0.prepare("SELECT name FROM baselines ORDER BY name")?;
         let rows = q.query_map([], |r| r.get::<_,String>(0))?;

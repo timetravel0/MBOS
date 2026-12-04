@@ -17,7 +17,7 @@ if [[ -d /lib/modules/$KREL ]]; then
     mkdir -p "$ROOT/lib/modules"
     MODROOT="/lib/modules/$KREL"
     mkdir -p "$ROOT$MODROOT"
-    for module in virtio_pci virtio_blk ext4; do
+    for module in virtio_pci virtio_blk ext4 fuse; do
         deps=$(modprobe --set-version "$KREL" --show-depends "$module") || { echo "Cannot resolve $module for $KREL"; exit 1; }
         while read -r action path rest; do
             [[ "$action" == insmod ]] || continue
@@ -38,6 +38,19 @@ fi
 for app in ln rm mktemp modprobe sh mount umount mkdir cat echo sleep poweroff sync ls touch mdev grep printf basename; do ln -s busybox "$ROOT/bin/$app"; done
 cp target/x86_64-unknown-linux-musl/release/mbos "$ROOT/bin/mbos-core"
 if readelf -l "$ROOT/bin/mbos-core" | grep -q 'Requesting program interpreter'; then echo "MBOS must be statically linked"; exit 1; fi
+# Build the small FUSE adapter against the host libfuse3; copy its exact runtime ABI.
+cc -O2 -Wall -Wextra -Werror boot/model_fs.c -o "$ROOT/bin/mbosfs" $(pkg-config --cflags --libs fuse3)
+ldd "$ROOT/bin/mbosfs" | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//){print $i;break}}' | while read -r lib; do
+    mkdir -p "$ROOT$(dirname "$lib")"
+    cp -L "$lib" "$ROOT$lib"
+done
+# Include fusermount3 for libfuse's mount/unmount fallback.
+FM=$(command -v fusermount3)
+cp "$FM" "$ROOT/bin/fusermount3"
+ldd "$FM" | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//){print $i;break}}' | while read -r lib; do
+    mkdir -p "$ROOT$(dirname "$lib")"
+    cp -L "$lib" "$ROOT$lib"
+done
 cp boot/init "$ROOT/init"
 cp boot/mbos "$ROOT/bin/mbos"
 cp boot/workspace "$ROOT/bin/workspace"

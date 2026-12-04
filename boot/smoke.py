@@ -55,7 +55,13 @@ with tempfile.TemporaryDirectory() as tmp:
                    ("mbos resolve proposal", b'"value": 42000'),
                    ("mbos template letter 'Budget: {{sample:amount}}'", b"\r\n1"),
                    ("mbos read letter", b"Budget: 42000"),
+                   ("mbos mount", b"MBOS MODELFS OK:"),
+                   ("cat /model/letter.md", b"Budget: 42000"),
+                   ("mbos set sample amount 43000", b"\r\n3"),
+                   ("cat /model/letter.md", b"Budget: 43000"),
+                   ("if echo bad > /model/letter.md; then echo BAD; else echo READONLY_OK; fi", b"\r\nREADONLY_OK"),
+                   ("mbos unmount", b"MBOS MODELFS UNMOUNTED"),
                    ("mbos backup first", b"MBOS BACKUP OK:"),
                    ("mbos status", b'"schema": 4')])
-    session(disk, [("mbos get proof", b"271828"), ("mbos read letter", b"Budget: 42000"), ("mbos resolve proposal", b'"value": 42000'), ("mbos list", b'"id": "sample"'), ("mbos-core /mnt/data/backups/first.db verify", b'"head":')])
+    session(disk, [("mbos get proof", b"271828"), ("mbos read letter", b"Budget: 43000"), ("mbos resolve proposal", b'"value": 43000'), ("mbos list", b'"id": "sample"'), ("mbos-core /mnt/data/backups/first.db verify", b'"head":')])
 print("MBOS BOOT + PERSISTENCE PASS")

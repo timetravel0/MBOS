@@ -36,7 +36,7 @@ On the host run `bash boot/run.sh` again. In the guest run `mbos get proof`: exp
 
 ```sh
 sudo apt-get update
-sudo apt-get install linux-image-generic busybox-static musl-tools cpio qemu-system-x86 e2fsprogs kmod zstd xz-utils
+sudo apt-get install linux-image-generic busybox-static musl-tools cpio qemu-system-x86 e2fsprogs kmod zstd xz-utils libfuse3-dev fuse3 pkg-config
 sudo chmod a+r /boot/vmlinuz-*
 rustup target add x86_64-unknown-linux-musl
 CC_x86_64_unknown_linux_musl=musl-gcc bash boot/build.sh
@@ -98,7 +98,29 @@ mbos impact cost
 mbos verify
 ```
 
-Expected: live prose says 60000 and approved says 50000; baseline prose contains 50000 in both positions. Rendered Markdown starts with the same live prose. Impact lists offer. Edit using `mbos edit-template offer 'New budget: {{cost:amount}}'`; references are regenerated atomically. Invalid or nonexistent references fail the entire write. Tokens are explicit top-level fields; repeated identical tokens share one reference. Existing ordinary documents are unchanged. New template documents use schema 4 but older binaries do not enforce template semantics: do not downgrade a workspace containing templates. This is a static file projection, not a mounted filesystem. No recursive text evaluation; strings are inserted verbatim. Host test: `cargo test --locked --test templates`. Guest test: `python3 boot/smoke.py`. Verification pending for this candidate.
+Expected: live prose says 60000 and approved says 50000; baseline prose contains 50000 in both positions. Rendered Markdown starts with the same live prose. Impact lists offer. Edit using `mbos edit-template offer 'New budget: {{cost:amount}}'`; references are regenerated atomically. Invalid or nonexistent references fail the entire write. Tokens are explicit top-level fields; repeated identical tokens share one reference. Existing ordinary documents are unchanged. New template documents use schema 4 but older binaries do not enforce template semantics: do not downgrade a workspace containing templates. This is a static file projection, not a mounted filesystem. No recursive text evaluation; strings are inserted verbatim. Host test: `cargo test --locked --test templates`. Guest test: `python3 boot/smoke.py`. Host CI passed at 1a4c226 ([run 17](https://github.com/timetravel0/MBOS/actions/runs/47265724052)); guest verification was pending at last check.
+
+## v0.1.5 candidate — live ModelFS
+
+After a successful boot build, open the guest and use a fresh workspace or unique IDs:
+
+```sh
+mbos create price
+mbos set price amount 50
+mbos template quote 'Live {{price:amount}}; frozen {{price:amount@2}}'
+mbos mount
+ls /model
+cat /model/quote.md
+mbos set price amount 60
+cat /model/quote.md
+echo bad > /model/quote.md
+mbos unmount
+mbos shutdown
+```
+
+Expected: first read shows Live 50; frozen 50, second read Live 60; frozen 50. File writes fail with a read-only filesystem error. `/model/price.json` contains latest data. No explicit render is needed. Each open holds a private byte snapshot; a subsequent open observes the new committed state. Directory is flat, Linux-only and read-only. Do not use ModelFS as an authentication boundary; guest is privileged. ModelFS invokes the core per operation; 16 MiB per request limit, not optimized for bulk data. A single file read is consistent; multiple file opens are not a workspace-wide transaction. Use render with a baseline for frozen multi-file exports. No schema change. Mount is opt-in; unmount before shutdown.
+
+Build prerequisites now include libfuse3-dev, fuse3 and pkg-config. `cargo test --locked --test model_files` validates the engine view; `python3 boot/smoke.py` additionally mounts the actual kernel FUSE filesystem, checks live updates, rejects direct writes and reboots. New candidate CI is pending.
 
 ## Documentation
 - [Manifesto](docs/MANIFESTO.md)

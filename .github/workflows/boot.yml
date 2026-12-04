@@ -14,7 +14,7 @@ jobs:
       - name: Install build and emulator prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y linux-image-generic busybox-static musl-tools cpio qemu-system-x86 e2fsprogs kmod zstd xz-utils
+          sudo apt-get install -y linux-image-generic busybox-static musl-tools cpio qemu-system-x86 e2fsprogs kmod zstd xz-utils libfuse3-dev fuse3 pkg-config
           sudo chmod a+r /boot/vmlinuz-*
           rustup target add x86_64-unknown-linux-musl
       - name: Build boot bundle

@@ -54,3 +54,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Explicit live and pinned inline tokens; derived references and atomic validation through journal apply.
 - Plain-text read, guided template editing and rendered Markdown; host and guest acceptance tests.
 - Schema unchanged; older binaries must not edit template workspaces. CI pending.
+
+## Step 8 — Live ModelFS candidate
+- Read-only FUSE 3 mount /model, per-open snapshots, direct I/O and disabled lookup caches.
+- Engine-only resolution with no shell interpolation; optional mount and clean unmount.
+- Engine and actual guest mount tests; CI pending. No database schema change.

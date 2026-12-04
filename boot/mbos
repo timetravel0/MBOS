@@ -4,6 +4,8 @@ DB=${MBOS_DB:?MBOS data disk not mounted}
 case "${1:-help}" in
 help)
     echo "MBOS | Your model workspace"
+    echo "mbos mount                        mount live files at /model"
+    echo "mbos unmount                      unmount /model"
     echo "mbos workspace                    guided interactive menu"
     echo "mbos status                       model store summary"
     echo "mbos backup NAME                  verified journal backup"
@@ -24,6 +26,16 @@ help)
     echo "Actor: MBOS_ACTOR (default: local; declared, not authenticated)"
     echo "mbos render /mnt/data/view [BASELINE]"
     echo "mbos verify | head | replay /mnt/data/rebuilt.db | demo | shutdown"
+    ;;
+mount)
+    mkdir -p /model
+    if grep -q ' /model ' /proc/mounts; then echo "ModelFS already mounted"; exit 1; fi
+    mbosfs "$DB" /model
+    echo "MBOS MODELFS OK: /model"
+    ;;
+unmount)
+    umount /model
+    echo "MBOS MODELFS UNMOUNTED"
     ;;
 workspace) exec /bin/workspace ;;
 backup)
@@ -52,6 +64,6 @@ demo)
     mbos-core "$D" impact budget
     echo "MBOS DEMO OK: $D"
     ;;
-shutdown) sync; umount /mnt/data; poweroff -f ;;
+shutdown) if grep -q ' /model ' /proc/mounts; then umount /model; fi; sync; umount /mnt/data; poweroff -f ;;
 *) exec mbos-core "$DB" "$@" ;;
 esac

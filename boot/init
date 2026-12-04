@@ -7,6 +7,8 @@ mount -t tmpfs tmpfs /tmp
 modprobe virtio_pci 2>/dev/null || true
 modprobe virtio_blk 2>/dev/null || true
 modprobe ext4 2>/dev/null || true
+modprobe fuse 2>/dev/null || true
+mkdir -p /model
 mkdir -p /mnt/data
 for i in 1 2 3 4 5; do [ -b /dev/vda ] && break; sleep 1; done
 # QEMU attaches a raw ext4 disk via virtio-blk. Refuse silent fallback.
