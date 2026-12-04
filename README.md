@@ -9,12 +9,11 @@ MBOS is a research project exploring an operating environment built on Model-Bas
 Secure by design and OS-level model governance are mandatory. MBOS is not intended to be merely a semantic web application: model policy must govern real runtime resources through a platform-enforced reference monitor. The current Linux-based local prototype does not yet provide complete mediation or authenticated multiuser isolation. See [ADR-0012](docs/adr/0012-secure-model-native-os.md), [Security](docs/SECURITY.md) and [Roadmap](docs/ROADMAP.md).
 
 ## Status
-v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based appliance: boot smoke test passed on branch `asot-core` at ee5d118 (run 47228613046). Independent kernel remains a later milestone.
+Plan, exit criteria and current status of every milestone live only in the **[ROADMAP](docs/ROADMAP.md)**. This README explains how to use and test features; it does not state status.
 
+## Boot MBOS in a virtual machine
 
-## Boot MBOS in a virtual machine — v0.1.1 candidate
-
-The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. The verified previous boot bundle is available from [run 7](https://github.com/timetravel0/MBOS/actions/runs/47229359671/artifacts/15784593591). The v0.1.2 usability build passed [boot run 8](https://github.com/timetravel0/MBOS/actions/runs/47232219651) and [host run 14](https://github.com/timetravel0/MBOS/actions/runs/47232219567) at 81d7976.
+The first autonomous environment is a Linux-based appliance, not an independent kernel. It requires no Rust installation on the machine running a downloaded bundle. The bundle is a Linux kernel and initramfs, not an ISO. Download the `mbos-x86_64-boot` artifact from the latest successful [MBOS boot image run](https://github.com/timetravel0/MBOS/actions/workflows/boot.yml).
 
 ### Download and launch (Linux x86-64)
 
@@ -49,9 +48,9 @@ python3 boot/smoke.py
 
 Expected final marker: `MBOS BOOT + PERSISTENCE PASS`. The smoke test uses its own temporary disk, boots twice and verifies persistence. `dist/SHA256SUMS` is checked before every launch. Kernel and matching modules come from the build host; this is a repeatable procedure, not yet a bit-for-bit reproducible image. Requires Python 3 for the smoke test. No macOS/Windows boot support has been verified.
 
-## v0.1.2 usability — verified at 81d7976 — no JSON required
+## Usability — no JSON required
 
-The new boot artifact includes a standalone `run.sh`. After successful CI for this candidate, extract all four files into a fresh directory on Ubuntu Linux, install QEMU and e2fsprogs, then run `bash run.sh`. No repository checkout or Rust toolchain is required. Verify the supplied checksums before execution with `sha256sum -c SHA256SUMS`. Existing data disks are never reformatted; use a new disk when switching from a pre-schema-4 database. To back up, shut down cleanly and copy data.img to a safe location.
+The new boot artifact includes a standalone `run.sh`. Extract all four files into a fresh directory on Ubuntu Linux, install QEMU and e2fsprogs, then run `bash run.sh`. No repository checkout or Rust toolchain is required. Verify the supplied checksums before execution with `sha256sum -c SHA256SUMS`. Existing data disks are never reformatted; use a new disk when switching from a pre-schema-4 database. To back up, shut down cleanly and copy data.img to a safe location.
 
 In the guest, on a fresh data disk:
 
@@ -74,17 +73,19 @@ mbos shutdown
 
 Expected: report shows 60000, contract 50000; three objects and approved baseline appear; verify returns a head digest. Restart with the same disk and repeat the resolve commands. Duplicate links and invalid object types must fail without altering the store. Values parse as JSON scalars/structures when valid, otherwise plain strings. To force a string such as a numeric identifier, pass a quoted JSON string (e.g. `'"001"'`). Actor identity remains declared, not authenticated.
 
-Host test: `cargo test --locked --test usability`. Guest test: `python3 boot/smoke.py`. Both must pass before promoting this candidate. Boot artifacts from previous runs do not contain these new commands.
+Host test: `cargo test --locked --test usability`. Guest test: `python3 boot/smoke.py`. Boot artifacts from older runs may not contain these commands.
 
-## v0.1.3 stabilization — CI verified
+## Stabilization: guided menu, backup, snapshot reads
+
+The boot build includes only the dependency closure of virtio_pci, virtio_blk and ext4 rather than copying the entire module tree. Kernel module compatibility and the smaller initramfs must be validated by the boot workflow. The guided menu is single-line text input, not a full-screen editor.
 
 In the guest run `mbos workspace` for a guided menu; choose 0 to return to the shell. Create a data object, set its field, create a document, link the field and read the document using menu choices 2, 3, 4, 6, 7. No JSON is necessary. `mbos status` lists schema, actor, counts and journal head.
 
 Create a verified backup with `mbos backup first`. Expected: MBOS BACKUP OK and /mnt/data/backups/first.db. Backups are on the same disk; copy the entire disk after a clean shutdown for independent protection. Verify a backup with `mbos-core /mnt/data/backups/first.db verify`. To recover without overwriting existing data, use a new destination: `mbos-core /mnt/data/backups/first.db replay /mnt/data/recovered.db`, then `mbos-core /mnt/data/recovered.db verify`. This does not switch the active workspace automatically.
 
-Render and verify now use a single SQLite read snapshot. The rendered manifest head identifies the snapshot of the journal (not necessarily the baseline creation event). Files are static projections, not a live filesystem. Test with `cargo test --locked --all-targets` and `python3 boot/smoke.py`. Verified at 21d0278: [host run 16](https://github.com/timetravel0/MBOS/actions/runs/47233554854), [boot run 10](https://github.com/timetravel0/MBOS/actions/runs/47233554837).
+Render and verify now use a single SQLite read snapshot. The rendered manifest head identifies the snapshot of the journal (not necessarily the baseline creation event). Files are static projections, not a live filesystem. Test with `cargo test --locked --all-targets` and `python3 boot/smoke.py`.
 
-## v0.1.4 candidate — model-native documents
+## Model-native documents
 
 Use a fresh guest database or unique object IDs:
 
@@ -102,9 +103,9 @@ mbos impact cost
 mbos verify
 ```
 
-Expected: live prose says 60000 and approved says 50000; baseline prose contains 50000 in both positions. Rendered Markdown starts with the same live prose. Impact lists offer. Edit using `mbos edit-template offer 'New budget: {{cost:amount}}'`; references are regenerated atomically. Invalid or nonexistent references fail the entire write. Tokens are explicit top-level fields; repeated identical tokens share one reference. Existing ordinary documents are unchanged. New template documents use schema 4 but older binaries do not enforce template semantics: do not downgrade a workspace containing templates. This is a static file projection, not a mounted filesystem. No recursive text evaluation; strings are inserted verbatim. Host test: `cargo test --locked --test templates`. Guest test: `python3 boot/smoke.py`. Host CI passed at 1a4c226 ([run 17](https://github.com/timetravel0/MBOS/actions/runs/47265724052)); guest verification was pending at last check.
+Expected: live prose says 60000 and approved says 50000; baseline prose contains 50000 in both positions. Rendered Markdown starts with the same live prose. Impact lists offer. Edit using `mbos edit-template offer 'New budget: {{cost:amount}}'`; references are regenerated atomically. Invalid or nonexistent references fail the entire write. Tokens are explicit top-level fields; repeated identical tokens share one reference. Existing ordinary documents are unchanged. New template documents use schema 4 but older binaries do not enforce template semantics: do not downgrade a workspace containing templates. This is a static file projection, not a mounted filesystem. No recursive text evaluation; strings are inserted verbatim. Host test: `cargo test --locked --test templates`. Guest test: `python3 boot/smoke.py`.
 
-## v0.1.5 candidate — live ModelFS
+## Live ModelFS
 
 After a successful boot build, open the guest and use a fresh workspace or unique IDs:
 
@@ -124,11 +125,11 @@ mbos shutdown
 
 Expected: first read shows Live 50; frozen 50, second read Live 60; frozen 50. File writes fail with a read-only filesystem error. `/model/price.json` contains latest data. No explicit render is needed. Each open holds a private byte snapshot; a subsequent open observes the new committed state. Directory is flat, Linux-only and read-only. Do not use ModelFS as an authentication boundary; guest is privileged. ModelFS invokes the core per operation; 16 MiB per request limit, not optimized for bulk data. A single file read is consistent; multiple file opens are not a workspace-wide transaction. Use render with a baseline for frozen multi-file exports. No schema change. Mount is opt-in; unmount before shutdown.
 
-Build prerequisites now include libfuse3-dev, fuse3 and pkg-config. `cargo test --locked --test model_files` validates the engine view; `python3 boot/smoke.py` additionally mounts the actual kernel FUSE filesystem, checks live updates, rejects direct writes and reboots. Verified v0.1.5 at 3ed5030: [host run 18](https://github.com/timetravel0/MBOS/actions/runs/47266095305), [boot run 12](https://github.com/timetravel0/MBOS/actions/runs/47266095310).
+Build prerequisites now include libfuse3-dev, fuse3 and pkg-config. `cargo test --locked --test model_files` validates the engine view; `python3 boot/smoke.py` additionally mounts the actual kernel FUSE filesystem, checks live updates, rejects direct writes and reboots.
 
-## v0.2.0 candidate — Local Graphical Workspace
+## Local graphical Workspace
 
-After candidate CI succeeds, download the corresponding boot artifact and extract all four files. On Ubuntu with QEMU and e2fsprogs installed:
+Download the boot artifact and extract all four files. On Ubuntu with QEMU and e2fsprogs installed:
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -139,9 +140,9 @@ Open http://127.0.0.1:8080 on the host. Copy the temporary token printed after M
 
 The interface is a dependency-free responsive HTML/CSS/JS prototype served by the Rust core. The model API accepts only explicit operations and expected revisions. The browser never accesses SQLite or chooses its actor. One local actor, ephemeral 256-bit token, same-origin checks, bounded HTTP requests, no CORS, no LAN binding. HTTP is unencrypted and intended only for a trusted local host. Do not forward the port or expose it to the LAN. This is not production authentication; multiuser identities, sessions, TLS, rate limiting and authorization policies are future gates. For offline boot use `MBOS_WEB=0 bash run.sh`; change the local port with MBOS_WEB_PORT=8081.
 
-Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected marker MBOS WEB GUEST PASS. Browser manual acceptance as above; no browser automation yet. Existing ModelFS and boot regression tests remain mandatory. Host and QEMU API verified at e464f40: [host run 19](https://github.com/timetravel0/MBOS/actions/runs/47267793345), [boot run 13](https://github.com/timetravel0/MBOS/actions/runs/47267793344).
+Host API test: `cargo test --locked --test web`. Guest end-to-end API test: `python3 boot/web_smoke.py` after building the image. Expected marker MBOS WEB GUEST PASS. Existing ModelFS and boot regression tests remain mandatory.
 
-## v0.2.1 candidate — browser acceptance and portability
+## Browser acceptance and portability
 
 The Model API now lives in src/model_api.rs, independent of the HTTP transport, but still relies on Store/SQLite. Actor is supplied by the trusted caller, never the JSON request. Host test: `cargo test --locked --test model_api`. Browser test (Linux, Python 3 and Chromium prerequisites):
 
@@ -153,9 +154,9 @@ python3 -m venv /tmp/mbos-browser
 /tmp/mbos-browser/bin/python workspace/browser_test.py
 ```
 
-Expected MBOS BROWSER PASS: login, create and edit data, insert a document reference, save, update source, observe new resolved text, mobile-width layout and verify journal. CI pending for this candidate. LAN remains disabled. Independent kernel design and staged acceptance gates are in [ADR-0009](docs/adr/0009-kernel-independence.md).
+Expected MBOS BROWSER PASS: login, create and edit data, insert a document reference, save, update source, observe new resolved text, mobile-width layout and verify journal. LAN remains disabled. Independent kernel design and staged acceptance gates are in [ADR-0009](docs/adr/0009-kernel-independence.md).
 
-## Ontology Engine v0.2.2 candidate
+## Ontology engine
 
 Ontologies are first-class journaled objects, not configuration outside ASOT.
 Instances pin an ontology revision, declare a stable type and contain validated
@@ -187,10 +188,10 @@ nested field references, ontology-wide steward policy, semantic trace queries
 and AI import remain future work. Units are labels on numeric properties, not a
 dimensional arithmetic system. Relation targets must already exist; multi-object
 creation and mandatory cycles need future batch transactions. The current GUI
-has a JSON editor, not a visual ontology designer. CI pending. Browser runner
+has a JSON editor, not a visual ontology designer. Browser runner
 pinned to Ubuntu 24.04 after Playwright failed on ubuntu-latest (26.04).
 
-## Integrated semantic import candidate
+## Semantic import
 
 The ontology engine now supports single inheritance, inherited property constraints,
 stable ancestry, bounded revision-aware bidirectional trace, typed property
@@ -232,7 +233,7 @@ the complete proposal before approval. No PDF/DOCX/OCR, general OWL reasoning,
 automatic cross-ontology equivalence, semantic coverage or predictive rules
 are claimed. CI and live AI evaluation are separate; no live AI evaluated yet.
 
-## v0.3 Semantic Operating Environment — integrated candidate
+## Semantic operating environment
 
 Install the native starter ontology (one namespace, not independent interoperable
 OWL packages):
@@ -274,16 +275,14 @@ optional per concrete type, exact keys, immutable values; fuzzy matching and
 cross-ontology equivalence remain review tasks. JSON Workspace actions expose
 these operations; no full graphical ontology designer or in-guest AI yet.
 
-This is an integrated candidate, not a passed v0.3 release. Full 10-document
-live-AI evaluation, multi-authority authentication, general ontology reasoner,
-durable revalidation workflow, ontology package composition, source-format
-fidelity and browser/guest end-to-end semantic acceptance remain gates.
+Not implemented: general ontology reasoner, durable revalidation workflow,
+ontology package composition, source-format fidelity. Status: [ROADMAP](docs/ROADMAP.md).
 
 ## AI providers — Codex, Claude Code and Ollama
 
 See [AI integration](docs/AI_INTEGRATION.md) for local MCP setup, read/preview tools, explicit provider proposal exchange and data-sharing boundaries. Tests: `python3 tools/test_mbos_mcp.py` and `python3 tools/test_semantic_planner.py`. Live clients are not yet verified.
 
-## v0.3 release candidate acceptance
+## Semantic acceptance tests
 
 ```sh
 cargo test --locked --all-targets
@@ -299,12 +298,10 @@ documents, checks preview rollback, what-if, baseline, restart, replay and
 classification. Browser acceptance now includes file/JSON import review.
 The agent token is distinct from the Workspace token and server-enforced
 read/preview only. Copy only MBOS AGENT TOKEN to MBOS_AGENT_TOKEN.
-No live Codex/Claude calls or external charges are part of CI. Release
-promotion requires live client acceptance and mixed-format quality evaluation.
-See updated roadmap for remaining gates; do not treat this candidate as
-full ASC-10 compliance or production multiuser security.
+No live Codex/Claude calls or external charges are part of CI. Status and
+remaining gates: [ROADMAP](docs/ROADMAP.md).
 
-## Secure runtime candidate (Linux, isolated test VM only)
+## Secure runtime (Linux, isolated test VM only)
 
 ```sh
 cargo build --locked
@@ -339,7 +336,7 @@ The offline bundle verifier requires a separately provisioned trusted public key
 and a signed SHA256SUMS manifest: bash tools/verify_bundle.sh dist trusted.pem.
 It does not establish a hardware secure boot chain. See ADR-0015.
 
-## Unified v0.4 runtime candidate
+## Secure guest profile
 
 ```sh
 MBOS_SECURE=1 bash boot/run.sh
@@ -365,7 +362,7 @@ integrated fixture only in a disposable Linux VM after implementation:
 sudo python3 tools/runtime_acceptance.py; python3 boot/secure_smoke.py.
 See ADR-0016 for exact scope and remaining release gates.
 
-## Local secure graphical Workspace candidate
+## Local secure graphical Workspace
 
 On an existing authenticated Linux desktop, with Python Tk installed and a
 running protected broker, launch under a granted non-root UID:
@@ -398,10 +395,7 @@ See ADR-0017. No manual intermediate tests executed.
 
 MBOS does not claim SysML conformance or novelty of its individual mechanisms. Its research hypothesis is that integrating them into an operating environment yields measurable benefits.
 
-
-## Quick start — v0.1 prototype candidate
-
-**Current status:** core implementation, baseline resolution, journal replay and interrupted transaction tests passed on Linux at commit 8bf6b25; final acceptance coverage is being expanded. This is a host CLI, not a bootable OS.
+## Quick start — host CLI
 
 ### 1. Download and build
 
@@ -416,7 +410,7 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 ```
 
-Expected: build exits 0; the integration suite passes (document thread, validation, replay and interrupted transaction; crash_worker is a subprocess helper); lint exits 0 if no warnings. Both test and lint commands passed in [CI run 1](https://github.com/timetravel0/MBOS/actions/runs/47223167890) for commit 02236ac; this is historical evidence, not verification of later changes. See [CI runs](https://github.com/timetravel0/MBOS/actions).
+Expected: build exits 0; the integration suite passes (document thread, validation, replay and interrupted transaction; crash_worker is a subprocess helper); lint exits 0 if no warnings. See [CI runs](https://github.com/timetravel0/MBOS/actions).
 
 ### 2. Run the complete document-thread demonstration (UC-01)
 
@@ -518,56 +512,13 @@ Expected: each `render` returns `{"dir": ..., "files": 3, "head": ...}`. `view/r
 
 ### 5. Record verification
 
-Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the milestone remains open.
+Record the output of `git rev-parse HEAD`, `rustc --version`, `cargo --version`, host OS, command exit codes and test output in the relevant [GitHub issue](https://github.com/timetravel0/MBOS/issues). Redact private paths and secrets. A failed check means the related [ROADMAP](docs/ROADMAP.md) criterion stays Open.
 
 Databases created before schema 2 (branch `asot-core`) are refused; recreate them. See [CHANGELOG](CHANGELOG.md).
 
 Object IDs are limited to `A-Z a-z 0-9 . _ -` (max 128, not starting with `.`).
 
-Known limitations: authority uses declared (not authenticated) identity; the hash chain is unsigned (tamper evidence only); cryptographic integrity, export/import or bootable kernel. See [prototype details](docs/PROTOTYPE.md) and [requirements](docs/REQUIREMENTS.md).
-
-## How to test every milestone
-
-Future rows specify proposed acceptance scenarios, not executable instructions for features that do not exist yet. Before each milestone is declared complete, replace its planned instructions with exact runnable commands, prerequisites, expected output and linked verification evidence in this README.
-
-| Milestone | Status | Acceptance demonstration |
-|---|---|---|
-| v0.0.1 — Architecture | Published | Read linked docs; inspect requirement IDs, ADR and JSON example |
-| v0.1 — Truth Engine | CI passed at aacaddf | Run host Quick start and acceptance tests |
-| v0.1.1 — Boot appliance | Boot smoke test passed at ee5d118 (branch) | Boot QEMU, run demo, reboot and verify persistent object |
-| v0.2 — Model API | Planned | Create/query through API; reject unauthorized write; export/import preserving IDs |
-| v0.3 — Workspace | Planned | Edit a fact in UI; inspect floating and pinned documents and impact view |
-| v0.4 — Execution | Planned | Run a modeled workflow; reject invalid transition; reconcile observed state |
-| v0.5 — AI adapters | Planned | Link agent output to source revisions; reject unauthorized actions; detect stale output |
-| v0.6 — Boot experiment | Planned | Build or download image; boot in QEMU; exercise model API on independent kernel |
-| v1.0 — Research release | Planned | Reproduce release build and run linked acceptance suite; publish benchmark and limitations |
-
-**Definition of Done:** Download → Build → Run → Test → Verify. Every milestone must document supported environments, exact commands, expected outputs and failure cases, requirement traceability, known limitations and actual test evidence for the release commit. For bootable milestones include image checksums, QEMU commands, expected console output and shutdown instructions. No passing status without evidence.
-
-## Verification evidence — core v0.1
-
-[Run 5](https://github.com/timetravel0/MBOS/actions/runs/47224812425) tested commit `8bf6b25289f636b4858e6a0f0882c38d53a69959` on Linux x86-64 with Rust 1.100.1. Cargo reported 5 passed, 0 failed (including one subprocess helper); Clippy passed with warnings denied. This verifies the tested core, not every acceptance criterion or later commit.
-
-Final acceptance tests: run `cargo test --test thread` and `cargo test --test cli`. The additional tests cover identity across rename-like payload changes, deduplicated transitive impact and the complete CLI workflow with independent processes. Their results must be recorded after CI completes.
-
-[CI run 6](https://github.com/timetravel0/MBOS/actions/runs/47225133205) passed at aacaddf, including the expanded acceptance suite. Boot appliance verification is separate and pending.
-
-## Verification evidence — branch `asot-core` (steps 1–4)
-
-At commit `ee5d118` on Linux x86-64 (GitHub Actions, stable Rust):
-- [MBOS verification run 47228612793](https://github.com/timetravel0/MBOS/actions/runs/47228612793): `cargo test --all-targets` (12 library/integration tests plus the CLI workflow) and Clippy with warnings denied passed.
-- [MBOS boot image run 47228613046](https://github.com/timetravel0/MBOS/actions/runs/47228613046): QEMU booted twice, ran the demo and printed `MBOS BOOT + PERSISTENCE PASS`. This is the first passing boot run; earlier runs, including `master` at 27eb3ba, crashed on an AVX instruction (see [CHANGELOG](CHANGELOG.md)).
-- Every README command in sections 2–4d was also run locally on macOS (arm64, Rust 1.97.1) with the documented results.
-
-
-The v0.1.3 build includes only the dependency closure of virtio_pci, virtio_blk and ext4 rather than copying the entire module tree. Kernel module compatibility and the smaller initramfs must be validated by the boot workflow. The guided menu is single-line text input, not a full-screen editor.
-
-## Verification evidence — branch `asot-core` at a92ecdd
-
-First fully green CI since d850c6e. Commits d850c6e–a1861be had failing CI (Browser acceptance, then Clippy on Linux), so the reference monitor acceptance did not run after f9b7cfb, and `boot/secure_smoke.py` never ran because of a YAML folding error in `boot.yml`.
-- [MBOS verification run 47294676781](https://github.com/timetravel0/MBOS/actions/runs/47294676781): cargo test, Clippy (`-D warnings`), Linux reference monitor acceptance (`tools/runtime_acceptance.py`), document extraction fixtures and Playwright browser acceptance all passed.
-- [MBOS boot image run 47294676758](https://github.com/timetravel0/MBOS/actions/runs/47294676758): boot + persistence, guest Workspace API and secure runtime boot smoke tests all passed.
-- Browser acceptance was flaky (about 1 failure in 8 locally); after the fix it passed 15 of 15 local runs.
+Known limitations: [Security](docs/SECURITY.md); missing work: [ROADMAP](docs/ROADMAP.md).
 
 ## Identity (ADR-0018)
 

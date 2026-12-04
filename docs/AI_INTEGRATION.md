@@ -1,6 +1,6 @@
 # Provider-neutral AI integration
 
-Status: v0.3 candidate, live clients not yet verified.
+Status: [ROADMAP](ROADMAP.md) (v0.3 RC).
 
 Two modes:
 1. Codex CLI / Claude Code connect to the running MBOS local Workspace using

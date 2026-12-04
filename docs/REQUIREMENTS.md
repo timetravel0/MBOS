@@ -1,6 +1,6 @@
 # Requirements and verification matrix
 
-Requirements R-001–R-009 and R-011 are v0.1 scope; R-010 and R-012 belong to v0.2 as documented in the roadmap. Verification status is tracked against actual CI runs in the README. Stable IDs are caller-assigned; changing a name stored in payload does not change the ID.
+This file defines requirements and the tests that trace to them. Which milestone needs which requirement, and its status, is defined only in the [ROADMAP](ROADMAP.md). Stable IDs are caller-assigned; changing a name stored in payload does not change the ID.
 
 | ID | Requirement | Acceptance evidence |
 |---|---|---|
@@ -19,18 +19,14 @@ Requirements R-001–R-009 and R-011 are v0.1 scope; R-010 and R-012 belong to v
 
 Each implementation PR references requirement IDs and tests. Release evidence identifies commit and test results.
 
-## Evidence at 8bf6b25
-
-[CI run 5](https://github.com/timetravel0/MBOS/actions/runs/47224812425): 5 tests passed, Clippy passed. R-002, R-003, R-004, R-006, R-007 (process interruption only), R-008, R-009, R-011 have direct assertions. R-001 and R-005 require expanded acceptance assertions; R-010 and R-012 are planned for v0.2. New acceptance tests are pending verification.
-
-## Branch asot-core
+## Test traceability
 
 - R-001–R-009, R-011: storage reworked so the journal is authoritative and replay re-validates every record (ADR-0003). Existing tests still pass; `identity_and_transitive_impact` now also covers a dependency cycle.
-- R-010 (partial): per-object authority enforced on writes and on replay with declared identities (ADR-0004). Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`. Authentication remains v0.2.
+- R-010 (partial): per-object authority enforced on writes and on replay with declared identities (ADR-0004). Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`. Authenticated principals in the secure profile: ADR-0018, tests `policy_grant_lets_a_principal_write_with_its_own_identity`, `tools/runtime_acceptance.py`.
 - Integrity (METAMODEL timestamp and digest; SECURITY journal corruption): hash-chained journal and `verify` (ADR-0005). Test: `journal_hash_chain_detects_tampering`.
 - Representation (Manifesto 5): read-only file view with traceable manifest (ADR-0006). Tests: `renders_model_as_files`, `rejects_unsafe_ids`.
 
-## Proposed extended requirements (not yet verified)
+## Extended requirements
 
 | ID | Requirement | Acceptance evidence |
 |---|---|---|
@@ -45,9 +41,9 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 
 Scenario IDs refer to Challenge Suite v0.3; see its legacy mapping for earlier IDs.
 
-These are proposed acceptance requirements, not implemented capability claims. Existing generic object-level impact does not satisfy them in full.
+Existing generic object-level impact does not satisfy them in full.
 
-## Mandatory cross-cutting OS and security requirements (proposed acceptance gates)
+## Cross-cutting OS and security requirements
 
 | ID | Requirement | Acceptance evidence |
 |---|---|---|
@@ -60,4 +56,4 @@ These are proposed acceptance requirements, not implemented capability claims. E
 | R-026 | Authorized projections and graph queries | protected nodes and metadata not disclosed via trace, search, ModelFS or export |
 | R-027 | Secure development and supply chain evidence | threat model, negative tests, dependency review, SBOM and signed release |
 
-R-020–027 are release requirements, not implemented claims. They apply across all ASC scenarios; no additional scenario numbering required.
+R-020–027 apply across all ASC scenarios; no additional scenario numbering required.

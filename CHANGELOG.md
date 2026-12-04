@@ -128,3 +128,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Removed `_runtime_uid` from payloads. Proposals keep `_runtime_proposal`.
 - New library items: `mbos::ADMIN`, `mbos::POLICY`, `mbos::principal(uid)`.
 - Tests: `policy_grant_lets_a_principal_write_with_its_own_identity`, `policy_not_owned_by_administrator_grants_nothing`. Runtime acceptance now checks the journal actor (`uid:61001`) and a clean payload.
+
+## Single source of plan and status
+- `docs/ROADMAP.md` is now the only place that defines milestones, exit criteria, status, evidence and the Definition of Done. It includes the v0.4 criteria table with what is done and what is missing, and the open owner decisions.
+- Removed duplicated or conflicting copies: the README milestone table (which defined v0.4 differently), README status line, evidence sections and version/status labels in headings; CI run claims in PROTOTYPE and REQUIREMENTS; the README-based gate in CONTRIBUTING; status labels in AI_INTEGRATION, SECURITY and METAMODEL.
+- New CI step "Single source of status" fails if CI run links appear outside the ROADMAP, or if any README/doc heading carries a status label (candidate, verified, Planned).

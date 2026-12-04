@@ -8,6 +8,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Single source of status (docs/ROADMAP.md)
+        run: |
+          docs=$(ls README.md CONTRIBUTING.md docs/*.md | grep -v docs/ROADMAP.md)
+          if grep -nE 'actions/runs/[0-9]' $docs; then echo "CI evidence belongs only in docs/ROADMAP.md"; exit 1; fi
+          if grep -nE '^#+ .*\b(candidate|[Vv]erified|Planned)\b' $docs; then echo "Status belongs only in docs/ROADMAP.md"; exit 1; fi
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings

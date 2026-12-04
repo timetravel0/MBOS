@@ -4,4 +4,4 @@ Use English for shared documentation and code. Link each change to requirement o
 
 ## Mandatory milestone verification gate
 
-Every feature PR must update README usage or verification instructions when behavior changes. A milestone is complete only when README provides prerequisites, exact download/build/run/test commands, expected outputs and failure cases, supported environments, requirement IDs, limitations and actual verification evidence tied to the tested commit. Future scenarios must be marked planned. No issue closure based only on code presence. Bootable milestones must include image checksums and reproducible emulator instructions. See [README](README.md#how-to-test-every-milestone).
+Plan, exit criteria, status and the Definition of Done live only in [ROADMAP](docs/ROADMAP.md); never restate them elsewhere. Every feature PR updates README usage and test instructions when behavior changes, and updates the ROADMAP status only with CI evidence for the exact commit. No issue closure based only on code presence.

@@ -1,33 +1,68 @@
-# MBOS roadmap — secure model-native operating system
+# MBOS roadmap — single source of plan and status
 
-Architecture mandate: [ADR-0012](adr/0012-secure-model-native-os.md). Security
-and OS differentiation are cross-cutting release gates, not late features.
-The ten ASC scenarios retain their IDs; R-020–027 extend their acceptance.
-Release status follows exact evidence.
+**This file is the only authoritative source for milestones, exit criteria and status.**
+Other documents link here and never restate milestone definitions or status (CI enforces this
+for README headings). History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
+requirement definitions in [REQUIREMENTS](REQUIREMENTS.md), scenarios in the
+[ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md).
 
-| Milestone | Scope | Exit criteria |
-|---|---|---|
-| v0.1–0.2 | Existing Truth Engine, boot, ModelFS, local Workspace | Preserve verified regressions |
-| v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial |
-| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections, isolated parsers/agents, live AI fixture and review metrics |
-| v0.4 | Model-native runtime on Linux | Privileged resource broker, isolated workloads, policy enforcement and revocation, desired/observed service reconciliation, hostile-process ASC-08 gate |
-| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate |
-| v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial and idempotent external effects |
-| v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation and secure boot/update path; semantic and security parity |
-| v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts and documented trust model |
+Architecture mandate: [ADR-0012](adr/0012-secure-model-native-os.md). Security and OS
+differentiation are cross-cutting release gates, not late features. No schedule or performance
+guarantees. A status changes only with linked evidence for an exact commit.
 
-Prioritize secure local runtime over UI expansion or LAN exposure. The existing
-v0.3 candidate is experimental; no production security or independent kernel
-claim. Dedicated kernel remains a parallel research track after defining portable
-resource/capability contracts. Linux support continues until selected runtime
-and security parity is proven. No schedule or performance guarantees.
+Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
+missing) · **Not started**.
 
-First v0.3.x runtime increment: UID-authenticated local broker, protected dedicated store and policy-generation read/write checks. Next: isolated service account and workload runner, secure semantic projection, dependency-aware service lifecycle and observed-state reconciliation; ASC-08 remains open.
+Last updated at commit `cc470e3` on branch `asot-core` (not yet merged into `master`).
+Latest evidence: [verification run 47295895234](https://github.com/timetravel0/MBOS/actions/runs/47295895234)
+and [boot run 47295895086](https://github.com/timetravel0/MBOS/actions/runs/47295895086), all steps green.
 
-Next runtime candidate: protected current document projection, admin semantic provisioning, dependency DAG and model-driven actual worker lifecycle. Browser overflow fix. Remaining: scoped typed queries and import, general workload sandbox, resource/device broker, policy compilation/revocation beyond requests, observed health and failure evidence, secure MCP/UI integration, secure boot, dedicated kernel. No release promotion without evidence.
+## Milestones
 
-Integrated runtime candidate: scoped typed reads, persistent scalar agent proposals with separate root approval and stale-policy rejection, secure UID MCP adapter, fixed-worker seccomp readiness, portable capability predicate, offline signed-bundle verifier. Remaining work remains mandatory: general workload sandbox, authenticated multi-authority, secure Workspace/ModelFS, continuous reconciliation and real resources, trusted boot/checkpoints, dedicated kernel and comparative ASC acceptance. No manual tests executed before integration; push CI remains enabled.
+| Milestone | Scope | Exit criteria | Status | Evidence / missing |
+|---|---|---|---|---|
+| v0.0.1 | Architecture baseline | Docs, requirement IDs, ADRs | Done | `docs/`, ADR-0001…0002 |
+| v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
+| v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Open | Done: `acceptance_v03`, browser import review, agent token is read/preview only. Missing: live AI client acceptance and mixed-format quality evaluation |
+| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections, isolated parsers/agents, live AI fixture and review metrics | Open | Done: authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Missing: written threat model, isolated parsers/agents, live AI fixture, review metrics |
+| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 0 of 5 criteria done |
+| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
+| v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects | Not started | |
+| v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
+| v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts, documented trust model | Not started | |
 
-Unified v0.4 candidate: opt-in secure guest profile with a single broker-owned journal, root semantic API, immutable application manifests, capability ceiling, worker memory/CPU limits, periodic reconciliation, five console client roles and integrated host/guest fixtures. These are not general sandboxed native applications or a secure graphical desktop. Remaining v0.4 gates: authenticated non-root graphical sessions, full mediated semantic access and multi-authority, general application sandbox, resource/IPC/network mediation and real application behavior, secure ModelFS, live AI and full ASC-08. No manual tests until the complete integration is available; automatic CI may run on push.
+## v0.4 exit criteria
 
-Latest v0.4 candidate adds actual bounded worker computation over authorized data, local UID-authenticated graphical panels, mediated file projection, document proposals and approval rechecking app ceilings. General native code sandbox, guest desktop/login, mounted secure ModelFS, network/device mediation and full acceptance remain open. No manual intermediate tests; release criteria unchanged.
+| # | Criterion | Requirements | Status | Evidence | Missing |
+|---|---|---|---|---|---|
+| 1 | Privileged resource broker | R-020, R-021 | Open | UID-authenticated broker, protected store, per-request checks (`runtime_acceptance.py`) | Mediates only model objects (no files, network, devices). Single-threaded with a world-writable socket: any local user can stall it. Hand-written FFI instead of `libc` |
+| 2 | Isolated workloads | R-021, R-023 | Open | Fixed seccomp worker (checksum only), memory/CPU limits | No real program runs sandboxed. ADR-0016: general applications must not be enabled without a real sandbox |
+| 3 | Policy enforcement and revocation | R-020, R-022 | Open | Revocation on next request; grants re-checked on replay (ADR-0018); app without grants observed as `denied` | Crash during a policy update (R-022) |
+| 4 | Desired/observed service reconciliation | R-025 | Open | Dependency DAG, real start/stop, state after broker restart | Full [ASC-08](ASOT_CHALLENGE_SUITE.md#asc-08--self-modelling-os) fixture: configuration C with impact preview, injected restart failure recorded in the journal, safe retry, D unaffected. "Observed" today means process alive, not healthy |
+| 5 | Hostile-process ASC-08 gate | R-021 | Open | Another UID cannot read the database file | Hostile workload attempting bypass via filesystem, IPC, network and devices, denied |
+
+Proposed order: (a) ASC-08 fixture → criterion 4; (b) crash during policy update → criterion 3;
+(c) concurrent broker with per-connection limits and `libc` → criterion 1; (d) real sandbox for
+at least one actual program that talks only to the broker → criterion 2; (e) hostile-process
+bypass suite → criterion 5. Critical path: (d) → (e).
+
+## Open decisions (owner)
+
+1. Must v0.3 RC and v0.3.x be Done before v0.4 can be Done? The table orders them, but work has proceeded in parallel.
+2. Is the [OS differentiation gate](adr/0012-secure-model-native-os.md#os-differentiation-gate) (measured comparison with an equivalently configured Linux stack) part of v0.4 or of v1.0?
+
+## Definition of Done
+
+Download → Build → Run → Test → Verify. A milestone is Done only when every exit criterion has:
+supported environments, exact commands, expected outputs and failure cases (in README usage
+sections), requirement IDs, known limitations and CI evidence for the exact commit (in this file).
+Bootable milestones also need image checksums, emulator commands, expected console output and
+shutdown instructions. No status without evidence.
+
+## Principles
+
+Prioritize the secure local runtime over UI expansion or LAN exposure. No production security
+or independent kernel claim. The dedicated kernel remains a parallel research track after
+portable resource/capability contracts exist; Linux support continues until runtime and security
+parity is proven. Compare against plain files plus Git and an equivalently configured Linux stack
+before claiming benefits.

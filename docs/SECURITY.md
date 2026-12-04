@@ -23,9 +23,9 @@ See [ADR-0012](adr/0012-secure-model-native-os.md). Every change affecting a tru
 | Network | Default off; authenticated TLS, rate limits, secure sessions | cross-origin, unauthenticated LAN, credential leakage denied |
 | Supply chain | Locked dependencies, SBOM, signed release, vulnerability review | altered artifact rejected |
 
-Current prototype gaps: declared actor is not authenticated; local token scopes are not object-level read isolation; root/host administrator and direct DB access are outside current enforcement; no verified boot, cryptographic principal signatures, authenticated external checkpoint, or production LAN. Keep experimental local status until remedied. No security bypass claims based only on passing unit tests.
+Current prototype gaps: the development profile uses declared, unauthenticated actors (the secure profile authenticates Linux UIDs, ADR-0018); local token scopes are not object-level read isolation; root/host administrator and direct DB access are outside current enforcement; no verified boot, cryptographic principal signatures, authenticated external checkpoint, or production LAN. Keep experimental local status until remedied. No security bypass claims based only on passing unit tests.
 
-Reference monitor candidate: dedicated local AF_UNIX broker, kernel UID credentials, protected storage, journaled grants and revocation on next request. See ADR-0013 for exact threat scope. Legacy semantic workspace remains experimental and separate; not yet complete mediation of MBOS resources.
+Reference monitor: dedicated local AF_UNIX broker, kernel UID credentials, protected storage, journaled grants and revocation on next request. See ADR-0013 for exact threat scope. Legacy semantic workspace remains experimental and separate; not yet complete mediation of MBOS resources.
 
 ADR-0014 adds conservative all-reference authorization for current document rendering and a fixed-worker service lifecycle. Restricted historical and graph queries remain denied. Root-owned binary and path ancestry checked; absolute request deadline bounds one slow client, but aggregate denial of service remains open. See [ADR-0014](adr/0014-model-native-service-runtime.md).
 
