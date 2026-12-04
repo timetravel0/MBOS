@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `3c332b3` on branch `asot-core` (not yet merged into `master`).
-Latest evidence: [verification run 47299136990](https://github.com/timetravel0/MBOS/actions/runs/47299136990)
-and [boot run 47299137102](https://github.com/timetravel0/MBOS/actions/runs/47299137102), all steps green.
+Last updated at commit `7323370` on branch `asot-core` (not yet merged into `master`).
+Latest evidence: [verification run 47301733834](https://github.com/timetravel0/MBOS/actions/runs/47301733834)
+and [boot run 47301733872](https://github.com/timetravel0/MBOS/actions/runs/47301733872), all steps green.
 
 ## Milestones
 
@@ -23,7 +23,7 @@ and [boot run 47299137102](https://github.com/timetravel0/MBOS/actions/runs/4729
 |---|---|---|---|---|
 | v0.0.1 | Architecture baseline | Docs, requirement IDs, ADRs | Done | `docs/`, ADR-0001…0002 |
 | v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
-| v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Open | Done: `acceptance_v03` (ten documents), browser import review (`browser_test.py`). Missing: a guest test of semantic operations (`web_smoke.py` covers put/template/resolve/verify only) and an automated test that the agent token is denied writes (enforced in `src/web.rs`, untested; earlier listed as done by mistake). Live AI acceptance moved to v0.5 |
+| v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Done | Latest evidence above. Host: `acceptance_v03` (ten documents), `agent_token_is_read_and_preview_only`. Guest: `web_smoke.py` marker `MBOS WEB GUEST SEMANTIC PASS` (semantic context, reviewed import, live render, impact, trace, agent denial). Browser: `browser_test.py` import review. Live AI acceptance moved to v0.5 |
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
 | **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 0 of 6 criteria done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
