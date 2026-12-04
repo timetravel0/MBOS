@@ -174,3 +174,9 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 
 ## v0.4 criterion 3: crash during policy update (R-022)
 - `runtime_acceptance.py` `MBOS POLICY CRASH PASS`: 20 policy updates, each followed by SIGKILL of the broker at a random 0–4 ms delay. After every restart: journal verifies, generation is old or new (never partial), an acknowledged update is durable, effective access matches the stored policy, and a proposal bound to an older generation is stale and cannot be approved.
+
+## v0.4 criterion 2: sandboxed document parser (R-023)
+- `src/extract.rs`: TXT/MD/DOCX/XLSX text extraction in Rust with a minimal zip reader (dependency `miniz_oxide` only), output identical to `tools/document_extract.py`. PDF not supported yet.
+- Broker op `document-extract`: one process per document under UID 61950, seccomp built before reading input (read fd 0, write fd 1, non-executable memory, exit), memory and CPU limits, 2 concurrent at most, run outside the journal thread. Request limit raised to 1.5 MiB.
+- Service and application UIDs limited to 61000–61899 (61900–61999 reserved).
+- Tests: extractor unit test, Rust/Python cross-check on deflate files, Linux acceptance (`MBOS PARSER SANDBOX PASS`, SIGSYS probes), guest (`MBOS SECURE PARSER SANDBOX PASS`).

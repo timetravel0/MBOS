@@ -7,7 +7,8 @@ pub fn validate(v:&Value)->Result<()>{
     if o.len()!=6||!["version","entry","uid","requires","capabilities","limits"].iter().all(|k|o.contains_key(*k)){return Err("invalid manifest fields".into());}
     if v["version"].as_str().is_none_or(|s|s.is_empty()||s.len()>64){return Err("invalid version".into());}
     if !matches!(v["entry"].as_str(),Some("model-explorer"|"document-studio"|"system-manager"|"security-center"|"ai-control-center")){return Err("unknown built-in application".into());}
-    if v["uid"].as_u64().is_none_or(|u|!(61000..=61999).contains(&u)){return Err("invalid UID".into());}
+    // 61900–61999 are reserved for system principals (web gateway 61900, parser 61950).
+    if v["uid"].as_u64().is_none_or(|u|!(61000..=61899).contains(&u)){return Err("invalid UID".into());}
     let mut deps=BTreeSet::new();
     for d in v["requires"].as_array().ok_or("requires array")?{
         let d=d.as_str().ok_or("invalid dependency")?;id(d)?;if !deps.insert(d){return Err("duplicate dependency".into());}

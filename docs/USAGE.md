@@ -355,6 +355,26 @@ integrated fixture only in a disposable Linux VM after implementation:
 sudo python3 tools/runtime_acceptance.py; python3 boot/secure_smoke.py.
 See ADR-0016 for exact scope and remaining release gates.
 
+## Sandboxed document parser (secure profile)
+
+Any authenticated client can ask the broker to extract text from a TXT, MD, DOCX or XLSX file
+(at most 1 MiB, base64 in `content`). The broker runs the parser in a new process per document
+under UID 61950 with a seccomp filter that allows only reading the input, writing the result,
+non-executable memory and exit; 256 MiB of memory, 5 s of CPU, at most 2 parsers at a time.
+
+```sh
+mbos runtime '{"op":"document-extract","name":"report.docx","content":"<base64>"}'
+```
+
+Expected: `text` in the same format as `tools/document_extract.py`, plus `sha256`, `media_type`,
+`extractor: mbos-sandbox-v1` and `sandbox_uid: 61950`. Refused: other types (PDF included),
+entity declarations, archives whose declared expanded size exceeds 32 MiB, malformed archives.
+Host check without the sandbox: `mbos extract FILE`. Tests: `cargo test --lib extract`,
+`python3 tools/test_document_extract.py` (Rust and Python give identical text), `sudo python3
+tools/runtime_acceptance.py` (`MBOS PARSER SANDBOX PASS`), `python3 boot/secure_smoke.py`
+(`MBOS SECURE PARSER SANDBOX PASS`). Service and application UIDs are limited to 61000–61899;
+61900–61999 are reserved for system principals.
+
 ## Runtime web gateway (secure profile, browser)
 
 The secure profile can expose a web page for the runtime. The gateway is an ordinary broker

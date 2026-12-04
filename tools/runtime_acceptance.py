@@ -242,6 +242,27 @@ def main():
                 assert review["status"]=="stale",review
                 assert not request(sock,{"op":"proposal-approve","proposal":stale,"head":review["head"]})["ok"]
             print(f"MBOS POLICY CRASH PASS ({committed}/20 updates committed before the kill)")
+            # v0.4 criterion 2 / R-023: document parser sandbox (UID 61950, strict seccomp, one process per document).
+            import base64,io,zipfile
+            def docx(xml,declared=None):
+                buf=io.BytesIO()
+                with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:z.writestr("word/document.xml",xml)
+                data=bytearray(buf.getvalue())
+                if declared: # lie about the uncompressed size in the central directory
+                    at=data.rfind(b"PK\x01\x02")+24;data[at:at+4]=declared.to_bytes(4,"little")
+                return base64.b64encode(bytes(data)).decode()
+            def extract(name,content):return as_uid(61002,sock,db,{"op":"document-extract","name":name,"content":content})["response"]
+            r=extract("r.docx",docx('<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>Budget 60000</w:t></w:r></w:p></w:body></w:document>'))
+            assert r["ok"] and r["result"]["text"]=="[paragraph 1] Budget 60000" and r["result"]["sandbox_uid"]==61950,r
+            for name,content,why in (("b.docx",docx("x"*1000,40*1024*1024),"too large"),("e.docx",docx('<!DOCTYPE a [<!ENTITY x "y">]><w:p><w:t>&x;</w:t></w:p>'),"unsafe XML"),("g.docx",base64.b64encode(b"garbage").decode(),"zip"),("x.pdf",base64.b64encode(b"%PDF").decode(),"unsupported")):
+                r=extract(name,content)
+                assert not r["ok"] and why in r["error"],(name,r)
+            assert request(sock,{"op":"identity"})["ok"] # broker unaffected
+            # Forbidden calls inside the sandbox kill the process with SIGSYS (threat model T-10, plan item 7).
+            for probe in ("open","exec-memory","socket"):
+                rc=subprocess.run([str(binary),"runtime-parse",probe],preexec_fn=demote(61950),capture_output=True,timeout=10).returncode
+                assert rc==-31,(probe,rc)
+            print("MBOS PARSER SANDBOX PASS")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")
         finally:

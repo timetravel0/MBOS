@@ -9,6 +9,7 @@ pub mod ontology;
 pub mod semantic;
 pub mod analysis;
 pub mod capability;
+pub mod extract;
 pub mod native_app;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};

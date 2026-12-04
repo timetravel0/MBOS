@@ -25,6 +25,13 @@ with tempfile.TemporaryDirectory() as d:
         p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
         p,_=start()
         command(p,"mbos runtime '{\"op\":\"read\",\"id\":\"proof\"}'",b'"value": 271828')
+        # Parser sandbox in the guest (musl build): one sandboxed process per document.
+        import base64,io,zipfile
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:z.writestr("word/document.xml",'<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>Guest 42</w:t></w:r></w:p></w:body></w:document>')
+        doc=base64.b64encode(buf.getvalue()).decode()
+        command(p,"mbos runtime '{\"op\":\"document-extract\",\"name\":\"g.docx\",\"content\":\"%s\"}'"%doc,rb'"sandbox_uid": 61950')
+        print("MBOS SECURE PARSER SANDBOX PASS")
         p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
         print("MBOS SECURE BOOT + PERSISTENCE PASS")
         # Runtime web gateway in the guest (v0.4 criterion 7), reached from host loopback only.

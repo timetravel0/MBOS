@@ -11,7 +11,8 @@ use std::process::{Child,Command,Stdio};
 use std::os::unix::process::CommandExt;
 
 use mbos::{ADMIN,POLICY,principal};
-const MAX:usize=65536;
+// Requests up to 1.5 MiB: a 1 MiB document in base64. Bounded by the connection limits (≤ 96 MiB).
+const MAX:usize=1536*1024;
 #[repr(C)]
 struct Limit{current:u64,max:u64}
 #[repr(C)]
@@ -373,6 +374,12 @@ fn accept(listener:UnixListener,jobs:std::sync::mpsc::Sender<Job>){
 }
 fn serve_connection(mut stream:UnixStream,peer:u32,jobs:&std::sync::mpsc::Sender<Job>)->Result<()>{
     let request:Value=serde_json::from_slice(&read_request(&mut stream)?)?;
+    if request["op"]=="document-extract"{
+        // Pure function of the request, no journal access: runs here so parsing never blocks others.
+        let response=match sandboxed_extract(&request){Ok(v)=>json!({"ok":true,"result":v}),Err(e)=>json!({"ok":false,"error":format!("document rejected: {e}")})};
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        writeln!(stream,"{response}")?;return Ok(());
+    }
     let (reply,answer)=std::sync::mpsc::channel();
     jobs.send((peer,request,reply)).map_err(|_|"broker stopped")?;
     let response=answer.recv_timeout(Duration::from_secs(10))?;
@@ -431,7 +438,7 @@ fn definitions(s:&Store)->Result<BTreeMap<String,(i64,Value)>>{
 fn validate_service(v:&Value)->Result<()>{
     // Optional "config": a model data object whose payload sets the worker limits (ASC-08 C).
     if v.get("config").is_some_and(|c|!c.as_str().is_some_and(resource_id)){return Err("invalid service config".into());}
-    if v.as_object().is_none_or(|o|o.len()!=3+usize::from(o.contains_key("config")))||!v["desired"].is_boolean()||v["uid"].as_u64().is_none_or(|u|!(61000..=61999).contains(&u)){return Err("invalid service definition".into());}
+    if v.as_object().is_none_or(|o|o.len()!=3+usize::from(o.contains_key("config")))||!v["desired"].is_boolean()||v["uid"].as_u64().is_none_or(|u|!(61000..=61899).contains(&u)){return Err("invalid service definition".into());}
     let mut unique=BTreeSet::new();
     for d in v["requires"].as_array().ok_or("dependencies required")?{
         let d=d.as_str().ok_or("invalid dependency")?;service_key(d)?;
@@ -580,6 +587,132 @@ impl Services{
         }
     }
 }
+/// Document parser sandbox (v0.4 criterion 2). One fresh process per document, UID 61950,
+/// launched by the broker from a connection thread (never the journal thread).
+const PARSER_UID:u32=61950;
+const PARSER_SLOTS:usize=2;
+static PARSERS:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+fn base64(s:&str)->Result<Vec<u8>>{
+    let digit=|c:u8|->Result<u32>{Ok(match c{b'A'..=b'Z'=>c-b'A',b'a'..=b'z'=>c-b'a'+26,b'0'..=b'9'=>c-b'0'+52,b'+'=>62,b'/'=>63,_=>return Err("invalid base64".into())} as u32)};
+    let s=s.trim_end_matches('=').as_bytes();
+    let mut out=Vec::with_capacity(s.len()*3/4);
+    for chunk in s.chunks(4){
+        if chunk.len()==1{return Err("invalid base64".into());}
+        let mut n=0u32;for (i,c) in chunk.iter().enumerate(){n|=digit(*c)?<<(18-6*i);}
+        out.extend_from_slice(&n.to_be_bytes()[1..chunk.len()]);
+    }
+    Ok(out)
+}
+fn sandboxed_extract(req:&Value)->Result<Value>{
+    use mbos::extract::{media_type,MAX_INPUT};
+    let name=req["name"].as_str().filter(|n|n.len()<=255&&!n.contains(['/','\0'])).ok_or("invalid file name")?;
+    let media=media_type(name).ok_or("unsupported file type")?;
+    let raw=base64(req["content"].as_str().ok_or("content required")?)?;
+    if raw.len()>MAX_INPUT{return Err("original exceeds 1 MiB".into());}
+    // ponytail: global cap of 2 concurrent parsers (256 MiB each); a queue if this rejects too often.
+    struct Slot;impl Drop for Slot{fn drop(&mut self){PARSERS.fetch_sub(1,std::sync::atomic::Ordering::SeqCst);}}
+    if PARSERS.fetch_add(1,std::sync::atomic::Ordering::SeqCst)>=PARSER_SLOTS{PARSERS.fetch_sub(1,std::sync::atomic::Ordering::SeqCst);return Err("parser busy".into());}
+    let _slot=Slot;
+    let parent=std::process::id() as i32;
+    let mut cmd=Command::new(std::env::current_exe()?);
+    cmd.arg("runtime-parse").uid(PARSER_UID).gid(PARSER_UID).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    unsafe{cmd.pre_exec(move||{
+        let mem=256*1024*1024;
+        if setrlimit(9,&Limit{current:mem,max:mem})!=0||setrlimit(0,&Limit{current:5,max:5})!=0||setrlimit(4,&Limit{current:0,max:0})!=0{return Err(std::io::Error::other("resource limit setup failed"));}
+        if prctl(1,9usize,0usize,0usize,0usize)!=0||prctl(38,1usize,0usize,0usize,0usize)!=0||getppid()!=parent{return Err(std::io::Error::other("parser isolation setup failed"));}
+        Ok(())
+    });}
+    let mut child=cmd.spawn()?;
+    let mut input=child.stdin.take().ok_or("parser input unavailable")?;
+    let frame=[&(name.len() as u32).to_le_bytes()[..],name.as_bytes(),&raw[..]].concat();
+    let writer=std::thread::spawn(move||input.write_all(&frame));
+    // Bounded: the filter allows no blocking call besides reading its input, and RLIMIT_CPU ends loops.
+    let out=child.wait_with_output()?;
+    let _=writer.join();
+    if !out.status.success(){return Err(format!("parser terminated: {}",out.status).into());}
+    let v:Value=serde_json::from_slice(&out.stdout)?;
+    if v["uid"]!=PARSER_UID{return Err("parser did not run as its sandbox UID".into());}
+    let text=v["text"].as_str().filter(|t|t.len()<=1024*1024).ok_or_else(||v["error"].as_str().unwrap_or("parser rejected the document").to_owned())?;
+    use sha2::{Digest,Sha256};
+    Ok(json!({"text":text,"filename":name,"media_type":media,"bytes":raw.len(),"sha256":Sha256::digest(&raw).iter().map(|b|format!("{b:02x}")).collect::<String>(),"extractor":"mbos-sandbox-v1","sandbox_uid":PARSER_UID}))
+}
+#[cfg(target_arch="x86_64")]
+#[repr(C)]struct SockFilter{code:u16,jt:u8,jf:u8,k:u32}
+#[cfg(target_arch="x86_64")]
+#[repr(C)]struct SockProgram{len:u16,filter:*const SockFilter}
+/// Builds and installs a default-kill seccomp filter. Each rule is a syscall number, optionally
+/// with one argument check: (byte offset in seccomp_data, mask, required value); mask 0 = no mask.
+#[cfg(target_arch="x86_64")]
+fn install_filter(rules:&[(u32,Option<(u32,u32,u32)>)])->Result<()>{
+    const KILL:u32=0x8000_0000;const ALLOW:u32=0x7fff_0000;
+    let f=|code,jt,jf,k|SockFilter{code,jt,jf,k};
+    let mut p=vec![f(0x20,0,0,4),f(0x15,1,0,0xc000_003e),f(0x06,0,0,KILL),f(0x20,0,0,0),f(0x35,0,1,0x4000_0000),f(0x06,0,0,KILL)];
+    for &(nr,arg) in rules{
+        p.push(f(0x20,0,0,0));
+        match arg{
+            None=>{p.push(f(0x15,0,1,nr));}
+            Some((offset,mask,value))=>{
+                p.push(f(0x15,0,if mask==0{3}else{4},nr));
+                p.push(f(0x20,0,0,offset));
+                if mask!=0{p.push(f(0x54,0,0,mask));}
+                p.push(f(0x15,0,1,value));
+            }
+        }
+        p.push(f(0x06,0,0,ALLOW));
+    }
+    p.push(f(0x06,0,0,KILL));
+    let program=SockProgram{len:p.len() as u16,filter:p.as_ptr()};
+    if unsafe{prctl(38,1usize,0usize,0usize,0usize)}!=0||unsafe{prctl(22,2usize,&program as *const SockProgram)}!=0{return Err("seccomp setup failed".into());}
+    Ok(())
+}
+/// read(fd 0), write(fd 1), memory without PROT_EXEC, exit. Nothing else: no files, sockets,
+/// processes, clocks or signals. args[0] is at offset 16, args[2] (prot) at 32.
+#[cfg(target_arch="x86_64")]
+const PARSER_RULES:[(u32,Option<(u32,u32,u32)>);12]=[(0,Some((16,0,0))),(1,Some((16,0,1))),(9,Some((32,4,0))),(10,Some((32,4,0))),(11,None),(12,None),(15,None),(25,None),(28,None),(60,None),(231,None),(318,None)];
+#[cfg(target_arch="x86_64")]
+unsafe extern "C"{
+    #[link_name="read"]fn sys_read(fd:i32,buf:*mut std::ffi::c_void,len:usize)->isize;
+    #[link_name="write"]fn sys_write(fd:i32,buf:*const std::ffi::c_void,len:usize)->isize;
+    #[link_name="_exit"]fn sys_exit(status:i32)->!;
+    #[link_name="open"]fn sys_open(path:*const std::ffi::c_char,flags:i32,...)->i32;
+    #[link_name="mmap"]fn sys_mmap(addr:*mut std::ffi::c_void,len:usize,prot:i32,flags:i32,fd:i32,off:i64)->*mut std::ffi::c_void;
+    #[link_name="socket"]fn sys_socket(domain:i32,kind:i32,protocol:i32)->i32;
+}
+/// Child side: the filter is installed before any untrusted byte is read.
+#[cfg(target_arch="x86_64")]
+pub fn parser(probe:Option<&str>)->Result<()>{
+    let uid=effective_uid();
+    if uid==0{return Err("parser must be unprivileged".into());}
+    install_filter(&PARSER_RULES)?;
+    // Self-test for the acceptance suite: each forbidden call must kill the process (SIGSYS).
+    match probe{
+        Some("open")=>{unsafe{sys_open(c"/etc/passwd".as_ptr(),0)};}
+        Some("exec-memory")=>{unsafe{sys_mmap(std::ptr::null_mut(),4096,4,0x22,-1,0)};}
+        Some("socket")=>{unsafe{sys_socket(2,1,0)};}
+        Some(_)=>return Err("unknown probe".into()),
+        None=>{}
+    }
+    if probe.is_some(){unsafe{sys_exit(3)}} // survived a forbidden call: sandbox broken
+    let mut input=Vec::new();let mut buf=[0u8;65536];
+    loop{
+        let n=unsafe{sys_read(0,buf.as_mut_ptr().cast(),buf.len())};
+        if n<0{unsafe{sys_exit(2)}}
+        if n==0{break;}
+        input.extend_from_slice(&buf[..n as usize]);
+        if input.len()>mbos::extract::MAX_INPUT+4+255{unsafe{sys_exit(2)}}
+    }
+    let result=(||->Result<String>{
+        let len=u32::from_le_bytes(input.get(..4).ok_or("short input")?.try_into()?) as usize;
+        let name=std::str::from_utf8(input.get(4..4+len).ok_or("short input")?)?;
+        mbos::extract::extract(name,&input[4+len..])
+    })();
+    let out=match result{Ok(t)=>json!({"text":t,"uid":uid}),Err(e)=>json!({"error":e.to_string(),"uid":uid})}.to_string();
+    let mut rest=out.as_bytes();
+    while !rest.is_empty(){let n=unsafe{sys_write(1,rest.as_ptr().cast(),rest.len())};if n<=0{unsafe{sys_exit(4)}}rest=&rest[n as usize..];}
+    unsafe{sys_exit(0)}
+}
+#[cfg(not(target_arch="x86_64"))]
+pub fn parser(_:Option<&str>)->Result<()>{Err("parser sandbox requires x86-64 Linux".into())}
 #[cfg(target_arch="x86_64")]
 pub fn worker()->Result<()>{
     if effective_uid()==0{return Err("worker must be unprivileged".into());}

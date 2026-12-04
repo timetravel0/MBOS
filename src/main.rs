@@ -11,10 +11,14 @@ fn run()->Result<()> {
         println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay, serve ADDRESS. Secure runtime web gateway: mbos BROKER_SOCKET gateway ADDRESS [UID]. See docs/USAGE.md for arguments.");
         return Ok(());
     }
+    // Host-side extraction without a sandbox, for development and cross-checks.
+    if arg(0)?=="extract" {let p=arg(1)?;print!("{}",mbos::extract::extract(p,&std::fs::read(p)?)?);return Ok(());}
     #[cfg(target_os="linux")]
     if arg(0)?=="runtime-call" {return runtime::client(std::path::Path::new(arg(1)?),arg(2)?);}
     #[cfg(target_os="linux")]
     if arg(0)?=="runtime-worker" {return runtime::worker();}
+    #[cfg(target_os="linux")]
+    if arg(0)?=="runtime-parse" {return runtime::parser(a.get(1).map(String::as_str));}
     #[cfg(target_os="linux")]
     if arg(1)?=="runtime-serve" {return runtime::serve(std::path::Path::new(arg(0)?),std::path::Path::new(arg(2)?));}
     if arg(1)?=="serve" { return web::serve(arg(0)?,arg(2)?); }
