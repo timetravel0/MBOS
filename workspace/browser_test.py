@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory() as tmp:
             expect(page.locator("#title")).to_have_text("budget")
             page.get_by_label("Field value").fill("60")
             page.get_by_role("button",name="Save revision").click()
+            # Status was already "Saved" from the document; wait for the new revision instead.
+            expect(page.locator("#intro")).to_have_text("data · revision 3")
             expect(page.locator("#status")).to_have_text("Saved")
             page.get_by_role("button",name="report · document r2",exact=True).click()
             expect(page.locator("#rendered")).to_have_text("Budget: 60")
