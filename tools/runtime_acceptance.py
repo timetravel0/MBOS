@@ -210,7 +210,7 @@ def main():
                 gw.terminate();gw.wait(timeout=5)
             # T-08 / v0.4 criterion 1: a stalling client must not block others.
             hold=("import socket,sys,time\n"
-                  "s=[socket.socket(socket.AF_UNIX) for _ in range(20)]\n"
+                  "s=[socket.socket(socket.AF_UNIX) for _ in range(int(sys.argv[2]) if len(sys.argv)>2 else 20)]\n"
                   "[x.connect(sys.argv[1]) for x in s];print('held',flush=True);sys.stdin.readline()\n"
                   "def closed(x):\n x.settimeout(0.2)\n try:return x.recv(1)==b''\n except (socket.timeout,OSError):return False\n"
                   "print(sum(closed(x) for x in s),flush=True);time.sleep(4)")
@@ -227,6 +227,16 @@ def main():
             dropped=int(holder.stdout.readline())
             assert dropped>=12,dropped # beyond 8 per UID the broker closes the connection
             holder.wait(timeout=10)
+            # Many UIDs together: 9 UIDs x 8 stalled connections exceed the global limit (64);
+            # a UID with nothing in flight is still admitted.
+            holders=[subprocess.Popen([sys.executable,"-c",hold,str(sock),"8"],preexec_fn=demote(61101+i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) for i in range(9)]
+            for h in holders:assert h.stdout.readline().strip()=="held"
+            time.sleep(0.3)
+            started=time.monotonic()
+            assert as_uid(61021,sock,db,{"op":"identity"})["response"]["ok"]
+            assert time.monotonic()-started<1.5,time.monotonic()-started
+            for h in holders:h.stdin.write("\n");h.stdin.flush()
+            for h in holders:h.stdout.readline();h.wait(timeout=10)
             print("MBOS BROKER CONCURRENCY PASS")
             # R-022 / v0.4 criterion 3: SIGKILL while a policy update is in flight, 20 times.
             import random
@@ -337,6 +347,37 @@ def main():
                 assert not request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":[],"resources":bad}})["ok"],bad
             assert not request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":[{"uid":61666,"id":"file:notes","op":"propose"}],"resources":resources}})["ok"]
             print("MBOS RESOURCE HANDLES PASS")
+            # T-08: heaviest valid non-root requests on a large model, and their effect on others.
+            N=10000
+            t=time.monotonic()
+            for i in range(N):assert request(sock,{"op":"create","id":f"load-{i:05d}","expected":0,"payload":{"n":i}})["ok"]
+            created=time.monotonic()-t
+            gen=request(sock,{"op":"policy"})["result"]
+            grants=gen["policy"]["grants"]+[{"uid":61201,"id":f"load-{i:05d}","op":"read"} for i in range(10000-len(gen["policy"]["grants"]))]
+            assert request(sock,{"op":"policy-replace","expected":gen["generation"],"policy":{"grants":grants,"resources":gen["policy"].get("resources",{})}})["ok"]
+            timing=base/"timing.py"
+            timing.write_text("import json,socket,sys,time\n"
+                "def req(o):\n s=socket.socket(socket.AF_UNIX);s.settimeout(60);s.connect(sys.argv[1]);s.sendall(json.dumps(o).encode()+b'\\n')\n"
+                " r=s.makefile('rb').readline();s.close();return json.loads(r)\n"
+                "ops,until=json.loads(sys.argv[2]),time.monotonic()+float(sys.argv[3])\n"
+                "worst={}\n"
+                "while True:\n"
+                " for op in ops:\n  t=time.monotonic();ok=req(op).get('ok');d=time.monotonic()-t\n  k=op['op'];worst[k]=max(worst.get(k,(0,ok))[0],d),ok\n"
+                " if time.monotonic()>=until:break\n"
+                "print(json.dumps({k:[round(v[0],3),v[1]] for k,v in worst.items()}))\n");timing.chmod(0o644)
+            def timed(uid,ops,seconds=0):return subprocess.Popen([sys.executable,str(timing),str(sock),json.dumps(ops),str(seconds)],preexec_fn=demote(uid),stdout=subprocess.PIPE,text=True)
+            heavy=[{"op":"list"},{"op":"proposal-mine"},{"op":"my-capabilities"},{"op":"read","id":"load-04000"}]
+            single=json.loads(timed(61201,heavy).communicate(timeout=300)[0])
+            quiet=json.loads(timed(61021,[{"op":"identity"}],3).communicate(timeout=60)[0])["identity"][0]
+            attackers=[timed(61201,[{"op":"list"}],8) for _ in range(8)]
+            time.sleep(1)
+            loaded=json.loads(timed(61021,[{"op":"identity"}],5).communicate(timeout=120)[0])["identity"][0]
+            root_t=time.monotonic();assert request(sock,{"op":"identity"})["ok"];root_loaded=time.monotonic()-root_t
+            for a in attackers:a.communicate(timeout=300)
+            print("BROKER_LOAD "+json.dumps({"objects":N,"grants":len(grants),"create_seconds":round(created,1),
+                "worst_single_request_seconds":single,"identity_worst_idle":quiet,
+                "identity_worst_under_8_list_loops":loaded,"root_identity_under_load":round(root_loaded,3)}))
+            assert all(v[1] for v in single.values()),single
             print(f"MBOS HOSTILE PROCESS PASS ({attempts} attempts denied)")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")

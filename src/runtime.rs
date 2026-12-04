@@ -362,7 +362,9 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
 }
 type Job=(u32,Value,std::sync::mpsc::Sender<Value>);
 /// In-flight connection limits: per non-root UID and overall. Root is exempt so the
-/// administrator console can never be locked out by other users.
+/// administrator console can never be locked out by other users, and a UID with no connection
+/// in flight is always admitted, so other UIDs together cannot lock it out either.
+// ponytail: threads bounded by TOTAL + number of distinct UIDs; fair queues if UIDs become cheap.
 const PER_UID:usize=8;
 const TOTAL:usize=64;
 fn accept(listener:UnixListener,jobs:std::sync::mpsc::Sender<Job>){
@@ -373,7 +375,8 @@ fn accept(listener:UnixListener,jobs:std::sync::mpsc::Sender<Job>){
         {
             let mut o=open.lock().unwrap_or_else(|e|e.into_inner());
             let total:usize=o.values().sum();
-            if peer!=0&&(total>=TOTAL||o.get(&peer).copied().unwrap_or(0)>=PER_UID){continue;} // drop: closes the connection
+            let mine=o.get(&peer).copied().unwrap_or(0);
+            if peer!=0&&(mine>=PER_UID||total>=TOTAL&&mine>0){continue;} // drop: closes the connection
             *o.entry(peer).or_default()+=1;
         }
         let (jobs,open)=(jobs.clone(),open.clone());
