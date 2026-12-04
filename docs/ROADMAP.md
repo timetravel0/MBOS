@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `7323370` on branch `asot-core` (not yet merged into `master`).
-Latest evidence: [verification run 47301733834](https://github.com/timetravel0/MBOS/actions/runs/47301733834)
-and [boot run 47301733872](https://github.com/timetravel0/MBOS/actions/runs/47301733872), all steps green.
+Last updated at commit `448494f` on `master`.
+Latest evidence: [verification run 47305535860](https://github.com/timetravel0/MBOS/actions/runs/47305535860)
+and [boot run 47305535880](https://github.com/timetravel0/MBOS/actions/runs/47305535880), all steps green.
 
 ## Milestones
 
