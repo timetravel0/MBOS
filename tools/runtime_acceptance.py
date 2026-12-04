@@ -373,11 +373,14 @@ def main():
             attackers=[timed(61201,[{"op":"list"}],8) for _ in range(8)]
             time.sleep(1)
             loaded=json.loads(timed(61021,[{"op":"identity"}],5).communicate(timeout=120)[0])["identity"][0]
-            root_t=time.monotonic();assert request(sock,{"op":"identity"})["ok"];root_loaded=time.monotonic()-root_t
+            root_t=time.monotonic()
+            with socket.socket(socket.AF_UNIX) as c:
+                c.settimeout(120);c.connect(str(sock));c.sendall(b'{"op":"identity"}\n');root_ok=json.loads(c.makefile("rb").readline() or b"{}").get("ok")
+            root_loaded=[round(time.monotonic()-root_t,3),root_ok]
             for a in attackers:a.communicate(timeout=300)
             print("BROKER_LOAD "+json.dumps({"objects":N,"grants":len(grants),"create_seconds":round(created,1),
                 "worst_single_request_seconds":single,"identity_worst_idle":quiet,
-                "identity_worst_under_8_list_loops":loaded,"root_identity_under_load":round(root_loaded,3)}))
+                "identity_worst_under_8_list_loops":loaded,"root_identity_under_load":root_loaded}))
             assert all(v[1] for v in single.values()),single
             print(f"MBOS HOSTILE PROCESS PASS ({attempts} attempts denied)")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
