@@ -145,3 +145,9 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 
 ## Roadmap: web interface to the runtime in v0.4
 - New v0.4 criterion 7: a loopback-only web gateway running as a non-root principal, using the broker like any client, showing services, applications, capabilities, granted objects, history and proposals, and submitting proposals; approval stays on the administrator console. Requires read-only observation grants in the broker and a threat model update. Recorded as owner decision 3.
+
+## v0.4 criterion 4: ASC-08 reconciliation
+- Services can name a configuration object C that sets their worker limits; C changes only through `service-config-preview` → `service-config-put`, bound to the reviewed head, showing affected services and documents.
+- Observed service state is written to the journal (`runtime-observed-<id>`) on change; `service-observe` reads it. Health probe instead of process liveness. Failed starts are not retried in a loop: only after a definition/config change or an explicit `service-reconcile`.
+- `runtime_acceptance.py` runs the full ASC-08 fixture: impact preview, rejected unreviewed change, injected restart failure, no restart loop, safe retry, D unaffected (`MBOS ASC-08 PASS`).
+- Known effect: an observed-state change moves the journal head, so a preview taken just before it must be repeated.

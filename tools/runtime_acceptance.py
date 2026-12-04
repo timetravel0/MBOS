@@ -1,5 +1,5 @@
 """Linux-only OS isolation acceptance; run as root in disposable CI/VM."""
-import json, os, pathlib, socket, subprocess, sys, tempfile
+import json, os, pathlib, socket, subprocess, sys, tempfile, time
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=ROOT/"target/debug/mbos"
 def request(path,obj):
@@ -106,11 +106,44 @@ def main():
                 preview=request(sock,{"op":"service-preview","id":id,"expected":expected,"payload":payload})
                 if not preview["ok"]:return preview
                 return request(sock,{"op":"service-put","id":id,"expected":expected,"payload":payload,"head":preview["result"]["head"],"approval":preview["result"]["approval"]})
+            def config(expected,payload):
+                preview=request(sock,{"op":"service-config-preview","id":"C","expected":expected,"payload":payload})
+                assert preview["ok"],preview
+                return preview["result"],request(sock,{"op":"service-config-put","id":"C","expected":expected,"payload":payload,"head":preview["result"]["head"],"approval":preview["result"]["approval"]})
+            def history(id):return request(sock,{"op":"model-admin","request":{"op":"history","id":id}})["result"]
             b={"uid":61011,"desired":True,"requires":[]}
-            a={"uid":61012,"desired":True,"requires":["B"]}
+            a={"uid":61012,"desired":True,"requires":["B"],"config":"C"}
             d={"uid":61013,"desired":True,"requires":[]}
+            good={"memory_mib":64,"cpu_seconds":10}
+            assert config(0,good)[1]["ok"]
+            assert request(sock,{"op":"provision","id":"runbook","kind":"document","expected":0,"payload":{"text":"A runs with {{C:memory_mib}} MiB","template":True,"refs":[{"id":"C","field":"memory_mib","rev":None}]}})["ok"]
             for id,payload in (("B",b),("A",a),("D",d)):assert service(id,0,payload)["ok"]
             assert request(sock,{"op":"service-observe"})["result"]["A"]["observed"]=="running"
+            # ASC-08: change C only through a reviewed preview showing services and documents.
+            bad={"memory_mib":1,"cpu_seconds":10}
+            preview=request(sock,{"op":"service-config-preview","id":"C","expected":1,"payload":bad})["result"]
+            assert preview["services"]==["A"] and preview["documents"]==["runbook"],preview
+            # A put that differs from the reviewed preview is refused.
+            assert not request(sock,{"op":"service-config-put","id":"C","expected":1,"payload":good,"head":preview["head"],"approval":preview["approval"]})["ok"]
+            assert not as_uid(61001,sock,db,{"op":"service-config-preview","id":"C","expected":1,"payload":good})["response"]["ok"]
+            d_history=len(history("runtime-observed-D"))
+            # Inject a real restart failure: 1 MiB address space cannot start a worker.
+            _,put=config(1,bad)
+            assert put["ok"] and put["result"]["observed"]["A"]["observed"]=="failed",put
+            assert put["result"]["observed"]["D"]["observed"]=="running"
+            failures=len(history("runtime-observed-A"))
+            time.sleep(5) # two reconciliation cycles: no restart loop, failure stays recorded
+            assert len(history("runtime-observed-A"))==failures
+            assert request(sock,{"op":"service-observe"})["result"]["A"]["observed"]=="failed"
+            assert history("runtime-observed-A")[-1]["payload"]["observed"]=="failed"
+            # Safe retry: explicit, and still failing while C is wrong; then fix C.
+            assert request(sock,{"op":"service-reconcile"})["result"]["A"]["observed"]=="failed"
+            _,put=config(2,good)
+            assert put["result"]["observed"]["A"]["observed"]=="running",put
+            assert request(sock,{"op":"model-admin","request":{"op":"resolve","id":"runbook"}})["result"]["rendered"]=="A runs with 64 MiB"
+            # D unaffected: no observed-state change recorded for D during the whole scenario.
+            assert len(history("runtime-observed-D"))==d_history
+            print("MBOS ASC-08 PASS")
             assert not service("B",1,{**b,"desired":False})["ok"]
             assert not as_uid(61001,sock,db,{"op":"service-reconcile"})["response"]["ok"]
             assert service("A",1,{**a,"desired":False})["ok"]

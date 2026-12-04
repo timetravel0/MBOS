@@ -308,7 +308,9 @@ cargo build --locked
 sudo python3 tools/runtime_acceptance.py
 ```
 
-Expected: MBOS RUNTIME UID + ISOLATION + REVOCATION PASS and MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS. The fixture copies the binary to a root-owned temporary directory; the runtime rejects untrusted executable ancestry. See ADR-0014 for the restricted document and fixed-worker service contract. The test uses a
+Expected: MBOS RUNTIME UID + ISOLATION + REVOCATION PASS and MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS, MBOS ASC-08 PASS and MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS.
+
+ASC-08 (self-modelling OS), root only: a service may name a configuration object (`"config":"C"`) whose payload sets its worker limits (`memory_mib`, `cpu_seconds`). C changes only through `service-config-preview` (services using C, their dependents and documents citing C, plus head and approval) followed by `service-config-put` with that head and approval. Observed state is recorded in the journal as `runtime-observed-<service>` when it changes; `service-observe` reads it from there. A worker counts as running only if it answers a health probe. A failed start is not retried until the definition or its configuration changes, or `service-reconcile` requests a retry. The test injects a real failure (`memory_mib: 1`), checks there is no restart loop, fixes C, and checks service D recorded no change. The fixture copies the binary to a root-owned temporary directory; the runtime rejects untrusted executable ancestry. See ADR-0014 for the restricted document and fixed-worker service contract. The test uses a
 fresh temporary private DB, separate Linux UIDs, denial of direct database
 reads, spoofed actor rejection, stale write denial, policy revocation and
 restart. It requires root inside a disposable Linux VM or CI runner.

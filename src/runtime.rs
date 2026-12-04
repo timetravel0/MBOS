@@ -307,14 +307,14 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
     let meta=std::fs::symlink_metadata(&executable)?;
     if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0{return Err("runtime executable must be root owned and not group/world writable".into());}
     let mut services=Services::default();
-    services.reconcile(&s)?;
+    services.reconcile(&mut s,false)?;
     let listener=UnixListener::bind(socket)?;
     std::fs::set_permissions(socket,std::fs::Permissions::from_mode(0o666))?;
     println!("MBOS RUNTIME READY");std::io::stdout().flush()?;
     listener.set_nonblocking(true)?;
     let mut next=Instant::now();
     loop{
-        if Instant::now()>=next{if services.reconcile(&s).is_err(){services=Services::default();}next=Instant::now()+Duration::from_secs(2);}
+        if Instant::now()>=next{if services.reconcile(&mut s,false).is_err(){services=Services::default();}next=Instant::now()+Duration::from_secs(2);}
         match listener.accept(){
             Ok((stream,_))=>{stream.set_nonblocking(false)?;let _=handle(stream,&mut s,&mut services);}
             Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(25)),
@@ -325,8 +325,21 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
 
 const SERVICE_PREFIX:&str="runtime-service-";
 const APP_PREFIX:&str="runtime-app-";
+const OBSERVED_PREFIX:&str="runtime-observed-";
+fn approval_of(v:&Value)->Result<String>{
+    use sha2::{Digest,Sha256};
+    Ok(Sha256::digest(serde_json::to_vec(v)?).iter().map(|b|format!("{b:02x}")).collect())
+}
+// Health, not just liveness: an empty frame must be answered within 500 ms.
+fn healthy(child:&mut Child)->bool{
+    let (Some(i),Some(o))=(child.stdin.as_mut(),child.stdout.as_mut()) else{return false};
+    if i.write_all(&[0;4]).is_err(){return false;}
+    let mut fd=PollFd{fd:o.as_raw_fd(),events:1,revents:0};
+    let mut b=[0;12];
+    unsafe{poll(&mut fd,1,500)}==1&&o.read_exact(&mut b).is_ok()
+}
 #[derive(Default)]
-struct Services{children:BTreeMap<String,Child>}
+struct Services{children:BTreeMap<String,Child>,config:BTreeMap<String,i64>}
 impl Drop for Services{
     fn drop(&mut self){for child in self.children.values_mut(){let _=child.kill();let _=child.wait();}}
 }
@@ -356,7 +369,9 @@ fn definitions(s:&Store)->Result<BTreeMap<String,(i64,Value)>>{
     Ok(out)
 }
 fn validate_service(v:&Value)->Result<()>{
-    if v.as_object().is_none_or(|o|o.len()!=3)||!v["desired"].is_boolean()||v["uid"].as_u64().is_none_or(|u|!(61000..=61999).contains(&u)){return Err("invalid service definition".into());}
+    // Optional "config": a model data object whose payload sets the worker limits (ASC-08 C).
+    if v.get("config").is_some_and(|c|!c.as_str().is_some_and(resource_id)){return Err("invalid service config".into());}
+    if v.as_object().is_none_or(|o|o.len()!=3+usize::from(o.contains_key("config")))||!v["desired"].is_boolean()||v["uid"].as_u64().is_none_or(|u|!(61000..=61999).contains(&u)){return Err("invalid service definition".into());}
     let mut unique=BTreeSet::new();
     for d in v["requires"].as_array().ok_or("dependencies required")?{
         let d=d.as_str().ok_or("invalid dependency")?;service_key(d)?;
@@ -386,11 +401,12 @@ fn order(defs:&BTreeMap<String,(i64,Value)>)->Result<Vec<String>>{
 impl Services{
     fn running(&mut self,id:&str)->Result<bool>{
         if let Some(child)=self.children.get_mut(id){
-            if child.try_wait()?.is_none(){return Ok(true);}
+            if child.try_wait()?.is_none()&&healthy(child){return Ok(true);}
         }
-        self.children.remove(id);Ok(false)
+        self.stop(id)?;Ok(false)
     }
     fn stop(&mut self,id:&str)->Result<()>{
+        self.config.remove(id);
         if let Some(mut child)=self.children.remove(id){
             if child.try_wait()?.is_none(){child.kill()?;}
             child.wait()?;
@@ -417,7 +433,10 @@ impl Services{
         if let Err(e)=ready{let _=child.kill();let _=child.wait();return Err(e);}
         self.children.insert(id.to_owned(),child);Ok(())
     }
-    fn reconcile(&mut self,s:&Store)->Result<Value>{
+    // Observed state is written to the journal (runtime-observed-<id>) only when it changes:
+    // one source of truth for desired and observed. A failed start is not retried until the
+    // definition or its config changes, or the administrator asks (service-reconcile).
+    fn reconcile(&mut self,s:&mut Store,retry:bool)->Result<Value>{
         let defs=definitions(s)?;let ordered=order(&defs)?;
         for id in ordered.iter().rev(){
             if defs[id].1["desired"]!=true{self.stop(id)?;}
@@ -427,21 +446,49 @@ impl Services{
             let (rev,v)=&defs[&id];
             let deps_ready=v["requires"].as_array().ok_or("invalid dependencies")?.iter().all(|d|d.as_str().and_then(|d|observed.get(d)).is_some_and(|x:&Value|x["observed"]=="running"));
             let app_allowed=match s.get(&format!("{APP_PREFIX}{id}"),None){Ok((_,_,a))=>app_grants(s,&a)?,Err(_)=>true};
-            let state=if v["desired"]!=true{"stopped"}else if !app_allowed{self.stop(&id)?;"denied"}else if !deps_ready{self.stop(&id)?;"blocked"}else if self.running(&id)?{"running"}else{
-                let manifest=s.get(&format!("{APP_PREFIX}{id}"),None).ok().map(|x|x.2);
-                match self.start(&id,v["uid"].as_u64().ok_or("invalid UID")? as u32,manifest.as_ref().map(|m|&m["manifest"]["limits"])){Ok(())=>"running",Err(_)=>"failed"}
+            let config=v["config"].as_str().map(|c|s.get(c,None));
+            let config_rev=match &config{Some(Ok((r,_,_)))=>json!(r),_=>Value::Null};
+            let key=format!("{OBSERVED_PREFIX}{id}");
+            let last=s.get(&key,None).ok();
+            let same=|x:&Value|x["revision"]==json!(rev)&&x["config_revision"]==config_rev;
+            if self.config.get(&id).is_some_and(|r|json!(r)!=config_rev){self.stop(&id)?;}
+            let state=if v["desired"]!=true{"stopped"}else if !app_allowed{self.stop(&id)?;"denied"}else if !deps_ready||matches!(config,Some(Err(_))){self.stop(&id)?;"blocked"}else if self.running(&id)?{"running"}
+            else if !retry&&last.as_ref().is_some_and(|l|l.2["observed"]=="failed"&&same(&l.2)){"failed"}else{
+                let limits=match &config{Some(Ok((_,_,c)))=>Some(c.clone()),_=>s.get(&format!("{APP_PREFIX}{id}"),None).ok().map(|x|x.2["manifest"]["limits"].clone())};
+                match self.start(&id,v["uid"].as_u64().ok_or("invalid UID")? as u32,limits.as_ref()){Ok(())=>{if let Some(r)=config_rev.as_i64(){self.config.insert(id.clone(),r);}"running"},Err(_)=>"failed"}
             };
-            observed.insert(id,json!({"revision":rev,"desired":v["desired"],"observed":state}));
+            let record=json!({"revision":rev,"config_revision":config_rev,"desired":v["desired"],"observed":state});
+            if last.as_ref().is_none_or(|l|l.2!=record){s.put(&key,"data",last.map_or(0,|l|l.0),record.clone(),ADMIN)?;}
+            observed.insert(id,record);
         }
         Ok(json!(observed))
     }
     fn dispatch(&mut self,s:&mut Store,op:&str,req:&Value)->Result<Value>{
         match op{
-            "service-reconcile"=>self.reconcile(s),
+            "service-reconcile"=>self.reconcile(s,true),
             "service-observe"=>{
+                // Read from the journal: what was last observed, never the desired state.
                 let mut out=BTreeMap::new();
-                for (id,(rev,v)) in definitions(s)?{let running=self.running(&id)?;out.insert(id,json!({"revision":rev,"desired":v["desired"],"observed":if running{"running"}else{"stopped"}}));}
+                for id in definitions(s)?.into_keys(){if let Ok((_,_,v))=s.get(&format!("{OBSERVED_PREFIX}{id}"),None){out.insert(id,v);}}
                 Ok(json!(out))
+            }
+            "service-config-preview"|"service-config-put"=>{
+                // ASC-08: a configuration change is committed only through a reviewed impact
+                // preview: services using it, services depending on those, documents citing it.
+                let id=req["id"].as_str().filter(|x|resource_id(x)).ok_or("invalid config id")?;
+                let expected=req["expected"].as_i64().ok_or("expected revision required")?;
+                let v=&req["payload"];
+                if !v.as_object().is_some_and(|o|o.values().all(|x|!x.is_array()&&!x.is_object())){return Err("flat scalar payload required".into());}
+                let defs=definitions(s)?;
+                let mut affected:BTreeSet<String>=defs.iter().filter(|(_,(_,d))|d["config"]==id).map(|(k,_)|k.clone()).collect();
+                for dep in order(&defs)?{if defs[&dep].1["requires"].as_array().ok_or("invalid dependencies")?.iter().any(|d|d.as_str().is_some_and(|d|affected.contains(d))){affected.insert(dep);}}
+                let documents=s.impact(id)?;
+                let head=s.head()?;
+                let approval=approval_of(&json!({"head":head,"config":id,"expected":expected,"payload":v}))?;
+                if op=="service-config-preview"{return Ok(json!({"head":head,"approval":approval,"services":affected,"documents":documents}));}
+                if req["head"]!=head||req["approval"]!=approval{return Err("stale config preview".into());}
+                let rev=s.put(id,"data",expected,v.clone(),ADMIN)?;
+                Ok(json!({"revision":rev,"services":affected,"documents":documents,"observed":self.reconcile(s,false)?}))
             }
             "service-preview"|"service-put"=>{
                 let id=req["id"].as_str().ok_or("id required")?;
@@ -460,15 +507,14 @@ impl Services{
                 let mut affected=BTreeSet::from([id.to_owned()]);
                 for dep in &ordered{if defs[dep].1["requires"].as_array().ok_or("invalid dependencies")?.iter().any(|d|d.as_str().is_some_and(|d|affected.contains(d))){affected.insert(dep.clone());}}
                 let head=s.head()?;
-                use sha2::{Digest,Sha256};
-                let approval=Sha256::digest(serde_json::to_vec(&json!({"head":head,"id":id,"expected":expected,"payload":v}))?).iter().map(|b|format!("{b:02x}")).collect::<String>();
+                let approval=approval_of(&json!({"head":head,"id":id,"expected":expected,"payload":v}))?;
                 if op=="service-preview"{return Ok(json!({"head":head,"approval":approval,"affected":affected,"order":ordered}));}
                 // Bind execution intent to reviewed head, no stale preview.
                 if req["head"]!=head||req["approval"]!=approval{return Err("stale service preview".into());}
                 let rev=s.put(&key,"data",expected,v.clone(),ADMIN)?;
                 // Durable desired state is committed before effects. Reconcile can
                 // be retried if execution fails; no claim that intent equals observed.
-                Ok(json!({"revision":rev,"affected":affected,"observed":self.reconcile(s)?}))
+                Ok(json!({"revision":rev,"affected":affected,"observed":self.reconcile(s,false)?}))
             }
             _=>Err("denied".into()),
         }
@@ -663,7 +709,7 @@ impl Services{
         if op=="app-preview"{return Ok(json!({"head":head,"approval":approval}));}
         if req["head"]!=head||req["approval"]!=approval{return Err("stale application preview".into());}
         let rev=s.put(&key,"data",expected,v.clone(),ADMIN)?;
-        Ok(json!({"revision":rev,"observed":self.reconcile(s)?}))
+        Ok(json!({"revision":rev,"observed":self.reconcile(s,false)?}))
     }
 }
 
