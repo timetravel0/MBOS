@@ -10,19 +10,23 @@ enum Backend<'a>{Store(&'a str),Broker(&'a str)}
 const MAX_BODY:usize=65536;
 const MAX_HEADER:usize=16384;
 
-pub fn serve(db:&str,address:&str)->Result<()> {Store::open(db)?;run(Backend::Store(db),address,None)}
+pub fn serve(db:&str,address:&str)->Result<()> {Store::open(db)?;run(Backend::Store(db),address,None,None)}
 
 /// Runtime web gateway: an ordinary non-root broker client. Started as root, it first drops to
 /// `uid`; it never opens the database and can do only what the broker grants that UID.
 /// With `tls_dir` the gateway serves HTTPS: cert.pem and key.pem are read (or generated on first
 /// use) before dropping privileges, so UID 61900 never holds a readable key file.
-pub fn gateway(socket:&str,address:&str,uid:Option<u32>,tls_dir:Option<&str>)->Result<()> {
-    let tls=tls_dir.map(tls_config).transpose()?;
+/// `public_host` (LAN gate, ADR-0019): the name browsers on the network use. Only with TLS; the
+/// console token is then disabled, so every request needs a user session.
+pub fn gateway(socket:&str,address:&str,uid:Option<u32>,tls_dir:Option<&str>,public_host:Option<&str>)->Result<()> {
+    if public_host.is_some()&&tls_dir.is_none(){return Err("a public host requires TLS".into());}
+    if public_host.is_some_and(|h|h.is_empty()||h.len()>253||!h.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'))){return Err("invalid public host".into());}
+    let tls=tls_dir.map(|d|tls_config(d,public_host)).transpose()?;
     drop_privileges(uid)?;
     std::os::unix::net::UnixStream::connect(socket)?;
-    run(Backend::Broker(socket),address,tls)
+    run(Backend::Broker(socket),address,tls,public_host)
 }
-fn tls_config(dir:&str)->Result<std::sync::Arc<rustls::ServerConfig>>{
+fn tls_config(dir:&str,public_host:Option<&str>)->Result<std::sync::Arc<rustls::ServerConfig>>{
     use rustls::pki_types::{CertificateDer,PrivateKeyDer,pem::PemObject};
     use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
     let dir=std::path::Path::new(dir);
@@ -30,7 +34,8 @@ fn tls_config(dir:&str)->Result<std::sync::Arc<rustls::ServerConfig>>{
     if !cert.exists()&&!key.exists(){
         // Self-signed, trust on first use: compare the fingerprint printed below with the browser's.
         std::fs::create_dir_all(dir)?;std::fs::set_permissions(dir,std::fs::Permissions::from_mode(0o700))?;
-        let c=rcgen::generate_simple_self_signed(vec!["localhost".to_owned(),"127.0.0.1".to_owned()])?;
+        // ponytail: names fixed at generation; delete the files to regenerate for a new host.
+        let c=rcgen::generate_simple_self_signed(["localhost","127.0.0.1"].into_iter().chain(public_host).map(str::to_owned).collect::<Vec<_>>())?;
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key)?.write_all(c.key_pair.serialize_pem().as_bytes())?;
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&cert)?.write_all(c.cert.pem().as_bytes())?;
     }
@@ -57,7 +62,7 @@ fn drop_privileges(uid:Option<u32>)->Result<()>{
 fn drop_privileges(uid:Option<u32>)->Result<()>{
     if uid.is_some_and(|u|u!=unsafe{libc::geteuid()}){return Err("UID switching requires Linux".into());}Ok(())
 }
-fn run(backend:Backend,address:&str,tls:Option<std::sync::Arc<rustls::ServerConfig>>)->Result<()> {
+fn run(backend:Backend,address:&str,tls:Option<std::sync::Arc<rustls::ServerConfig>>,public_host:Option<&str>)->Result<()> {
     let addr:std::net::SocketAddr=address.parse()?;
     if !addr.ip().is_loopback() && addr.ip().to_string()!="10.0.2.15" {return Err("Only loopback or the isolated QEMU guest address is supported".into());}
     let mut random=[0u8;32];
@@ -66,7 +71,8 @@ fn run(backend:Backend,address:&str,tls:Option<std::sync::Arc<rustls::ServerConf
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let agent_token=random.iter().map(|b|format!("{b:02x}")).collect::<String>();
     let listener=TcpListener::bind(addr)?;
-    println!("MBOS WEB READY {} TOKEN {}",listener.local_addr()?,token);
+    // With a public host the console token is never accepted: replace it with an unguessable value nobody sees.
+    let token=if public_host.is_some(){println!("MBOS WEB READY {} LAN {} SESSIONS ONLY",listener.local_addr()?,public_host.unwrap_or_default());agent_token.clone()+"-disabled"}else{println!("MBOS WEB READY {} TOKEN {}",listener.local_addr()?,token);token};
     // Agents reach the secure runtime through MCP under their own UID, not the gateway.
     if matches!(backend,Backend::Store(_)){println!("MBOS AGENT TOKEN {agent_token}");}
     std::io::stdout().flush()?;
@@ -74,12 +80,12 @@ fn run(backend:Backend,address:&str,tls:Option<std::sync::Arc<rustls::ServerConf
         let Ok(peer)=stream.peer_addr() else{return;};
         if stream.set_read_timeout(Some(Duration::from_secs(3))).is_err()||stream.set_write_timeout(Some(Duration::from_secs(3))).is_err(){return;}
         match &tls{
-            None=>{let _=handle(&mut stream,"http",peer.ip(),backend,&token,&agent_token);}
+            None=>{let _=handle(&mut stream,"http",peer.ip(),backend,&token,&agent_token,public_host);}
             Some(config)=>{
                 let Ok(mut conn)=rustls::ServerConnection::new(config.clone()) else{return;};
                 if handshake(&mut conn,&mut stream).is_err(){return;}
                 let mut s=rustls::StreamOwned::new(conn,stream);
-                if handle(&mut s,"https",peer.ip(),backend,&token,&agent_token).is_ok(){s.conn.send_close_notify();let _=s.flush();}
+                if handle(&mut s,"https",peer.ip(),backend,&token,&agent_token,public_host).is_ok(){s.conn.send_close_notify();let _=s.flush();}
             }
         }
     };
@@ -159,10 +165,10 @@ fn send(s:&mut impl Write,code:u16,kind:&str,body:&str)->std::io::Result<()>{
     s.write_all(body.as_bytes())
 }
 fn answer(s:&mut impl Write,code:u16,value:Value)->std::io::Result<()>{send(s,code,"application/json; charset=utf-8",&value.to_string())}
-fn handle<S:Read+Write>(s:&mut S,scheme:&str,client:std::net::IpAddr,backend:Backend,token:&str,agent_token:&str)->Result<()>{
+fn handle<S:Read+Write>(s:&mut S,scheme:&str,client:std::net::IpAddr,backend:Backend,token:&str,agent_token:&str,public_host:Option<&str>)->Result<()>{
     let r=match request(s){Ok(r)=>r,Err(_)=>{answer(s,400,json!({"error":"Invalid or oversized request"}))?;return Ok(());}};
     let host=r.headers.get("host").map(String::as_str).unwrap_or("");
-    let allowed_host=host.split(':').next().is_some_and(|h|matches!(h,"localhost"|"127.0.0.1"));
+    let allowed_host=host.split(':').next().is_some_and(|h|matches!(h,"localhost"|"127.0.0.1")||Some(h)==public_host);
     if !allowed_host{answer(s,403,json!({"error":"Local host only"}))?;return Ok(());}
     let (page,api)=match backend{Backend::Store(_)=>(PAGE,"/api/model"),Backend::Broker(_)=>(RUNTIME_PAGE,"/api/runtime")};
     if r.method=="GET" && r.path=="/"{send(s,200,"text/html; charset=utf-8",page)?;return Ok(());}

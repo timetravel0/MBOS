@@ -223,3 +223,8 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Login limits in the broker: 10 failures per account and 20 per client address in 15 minutes lock logins, checked before any hashing. The gateway sets `client` from the TCP peer. Failures of known accounts (`failed`), locks (`locked`) and `login-unblock` (root) are journaled; unknown names are not.
 - Gateway: a thread per connection (32 total, 8 per address), TLS handshake driven by hand with a 5 s deadline, whole request within 5 s. The development Workspace stays single-threaded (one SQLite writer).
 - `MBOS WEB ABUSE PASS`: forged origin/fetch-site/host/content type refused, no cookies, invented tokens refused, new token per login, no reuse after logout, cross-user reads denied, oversized requests refused, slow ClientHello cut by the deadline, account and address lockout and unblock.
+
+## v0.4.x criterion 5: LAN gate
+- `MBOS_LAN=1 MBOS_LAN_HOST=NAME bash run.sh` forwards the port on all host addresses; refused without the secure profile and its web gateway, or without a valid host name.
+- `mbos SOCKET gateway ADDR UID TLS_DIR PUBLIC_HOST`: a public host requires TLS, is added to the generated certificate and to the accepted `Host` names; the console token is disabled (`MBOS WEB READY ... LAN NAME SESSIONS ONLY`).
+- Tests: `lan_gateway_requires_tls_and_accepts_only_sessions` (host), `MBOS SECURE LAN GATE PASS` in `secure_smoke.py` (guest reached through the runner's non-loopback address).

@@ -8,7 +8,7 @@ fn run()->Result<()> {
     let a:Vec<String>=std::env::args().skip(1).collect();
     let arg=|i:usize| a.get(i).map(String::as_str).ok_or("missing argument");
     if a.is_empty() || matches!(a.first().map(String::as_str),Some("--help"|"help")) {
-        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay, serve ADDRESS. Secure runtime web gateway: mbos BROKER_SOCKET gateway ADDRESS [UID [TLS_DIR]]. See docs/USAGE.md for arguments.");
+        println!("MBOS core: mbos DATABASE COMMAND; commands: list, baselines, create, set, document, text, template, edit-template, read, link, get, history, resolve, impact, baseline, restore, transfer, authority, verify, head, render, replay, serve ADDRESS. Secure runtime web gateway: mbos BROKER_SOCKET gateway ADDRESS [UID [TLS_DIR [PUBLIC_HOST]]]. See docs/USAGE.md for arguments.");
         return Ok(());
     }
     // Host-side extraction without a sandbox, for development and cross-checks.
@@ -22,7 +22,7 @@ fn run()->Result<()> {
     #[cfg(target_os="linux")]
     if arg(1)?=="runtime-serve" {return runtime::serve(std::path::Path::new(arg(0)?),std::path::Path::new(arg(2)?));}
     if arg(1)?=="serve" { return web::serve(arg(0)?,arg(2)?); }
-    if arg(1)?=="gateway" { return web::gateway(arg(0)?,arg(2)?,a.get(3).map(|u|u.parse()).transpose()?,a.get(4).map(String::as_str)); }
+    if arg(1)?=="gateway" { return web::gateway(arg(0)?,arg(2)?,a.get(3).map(|u|u.parse()).transpose()?,a.get(4).map(String::as_str).filter(|d|!d.is_empty()),a.get(5).map(String::as_str)); }
     let mut store=Store::open(arg(0)?)?;
     // ponytail: declared identity, not authenticated; replace with OS user or keys when R-010 needs real security.
     let actor=std::env::var("MBOS_ACTOR").unwrap_or_else(|_|"local".into());

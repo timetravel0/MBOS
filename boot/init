@@ -36,7 +36,8 @@ if grep -q 'mbos.secure=1' /proc/cmdline; then
         if ip link set eth0 up && ip addr add 10.0.2.15/24 dev eth0; then
             # Non-root principal uid:61900; sees only what runtime-policy grants it.
             # HTTPS; the certificate is generated once on the data disk, read as root before the drop.
-            mbos-core "$MBOS_SOCKET" gateway 10.0.2.15:8080 61900 /mnt/data/secure-tls &
+            LAN=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^mbos\.lan=//p')
+            mbos-core "$MBOS_SOCKET" gateway 10.0.2.15:8080 61900 /mnt/data/secure-tls $LAN &
             echo "$!" > /run/mbos-web.pid
             echo 'Runtime web gateway runs as uid 61900. Grant it, e.g. runtime-services read.'
         else

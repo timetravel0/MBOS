@@ -64,5 +64,30 @@ with tempfile.TemporaryDirectory() as d:
         assert not web("write",id="proof",expected=1,payload={"value":1})["ok"]
         p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
         print("MBOS SECURE WEB GATEWAY PASS")
+        # v0.4.x criterion 5: LAN gate. Reached through this machine's non-loopback address; a
+        # fresh disk so the generated certificate names that address. Sessions only.
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:u.connect(("192.0.2.1",9));lan=u.getsockname()[0] # no packet sent
+        assert not lan.startswith("127."),lan
+        with socket.socket() as t:t.bind(("127.0.0.1",0));port=t.getsockname()[1]
+        ready=rb"MBOS WEB READY \S+ LAN (\S+) SESSIONS ONLY"
+        p,buf=start({**env,"MBOS_WEB":"1","MBOS_WEB_PORT":str(port),"MBOS_LAN":"1","MBOS_LAN_HOST":lan,"MBOS_DISK":str(pathlib.Path(d)/"lan.img")},rb"MBOS SECURE BOOT OK[\s\S]*"+ready+rb"|"+ready+rb"[\s\S]*MBOS SECURE BOOT OK")
+        assert re.search(ready,buf).group(1).decode()==lan and b"TOKEN" not in buf
+        fp=re.search(rb"MBOS WEB TLS SHA256 ([0-9A-F:]{95})",buf).group(1).decode()
+        pem=ssl.get_server_certificate((lan,port))
+        assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()==fp.replace(":",""),fp
+        cafile=pathlib.Path(d)/"lan.pem";cafile.write_text(pem)
+        tls=ssl.create_default_context(cafile=str(cafile)) # verifies the certificate names the LAN address
+        url=f"https://{lan}:{port}"
+        def lanweb(bearer,op,**kw):
+            r=urllib.request.Request(url+"/api/runtime",data=json.dumps({"op":op,**kw}).encode(),headers={"Authorization":"Bearer "+bearer,"Content-Type":"application/json","Origin":url})
+            with urllib.request.urlopen(r,timeout=20,context=tls) as res:return json.load(res)
+        assert not lanweb("","identity")["ok"] and not lanweb("0"*64,"identity")["ok"] # no console token on the network
+        invite=re.search(rb'"invite": "([0-9a-f]{32})"',command(p,"mbos runtime '{\"op\":\"user-create\",\"user\":\"alice\",\"uid\":62001}'",rb'"invite": "[0-9a-f]{32}"')).group(1).decode()
+        session=lanweb("","session-enroll",user="alice",invite=invite,password="a long LAN password")["result"]["session"]
+        me=lanweb(session,"identity")["result"]
+        assert me["uid"]==62001 and me["user"]=="alice",me
+        assert lanweb(session,"session-logout")["ok"] and not lanweb(session,"identity")["ok"]
+        p.stdin.write(b"mbos shutdown\n");p.stdin.flush();p.wait(timeout=30)
+        print("MBOS SECURE LAN GATE PASS")
     finally:
         if p.poll() is None:p.kill();p.wait()

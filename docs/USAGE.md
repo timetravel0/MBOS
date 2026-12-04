@@ -458,6 +458,23 @@ minutes lock logins for that account or address until 15 minutes after the first
 address limit applies to all host browsers together; `mbos runtime '{"op":"login-unblock"}'`
 clears all locks. While a page is open it polls every 2 s, which keeps the session alive.
 
+### Opening the gateway to the local network
+
+By default the port is reachable only from the host itself. To let other computers on the LAN
+use it:
+
+```sh
+MBOS_LAN=1 MBOS_LAN_HOST=192.168.1.20 bash boot/run.sh   # the host's address or name on the LAN
+```
+
+`run.sh` refuses unless the profile is secure with the web gateway on and `MBOS_LAN_HOST` is set.
+On the network the gateway serves HTTPS only, accepts only that host name, and the console token
+is disabled: everyone logs in with a user account. The certificate generated on first boot names
+`MBOS_LAN_HOST`; if the disk already has a certificate from an earlier boot, delete
+`/mnt/data/secure-tls` in the guest (or use a new disk) to generate one with the new name, and
+compare the fingerprint again. Check your host firewall: anyone who can reach the port can try
+to log in (login limits apply, and in this mode each LAN address is limited separately).
+
 ### Approvals by more than one person
 
 By default only the administrator console approves proposals. To require, for example, two of

@@ -190,3 +190,49 @@ fn gateway_serves_tls_with_a_generated_pinned_certificate(){
     assert!(!String::from_utf8_lossy(&r).contains("MBOS Runtime"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn lan_gateway_requires_tls_and_accepts_only_sessions(){
+    use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+    use rustls::pki_types::{CertificateDer,ServerName,pem::PemObject};
+    let dir=std::env::temp_dir().join(format!("mbos-lan-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&dir);std::fs::create_dir_all(&dir).unwrap();
+    let (sock,tls)=(dir.join("broker.sock"),dir.join("tls"));
+    let listener=UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move||for conn in listener.incoming().flatten(){
+        let mut line=String::new();
+        if BufReader::new(&conn).read_line(&mut line).unwrap_or(0)==0{continue;}
+        let seen:Value=serde_json::from_str(&line).unwrap();
+        writeln!(&conn,"{}",json!({"ok":true,"result":{"seen":seen}})).unwrap();
+    });
+    let uid=unsafe{libc::geteuid()}.to_string();
+    let bin=env!("CARGO_BIN_EXE_mbos");
+    // No public host without TLS.
+    let out=Command::new(bin).arg(&sock).args(["gateway","127.0.0.1:0",&uid,"","mbos.test"]).output().unwrap();
+    assert!(!out.status.success());
+    let mut c=Child(Command::new(bin).arg(&sock).args(["gateway","127.0.0.1:0",&uid,tls.to_str().unwrap(),"mbos.test"]).stdout(Stdio::piped()).spawn().unwrap());
+    let mut out=BufReader::new(c.0.stdout.take().unwrap());
+    let (mut fp,mut ready)=(String::new(),String::new());
+    out.read_line(&mut fp).unwrap();out.read_line(&mut ready).unwrap();
+    assert!(ready.contains("LAN mbos.test SESSIONS ONLY")&&!ready.contains("TOKEN"),"{ready}");
+    let addr=ready.split_whitespace().nth(3).unwrap().to_owned();
+    // The generated certificate names the public host.
+    let mut roots=rustls::RootCertStore::empty();roots.add(CertificateDer::from_pem_file(tls.join("cert.pem")).unwrap()).unwrap();
+    #[allow(deprecated)]
+    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let config=Arc::new(rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth());
+    let https=|host:&str,bearer:&str|->String{
+        let conn=rustls::ClientConnection::new(config.clone(),ServerName::try_from("mbos.test").unwrap()).unwrap();
+        let mut s=rustls::StreamOwned::new(conn,TcpStream::connect(&addr).unwrap());
+        let body=r#"{"op":"identity"}"#;
+        write!(s,"POST /api/runtime HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        let mut r=Vec::new();let _=s.read_to_end(&mut r);String::from_utf8_lossy(&r).into_owned()
+    };
+    let ok=https("mbos.test","sess");
+    assert!(ok.starts_with("HTTP/1.1 200")&&ok.contains(r#""session":"sess""#),"{ok}"); // forwarded as a session for the broker to verify
+    assert!(https("evil.test","sess").starts_with("HTTP/1.1 403"));
+    let none=https("mbos.test","");
+    assert!(none.contains(r#""ok":false"#)&&!none.contains("seen"),"{none}"); // nothing reaches the broker without a session
+    std::fs::remove_dir_all(dir).unwrap();
+}
