@@ -192,3 +192,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - The runtime uses the `libc` crate instead of hand-written FFI declarations; one `seccomp()` installs both filters.
 - `resource-open`: the policy declares host resources (`file:`, `device:`, `tcp:`); a granted UID receives an opened descriptor (`SCM_RIGHTS`) and the access is journaled in `runtime-resource-access`. The gateway refuses it. Covered by `MBOS RESOURCE HANDLES PASS` and new hostile-suite attempts.
 - Not done: a network namespace for broker-started processes. They already cannot create sockets (seccomp); it becomes necessary when services run arbitrary programs.
+
+## v0.4 criterion 1: denial-of-service bounds (T-08)
+- A UID with no connection in flight is always admitted: 9 UIDs holding 8 connections each no longer lock other users out.
+- Load measurement on 10,000 objects and 10,000 grants found `list` unanswered (over 10 s), `proposal-mine` at 5.3 s and root waiting over 10 s behind one UID's 8 `list` loops. Fixes: `Store::ids(prefix)`/`Store::rev(id)` instead of full catalog scans; the validated policy cached per revision; `list` linear; the journal queue serves root first, then one request per UID in turn. Asserted bounds in `MBOS BROKER LOAD PASS`.

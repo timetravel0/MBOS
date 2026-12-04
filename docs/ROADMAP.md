@@ -13,9 +13,9 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `faa5c5c` on `master`.
-Latest evidence: [verification run 47336482091](https://github.com/timetravel0/MBOS/actions/runs/47336482091)
-and [boot run 47336481862](https://github.com/timetravel0/MBOS/actions/runs/47336481862), all steps green.
+Last updated at commit `28d0ff2` on `master`.
+Latest evidence: [verification run 47346405837](https://github.com/timetravel0/MBOS/actions/runs/47346405837)
+and [boot run 47346405698](https://github.com/timetravel0/MBOS/actions/runs/47346405698), all steps green.
 
 ## Milestones
 
@@ -25,7 +25,7 @@ and [boot run 47336481862](https://github.com/timetravel0/MBOS/actions/runs/4733
 | v0.1–0.2 | Truth Engine, boot appliance, ModelFS, local Workspace | Preserve verified regressions | Done | Latest evidence above: cargo tests, CLI workflow, browser acceptance, boot + persistence, guest API |
 | v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial | Done | Latest evidence above. Host: `acceptance_v03` (ten documents), `agent_token_is_read_and_preview_only`. Guest: `web_smoke.py` marker `MBOS WEB GUEST SEMANTIC PASS` (semantic context, reviewed import, live render, impact, trace, agent denial). Browser: `browser_test.py` import review. Live AI acceptance moved to v0.5 |
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
-| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Open** | 6 of 7 criteria done (2–7) |
+| **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Done** | All 7 exit criteria done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Not started | |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
@@ -35,7 +35,7 @@ and [boot run 47336481862](https://github.com/timetravel0/MBOS/actions/runs/4733
 
 | # | Criterion | Requirements | Status | Evidence | Missing |
 |---|---|---|---|---|---|
-| 1 | Privileged resource broker | R-020, R-021 | Open | UID-authenticated broker, protected store, per-request checks (`runtime_acceptance.py`). Concurrent connections with per-UID limits, commit `f16b758`: [verification run 47312162444](https://github.com/timetravel0/MBOS/actions/runs/47312162444) (`MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID, excess closed, other UID and root served within 1.5 s) Host resources and `libc`, commit `faa5c5c`: [verification run 47336482091](https://github.com/timetravel0/MBOS/actions/runs/47336482091) (`MBOS RESOURCE HANDLES PASS`: `resource-open` passes descriptors for granted `file:`/`device:`/`tcp:` resources, journaled in `runtime-resource-access`; beyond-grant opens denied in `MBOS HOSTILE PROCESS PASS (124 attempts denied)`); runtime FFI through the `libc` crate | Denial of service only partly bounded ([T-08](THREAT_MODEL.md)): many UIDs together, CPU-heavy valid requests |
+| 1 | Privileged resource broker | R-020, R-021 | Done | UID-authenticated broker, protected store, per-request checks (`runtime_acceptance.py`). Concurrent connections with per-UID limits, commit `f16b758`: [verification run 47312162444](https://github.com/timetravel0/MBOS/actions/runs/47312162444) (`MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID, excess closed, other UID and root served within 1.5 s) Host resources and `libc`, commit `faa5c5c`: [verification run 47336482091](https://github.com/timetravel0/MBOS/actions/runs/47336482091) (`MBOS RESOURCE HANDLES PASS`: `resource-open` passes descriptors for granted `file:`/`device:`/`tcp:` resources, journaled in `runtime-resource-access`; beyond-grant opens denied in `MBOS HOSTILE PROCESS PASS (124 attempts denied)`); runtime FFI through the `libc` crate. Denial-of-service bounds, commit `28d0ff2`: [verification run 47346405837](https://github.com/timetravel0/MBOS/actions/runs/47346405837) (`MBOS BROKER CONCURRENCY PASS`: 9 UIDs × 8 stalled connections, another UID served within 1.5 s; `MBOS BROKER LOAD PASS`, debug build, 10,000 objects and grants: slowest non-root request `list` 0.62 s, another UID 0.59 s and root 0.04 s while one UID loops `list` on 8 connections) | — (network namespace for broker-started processes deferred until services run arbitrary programs; they cannot create sockets today) |
 | 2 | Isolated workloads, including document parsers and importers | R-021, R-023 | Done | Commit `c3b7993`: [verification run 47319328480](https://github.com/timetravel0/MBOS/actions/runs/47319328480) (`MBOS PARSER SANDBOX PASS`: DOCX parsed in a process under UID 61950; lying zip size, entity declaration, garbage and PDF refused; broker keeps serving; `open`, executable memory and `socket` die with SIGSYS) and [boot run 47319328433](https://github.com/timetravel0/MBOS/actions/runs/47319328433) (`MBOS SECURE PARSER SANDBOX PASS` in the musl guest). Rust/Python extractors give identical text (`test_document_extract.py`). Known limits, agreed with the owner: PDF not in the sandbox yet; the host tool `document_extract.py` still parses locally; no mount/network namespaces; general applications still not enabled (ADR-0016) | — |
 | 3 | Policy enforcement and revocation | R-020, R-022 | Done | Revocation on next request; grants re-checked on replay (ADR-0018); app without grants observed as `denied`. Commit `96d62d9`: [verification run 47316223010](https://github.com/timetravel0/MBOS/actions/runs/47316223010), `MBOS POLICY CRASH PASS (18/20 updates committed before the kill)`: 20 SIGKILLs during policy updates; after each restart the journal verifies, generation is old or new, acknowledged updates are durable, effective access matches the stored policy; a proposal bound to an older generation is stale and cannot be approved | — |
 | 4 | Desired/observed service reconciliation | R-025 | Done | Commit `c76f8f3`: [verification run 47304428745](https://github.com/timetravel0/MBOS/actions/runs/47304428745), marker `MBOS ASC-08 PASS` in `runtime_acceptance.py`. Configuration C changed only through a reviewed preview listing services and documents; unreviewed change refused; injected real restart failure recorded in the journal (`runtime-observed-A`); no restart loop; explicit retry; fixed C restores A; no change recorded for D. Observed state requires a health probe | — |
@@ -45,10 +45,10 @@ and [boot run 47336481862](https://github.com/timetravel0/MBOS/actions/runs/4733
 
 Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every criterion is tested against; criterion 5 follows its hostile-process plan.
 
-Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) ~~web gateway → criterion 7~~ done; (c) ~~crash during policy update → criterion 3~~ done; (d) concurrent broker
-with per-connection limits (done) and `libc` → criterion 1;
+Proposed order: (a) ~~ASC-08 fixture → criterion 4~~ done; (b) ~~web gateway → criterion 7~~ done; (c) ~~crash during policy update → criterion 3~~ done; (d) ~~concurrent broker
+with per-connection limits, `libc`, host resources and load bounds → criterion 1~~ done;
 (e) ~~real sandbox, first used by the document parser → criterion 2 and R-023~~ done; (f) ~~hostile-process bypass suite → criterion 5~~ done; (g) ~~systemd comparison on
-the ASC-08 fixture → criterion 6~~ done. Remaining: the rest of (d), criterion 1.
+the ASC-08 fixture → criterion 6~~ done. v0.4 complete.
 
 ## Decisions
 

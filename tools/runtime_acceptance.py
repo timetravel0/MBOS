@@ -359,7 +359,7 @@ def main():
             timing=base/"timing.py"
             timing.write_text("import json,socket,sys,time\n"
                 "def req(o):\n s=socket.socket(socket.AF_UNIX);s.settimeout(60);s.connect(sys.argv[1]);s.sendall(json.dumps(o).encode()+b'\\n')\n"
-                " r=s.makefile('rb').readline();s.close();return json.loads(r) if r else {'ok':False}\n"
+                " try:r=s.makefile('rb').readline()\n except OSError:r=b''\n s.close();return json.loads(r) if r else {'ok':False}\n"
                 "ops,until=json.loads(sys.argv[2]),time.monotonic()+float(sys.argv[3])\n"
                 "worst={}\n"
                 "while True:\n"
