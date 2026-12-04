@@ -77,7 +77,7 @@ present, incomplete or untested) · **Open** (no control).
 | T-05 | TB-3 | 1 | Signal, ptrace or read the pipes of workers or other applications | Each worker has its own UID; no supplementary groups | Partial | Missing: kill/ptrace/pipe attempts from another UID |
 | T-06 | — | 1 | Reach governed resources through the network | No NIC in the secure profile; legacy web not started | Partial | Missing: socket/connect/listen attempts; loopback is not restricted |
 | T-07 | — | 1 | Open block devices or other device nodes | DAC on devtmpfs nodes | Partial | Missing: open `/dev/vda`, `/dev/mem` and similar |
-| T-08 | TB-1 | 1 | Denial of service: hold connections open or flood the socket | 2 s deadline and 64 KiB limit per request | **Open** | Broker is single-threaded and the socket is 0666, so one slow client delays everyone ([ROADMAP](ROADMAP.md) v0.4 criterion 1) |
+| T-08 | TB-1 | 1 | Denial of service: hold connections open or flood the socket | 2 s deadline and 64 KiB limit per request; connection I/O in one thread per connection, only complete requests reach the journal thread; at most 8 in-flight connections per non-root UID and 64 overall, extra connections closed; root exempt | Partial | `runtime_acceptance.py` `MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID, 12+ closed, another UID and root served within 1.5 s. Not covered: many UIDs together filling the 64 slots, and CPU-heavy valid requests |
 | T-09 | TB-1 | 1, 4 | Act after a grant is revoked | Policy checked on every request; journal re-checks writes against the policy of their time (ADR-0018); reconciliation stops applications that lost grants within about 2 s | Partial | Revocation covered by `runtime_acceptance.py`; crash *during* a policy update untested (v0.4 criterion 3) |
 | T-10 | TB-3 | 2 | Escape the worker | Distinct UID/GID, `no_new_privs`, default-kill seccomp, `RLIMIT_AS/CPU/CORE`, parent-death signal | Partial | Readiness checked; no test that forbidden syscalls kill the worker. Code before the filter (dynamic loader) is not isolated |
 | T-11 | TB-3 | 2 | Return forged results the broker trusts | Worker output is only a checksum; the broker computes the authoritative result itself | Mitigated by design | Not applicable while workers compute nothing the broker relies on |
@@ -115,6 +115,5 @@ broker keeps serving legitimate clients:
 ## Residual risks accepted for the prototype
 
 Root and host are trusted. Same-UID programs are indistinguishable. The disk is not encrypted
-and history can be rolled back by anyone with the disk. Denial of service is open until the
-broker is reworked. None of these may be claimed as solved without a control and a negative test
+and history can be rolled back by anyone with the disk. Denial of service is only partly bounded (per-UID connection limits). None of these may be claimed as solved without a control and a negative test
 listed in this file.

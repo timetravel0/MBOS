@@ -167,3 +167,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Tests: `gateway_only_forwards_to_the_broker` (host), `MBOS RUNTIME WEB GATEWAY PASS` (Linux broker), `MBOS SECURE WEB GATEWAY PASS` (guest VM).
 - Fixes found by the guest test: `policy-replace` now accepts the `runtime-services` pseudo-resource; guest `/` and `/run` are 0755 (the initramfs root was 0700, so no non-root process could work in the guest).
 - Broker ops for restricted clients: `history` (read grant on the object; document text omitted) and `proposal-mine` (own proposals with pending/stale/committed status). The runtime page shows both.
+
+## v0.4 criterion 1: concurrent broker (T-08)
+- Connection I/O moved to one thread per connection; only complete requests reach the single thread that owns the journal, so a stalled client no longer blocks others. In-flight limits: 8 per non-root UID, 64 overall; root exempt so the administrator console cannot be locked out.
+- `runtime_acceptance.py` `MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID; the excess is closed; another UID and root are served within 1.5 s.

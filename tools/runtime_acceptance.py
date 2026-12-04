@@ -189,6 +189,26 @@ def main():
                 print("MBOS RUNTIME WEB GATEWAY PASS")
             finally:
                 gw.terminate();gw.wait(timeout=5)
+            # T-08 / v0.4 criterion 1: a stalling client must not block others.
+            hold=("import socket,sys,time\n"
+                  "s=[socket.socket(socket.AF_UNIX) for _ in range(20)]\n"
+                  "[x.connect(sys.argv[1]) for x in s];print('held',flush=True);sys.stdin.readline()\n"
+                  "def closed(x):\n x.settimeout(0.2)\n try:return x.recv(1)==b''\n except (socket.timeout,OSError):return False\n"
+                  "print(sum(closed(x) for x in s),flush=True);time.sleep(4)")
+            def demote(uid):
+                def f():os.setgroups([]);os.setgid(uid);os.setuid(uid)
+                return f
+            holder=subprocess.Popen([sys.executable,"-c",hold,str(sock)],preexec_fn=demote(61001),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            assert holder.stdout.readline().strip()=="held"
+            started=time.monotonic() # 8 of the holder's connections are now stalled in the broker
+            assert as_uid(61021,sock,db,{"op":"identity"})["response"]["ok"]
+            assert request(sock,{"op":"identity"})["ok"] # root never locked out
+            assert time.monotonic()-started<1.5,time.monotonic()-started
+            holder.stdin.write("\n");holder.stdin.flush()
+            dropped=int(holder.stdout.readline())
+            assert dropped>=12,dropped # beyond 8 per UID the broker closes the connection
+            holder.wait(timeout=10)
+            print("MBOS BROKER CONCURRENCY PASS")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")
         finally:

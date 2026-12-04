@@ -278,10 +278,7 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         _=>Err("denied".into()),
     }
 }
-fn handle(mut stream:UnixStream,s:&mut Store,services:&mut Services)->Result<()>{
-    let principal=uid(&stream)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+fn read_request(stream:&mut UnixStream)->Result<Vec<u8>>{
     let mut line=Vec::new();
     // Bound a single request; no long-lived handles, policy checked on each call.
     let deadline=Instant::now()+Duration::from_secs(2);
@@ -294,11 +291,8 @@ fn handle(mut stream:UnixStream,s:&mut Store,services:&mut Services)->Result<()>
         if n==0{return Err("invalid request".into());}
         line.extend_from_slice(&buf[..n]);
         if line.len()>MAX{return Err("request too large".into());}
-        if line.contains(&b'\n'){if line.last()!=Some(&b'\n'){return Err("invalid request".into());}break;}
+        if line.contains(&b'\n'){if line.last()!=Some(&b'\n'){return Err("invalid request".into());}return Ok(line);}
     }
-    let result:Result<Value>=(||{let v=serde_json::from_slice::<Value>(&line)?;dispatch(s,services,principal,&v)})();
-    let response=match result{Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
-    writeln!(stream,"{response}")?;Ok(())
 }
 pub fn serve(db:&Path,socket:&Path)->Result<()>{
     if effective_uid()!=0{return Err("initial runtime requires root broker; use isolated VM".into());}
@@ -336,16 +330,54 @@ pub fn serve(db:&Path,socket:&Path)->Result<()>{
     let listener=UnixListener::bind(socket)?;
     std::fs::set_permissions(socket,std::fs::Permissions::from_mode(0o666))?;
     println!("MBOS RUNTIME READY");std::io::stdout().flush()?;
-    listener.set_nonblocking(true)?;
+    // Connection I/O runs in one thread per connection; only complete requests reach this
+    // thread, which alone owns the journal. A slow or stalled client holds only its own thread.
+    let (jobs,queue)=std::sync::mpsc::channel::<Job>();
+    std::thread::spawn(move||accept(listener,jobs));
     let mut next=Instant::now();
     loop{
         if Instant::now()>=next{if services.reconcile(&mut s,false).is_err(){services=Services::default();}next=Instant::now()+Duration::from_secs(2);}
-        match listener.accept(){
-            Ok((stream,_))=>{stream.set_nonblocking(false)?;let _=handle(stream,&mut s,&mut services);}
-            Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(25)),
+        match queue.recv_timeout(next.saturating_duration_since(Instant::now())){
+            Ok((peer,request,reply))=>{
+                let response=match dispatch(&mut s,&mut services,peer,&request){Ok(v)=>json!({"ok":true,"result":v}),Err(_)=>json!({"ok":false,"error":"denied or invalid request"})};
+                let _=reply.send(response);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}
             Err(e)=>return Err(e.into()),
         }
     }
+}
+type Job=(u32,Value,std::sync::mpsc::Sender<Value>);
+/// In-flight connection limits: per non-root UID and overall. Root is exempt so the
+/// administrator console can never be locked out by other users.
+const PER_UID:usize=8;
+const TOTAL:usize=64;
+fn accept(listener:UnixListener,jobs:std::sync::mpsc::Sender<Job>){
+    use std::sync::{Arc,Mutex};
+    let open:Arc<Mutex<BTreeMap<u32,usize>>>=Arc::default();
+    for stream in listener.incoming().flatten(){
+        let Ok(peer)=uid(&stream) else{continue;};
+        {
+            let mut o=open.lock().unwrap_or_else(|e|e.into_inner());
+            let total:usize=o.values().sum();
+            if peer!=0&&(total>=TOTAL||o.get(&peer).copied().unwrap_or(0)>=PER_UID){continue;} // drop: closes the connection
+            *o.entry(peer).or_default()+=1;
+        }
+        let (jobs,open)=(jobs.clone(),open.clone());
+        std::thread::spawn(move||{
+            let _=serve_connection(stream,peer,&jobs);
+            let mut o=open.lock().unwrap_or_else(|e|e.into_inner());
+            if let Some(n)=o.get_mut(&peer){*n-=1;if *n==0{o.remove(&peer);}}
+        });
+    }
+}
+fn serve_connection(mut stream:UnixStream,peer:u32,jobs:&std::sync::mpsc::Sender<Job>)->Result<()>{
+    let request:Value=serde_json::from_slice(&read_request(&mut stream)?)?;
+    let (reply,answer)=std::sync::mpsc::channel();
+    jobs.send((peer,request,reply)).map_err(|_|"broker stopped")?;
+    let response=answer.recv_timeout(Duration::from_secs(10))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(stream,"{response}")?;Ok(())
 }
 
 const SERVICE_PREFIX:&str="runtime-service-";
