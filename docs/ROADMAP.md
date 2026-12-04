@@ -10,11 +10,12 @@
 - v0.2.0: local graphical Workspace and allowlisted model API (host and QEMU CI verified at e464f40).
 - v0.2.1: browser end-to-end verification, transport-independent Model API and UX polish (candidate).
 - v0.2.2: authenticated LAN mode with TLS, sessions, actor mapping and policy checks; no LAN exposure before these gates.
-- v0.2.3+: export/import, evidence links, relationship graph and system management.
+- v0.2.3+: typed relationship graph, traceability, predictive impact, coverage and ontology registry.
+- Semantic import track: artifact ingestion, versioned ontology proposals, evidence-linked AI extraction, identity reconciliation, staged approval and atomic import; ASC-10 (Challenge Suite v0.3). Start deterministic fixtures before live AI and DOCX/PDF adapters.
 - v0.3: workspace editor and impact views. Static read-only file view (`render`) implemented early on branch `asot-core`; a live FUSE view with write-back through `put` is the next candidate.
 - v0.4: constrained executable behavior and reconciliation.
 - v0.5: agent adapters, provenance and approval boundaries.
 - v0.6: independent x86-64 kernel research track, staged conformance against Linux-backed model services; see ADR-0009.
 - v1.0: research release contingent on measured acceptance criteria.
 
-No dates or performance guarantees. Compare with plain files plus Git for task completion, stale references and recovery correctness before expanding scope.
+Acceptance is governed by [Challenge Suite v0.3](ASOT_CHALLENGE_SUITE.md), including the semantic adoption gate. No dates or performance guarantees. Compare with plain files plus Git for task completion, stale references and recovery correctness before expanding scope.

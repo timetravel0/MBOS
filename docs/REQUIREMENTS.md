@@ -34,9 +34,15 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 
 | ID | Requirement | Acceptance evidence |
 |---|---|---|
-| R-013 | Typed bidirectional traceability, revision-aware paths | ASC-11 exact graph oracle and baseline traversal |
-| R-014 | Predictive field-sensitive impact, explainable paths | ASC-12 no-mutation simulation and stale-preview rejection |
-| R-015 | Mandatory trace coverage and evidence lifecycle | ASC-13 exact missing/failed/stale counts and release gate |
-| R-016 | Durable post-commit invalidation and revalidation | ASC-14 restart/idempotence and approval gating |
+| R-013 | Typed bidirectional traceability, revision-aware paths | ASC-02 exact graph oracle and baseline traversal |
+| R-014 | Predictive field-sensitive impact, explainable paths | ASC-03 no-mutation simulation and stale-preview rejection |
+| R-015 | Mandatory trace coverage and evidence lifecycle | ASC-04 exact missing/failed/stale counts and release gate |
+| R-016 | Durable post-commit invalidation and revalidation | ASC-05 restart/idempotence and approval gating |
+
+| R-017 | Versioned ontology registry, schema and relationship governance | ASC-10 ontology reuse/delta validation and ASC-09 portability |
+| R-018 | Evidence-linked AI import proposals and identity reconciliation | ASC-10 source anchors, ambiguity/conflict oracle and duplicate detection |
+| R-019 | Reviewed atomic, idempotent semantic import | ASC-10 approval, stale-plan rejection, interruption/reimport and faithful/live render |
+
+Scenario IDs refer to Challenge Suite v0.3; see its legacy mapping for earlier IDs.
 
 These are proposed acceptance requirements, not implemented capability claims. Existing generic object-level impact does not satisfy them in full.
