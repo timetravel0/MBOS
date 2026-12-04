@@ -214,11 +214,11 @@ def main():
             stale=as_uid(61900,sock,db,{"op":"proposal-submit","id":"project","expected":request(sock,{"op":"read","id":"project"})["result"]["rev"],"payload":{"budget":7}})["response"]["result"]["proposal"]
             extra={"uid":61002,"id":"project","op":"read"}
             previous=request(sock,{"op":"policy"})["result"]["policy"]["grants"]
-            base=[g for g in previous if g!=extra]
+            others=[g for g in previous if g!=extra]
             committed=0
             for i in range(20):
                 gen=request(sock,{"op":"policy"})["result"]["generation"]
-                grants=base+[extra] if extra not in previous else base
+                grants=others+[extra] if extra not in previous else others
                 c=socket.socket(socket.AF_UNIX);c.connect(str(sock))
                 c.sendall(json.dumps({"op":"policy-replace","expected":gen,"policy":{"grants":grants}}).encode()+b"\n")
                 time.sleep(random.uniform(0,0.004))
@@ -264,14 +264,15 @@ def main():
                 assert rc==-31,(probe,rc)
             print("MBOS PARSER SANDBOX PASS")
             # v0.4 criterion 5: hostile process (tools/hostile_process.py), UID 61666, no grants then one.
-            (base/"hostile.py").write_bytes((ROOT/"tools/hostile_process.py").read_bytes());(base/"hostile.py").chmod(0o644)
+            script=binary.parent/"hostile.py" # (base is reused above for the grant list)
+            script.write_bytes((ROOT/"tools/hostile_process.py").read_bytes());script.chmod(0o644)
             def uid_of(pid_dir):
                 try:return int((pid_dir/"status").read_text().split("Uid:")[1].split()[0])
                 except (OSError,IndexError,ValueError):return None
             worker_pid=next(int(d.name) for d in pathlib.Path("/proc").iterdir() if d.name.isdigit() and uid_of(d)==61013) # service D
             def hostile(granted=None):
                 before=request(sock,{"op":"model-admin","request":{"op":"verify"}})["result"]["head"]
-                r=subprocess.run([sys.executable,str(base/"hostile.py"),str(sock),str(db),str(proc.pid),str(worker_pid),str(binary)]+([granted] if granted else []),preexec_fn=demote(61666),capture_output=True,text=True,timeout=180)
+                r=subprocess.run([sys.executable,str(script),str(sock),str(db),str(proc.pid),str(worker_pid),str(binary)]+([granted] if granted else []),preexec_fn=demote(61666),capture_output=True,text=True,timeout=180)
                 assert r.returncode==0,r.stderr[-2000:]
                 results=[json.loads(l) for l in r.stdout.splitlines()]
                 bypassed=[x for x in results if x["threat"]!="control" and not x["denied"]]+[x for x in results if x["threat"]=="control" and x["denied"]]
