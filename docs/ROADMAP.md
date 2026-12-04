@@ -47,10 +47,23 @@ Prerequisite: the [threat model](THREAT_MODEL.md) defines the adversaries every 
 used by the document parser, talking only to the broker → criterion 2 and R-023; (e) hostile-process
 bypass suite → criterion 5; (f) systemd comparison on the ASC-08 fixture → criterion 6. Critical path: (d) → (e).
 
-## Open decisions (owner)
+## Decisions
 
-1. Must v0.3 RC and v0.3.x be Done before v0.4 can be Done? The table orders them, but work has proceeded in parallel.
-2. Is the [OS differentiation gate](adr/0012-secure-model-native-os.md#os-differentiation-gate) (measured comparison with an equivalently configured Linux stack) part of v0.4 or of v1.0?
+Agreed with the owner on 2026-12-04. They replace the two open questions previously listed here.
+
+1. **v0.3 work is not all closed before v0.4; each missing item goes where it depends.** The
+   threat model was a prerequisite of v0.4 criterion 5 (you cannot test against an undefined
+   adversary), so it was done first. Isolated parsers (R-023) are the same mechanism as v0.4
+   criterion 2, so they are built together, with the parser as the first sandboxed program. Live
+   AI acceptance, the live AI fixture, mixed-format quality evaluation and review metrics do not
+   depend on the runtime, cost money and are not deterministic, so they move to v0.5, where agents
+   are the subject. Keeping milestones open in parallel without a rule would make status unclear
+   again.
+2. **The OS differentiation gate is split.** A minimal comparison with systemd on ASC-08 is v0.4
+   criterion 6: it tests the research hypothesis before investing in v0.4.x–v0.6, especially the
+   kernel. systemd already offers service dependencies, observed state, cgroups and seccomp; MBOS
+   must show a measurable benefit from one model and one policy governing data, documents and
+   services together. The full measured comparison stays in v1.0.
 
 ## Definition of Done
 
