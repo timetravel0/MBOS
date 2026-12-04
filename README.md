@@ -78,7 +78,7 @@ is stated, with CI evidence for each claim.
 | Principles | [Manifesto](docs/MANIFESTO.md) |
 | How it is built | [Architecture](docs/ARCHITECTURE.md), [Metamodel](docs/METAMODEL.md), [decisions (ADRs)](docs/adr/) |
 | How it is secured | [Security](docs/SECURITY.md), [Threat model](docs/THREAT_MODEL.md) |
-| How it is judged | [ASOT Challenge Suite](docs/ASOT_CHALLENGE_SUITE.md), [Requirements](docs/REQUIREMENTS.md), [Use cases](docs/USE_CASES.md) |
+| How it is judged | [ASOT Challenge Suite](docs/ASOT_CHALLENGE_SUITE.md), [comparison with systemd](docs/COMPARISON.md), [Requirements](docs/REQUIREMENTS.md), [Use cases](docs/USE_CASES.md) |
 | AI integration | [AI integration](docs/AI_INTEGRATION.md) |
 | Related work | [Prior art](docs/PRIOR_ART.md) |
 | Every command | [Usage and test manual](docs/USAGE.md) |
