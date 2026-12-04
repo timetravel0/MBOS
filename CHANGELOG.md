@@ -180,3 +180,6 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Broker op `document-extract`: one process per document under UID 61950, seccomp built before reading input (read fd 0, write fd 1, non-executable memory, exit), memory and CPU limits, 2 concurrent at most, run outside the journal thread. Request limit raised to 1.5 MiB.
 - Service and application UIDs limited to 61000–61899 (61900–61999 reserved).
 - Tests: extractor unit test, Rust/Python cross-check on deflate files, Linux acceptance (`MBOS PARSER SANDBOX PASS`, SIGSYS probes), guest (`MBOS SECURE PARSER SANDBOX PASS`).
+
+## v0.4 criterion 5: hostile process
+- `tools/hostile_process.py`: a non-root program trying every bypass in the threat model's plan; run by `runtime_acceptance.py` without grants and with one read grant (`MBOS HOSTILE PROCESS PASS (101 attempts denied)`). Threat model: T-03, T-04, T-05, T-07, T-22 now Mitigated; T-06 Partial (network not mediated).

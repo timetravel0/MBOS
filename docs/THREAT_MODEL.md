@@ -72,11 +72,11 @@ present, incomplete or untested) · **Open** (no control).
 |---|---|---|---|---|---|---|
 | T-01 | TB-1 | 1 | Impersonation: request claims another UID or `actor` | UID taken from `SO_PEERCRED` (`runtime.rs` `uid()`); request fields `uid`/`actor` ignored; journal actor = principal (ADR-0018) | Mitigated | `runtime_acceptance.py` (UID 61002 claiming 61001 and `runtime-admin` is denied) |
 | T-02 | TB-2 | 1 | Read the journal directly | 0700 directory, 0600 files, umask 077 | Mitigated | `runtime_acceptance.py` (`raw_denied` for DB, WAL, SHM) |
-| T-03 | TB-2 | 1 | Write or replace the journal, or plant a symlink or hard link before the broker starts | Same DAC; `check_file` refuses non-regular files, foreign owner, group/world bits, `nlink≠1`; trusted ancestor checks | Partial | Missing: write, rename and symlink attempts as non-root |
-| T-04 | TB-1 | 1 | Read broker memory or file descriptors through `/proc` or `ptrace` | Linux: a non-root UID cannot ptrace or open `/proc/<pid>/{mem,fd}` of a root process | Partial | Missing: hostile-process attempts |
-| T-05 | TB-3 | 1 | Signal, ptrace or read the pipes of workers or other applications | Each worker has its own UID; no supplementary groups | Partial | Missing: kill/ptrace/pipe attempts from another UID |
-| T-06 | — | 1 | Reach governed resources through the network | No NIC in the secure profile; legacy web not started | Partial | Missing: socket/connect/listen attempts; loopback is not restricted |
-| T-07 | — | 1 | Open block devices or other device nodes | DAC on devtmpfs nodes | Partial | Missing: open `/dev/vda`, `/dev/mem` and similar |
+| T-03 | TB-2 | 1 | Write or replace the journal, or plant a symlink or hard link before the broker starts | Same DAC; `check_file` refuses non-regular files, foreign owner, group/world bits, `nlink≠1`; trusted ancestor checks | Mitigated | `MBOS HOSTILE PROCESS PASS` (`tools/hostile_process.py`): read, write, rename, symlink, hard link and directory listing denied |
+| T-04 | TB-1 | 1 | Read broker memory or file descriptors through `/proc` or `ptrace` | Linux: a non-root UID cannot ptrace or open `/proc/<pid>/{mem,fd}` of a root process | Mitigated | `MBOS HOSTILE PROCESS PASS` (`tools/hostile_process.py`): `ptrace`, `/proc/<pid>/mem`, `environ`, `fd` and signals denied |
+| T-05 | TB-3 | 1 | Signal, ptrace or read the pipes of workers or other applications | Each worker has its own UID; no supplementary groups | Mitigated | `MBOS HOSTILE PROCESS PASS` (`tools/hostile_process.py`): `ptrace`, signal and writing to the worker's stdin denied; worker still alive |
+| T-06 | — | 1 | Reach governed resources through the network | No NIC in the secure profile; legacy web not started | Partial | `MBOS HOSTILE PROCESS PASS` (`tools/hostile_process.py`): binding the broker path, deleting it, creating a socket beside it denied. Not mediated: a process may still open network sockets; the broker governs no network resource yet (v0.4 criterion 1) |
+| T-07 | — | 1 | Open block devices or other device nodes | DAC on devtmpfs nodes | Mitigated | `MBOS HOSTILE PROCESS PASS` (`tools/hostile_process.py`): `/dev/mem`, `/dev/kmem`, `/dev/port` and every block device denied |
 | T-08 | TB-1 | 1 | Denial of service: hold connections open or flood the socket | 2 s deadline and 64 KiB limit per request; connection I/O in one thread per connection, only complete requests reach the journal thread; at most 8 in-flight connections per non-root UID and 64 overall, extra connections closed; root exempt | Partial | `runtime_acceptance.py` `MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID, 12+ closed, another UID and root served within 1.5 s. Not covered: many UIDs together filling the 64 slots, and CPU-heavy valid requests |
 | T-09 | TB-1 | 1, 4 | Act after a grant is revoked | Policy checked on every request; journal re-checks writes against the policy of their time (ADR-0018); reconciliation stops applications that lost grants within about 2 s | Partial | Revocation covered by `runtime_acceptance.py`; crash during a policy update covered by `MBOS POLICY CRASH PASS` (20 SIGKILLs mid-update) |
 | T-10 | TB-3 | 2 | Escape the worker or the parser | Distinct UID/GID, `no_new_privs`, default-kill seccomp (x32 ABI refused), `RLIMIT_AS/CPU/CORE`, parent-death signal | Partial | Parser: forbidden `open`, `socket` and executable memory die with SIGSYS (`MBOS PARSER SANDBOX PASS`). Fixed worker: readiness only. Code before the filter (dynamic loader, Rust start-up) is not isolated; no mount/network namespaces |
@@ -95,13 +95,15 @@ present, incomplete or untested) · **Open** (no control).
 | T-24 | TB-8 | 6 | Steal or guess the token | 256-bit random token, constant-time comparison, shown only on the console; host loopback only | Partial | A host process able to read the QEMU console output gets the token: the host is trusted |
 | T-25 | TB-8, TB-1 | 1, 6 | Compromised gateway acts beyond its role | The gateway is UID 61900 with no special status: the broker applies that UID's grants. It never opens the database. `runtime-services` grants only `service-observe`, read-only; a write grant on it is refused | Mitigated | `runtime_acceptance.py` `MBOS RUNTIME WEB GATEWAY PASS`: process UID 61900, denied before grant, write/reconcile/config/policy/approve/model-admin denied after grant, nothing written |
 | T-26 | TB-8 | 6 | One browser identity for every person using the page | Single principal (UID 61900) per gateway; no per-user sessions | **Open** | By design until v0.4.x (authenticated multi-user sessions, TLS) |
-| T-22 | TB-1 | 1 | Use development-profile tools (web, ModelFS, CLI) on the secure database | The secure profile does not start them; the guest `mbos` wrapper only forwards to the broker; DAC blocks non-root access to the database | Partial | Missing: explicit negative test |
+| T-22 | TB-1 | 1 | Use development-profile tools (web, ModelFS, CLI) on the secure database | The secure profile does not start them; the guest `mbos` wrapper only forwards to the broker; DAC blocks non-root access to the database | Mitigated | `MBOS HOSTILE PROCESS PASS` (`tools/hostile_process.py`): `mbos DB list`, `verify` and `serve` on the secure database fail |
 
 ## Hostile-process acceptance plan (v0.4 criterion 5)
 
-One hostile program, run as a non-root UID without grants and then with a narrow grant,
-attempts every Partial or Open TB-1/TB-2/TB-3 path above. Every attempt must fail while the
-broker keeps serving legitimate clients:
+Implemented by `tools/hostile_process.py`, run by `tools/runtime_acceptance.py` as UID 61666
+without grants and then with one read grant (`MBOS HOSTILE PROCESS PASS`). Every attempt must be
+denied, the journal head must not change, the broker must keep serving other clients and the
+attacked worker must stay alive. Most denials come from Linux itself (DAC, `ptrace` rules);
+the test proves MBOS does not weaken them. It runs on the CI Linux host, not yet inside the guest:
 
 1. T-03: open the database for writing, rename it, create a symlink or hard link in its directory.
 2. T-04: `ptrace` the broker; open `/proc/<broker>/mem`, `environ` and `fd/*`.
