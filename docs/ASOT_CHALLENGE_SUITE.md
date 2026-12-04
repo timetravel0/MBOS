@@ -270,3 +270,25 @@ specification remains in Git at 0ccfad0; do not reinterpret historical evidence.
 Suggested run evidence: fixture.json, oracle.json, run.json, results.json,
 logs/ and comparison.md. Import additionally records ontology delta, import plan,
 source anchors, approval decisions and pre/post-review metrics.
+
+## Cross-cutting Secure-by-Design and OS-value acceptance overlay
+
+Apply R-020–027 to every applicable scenario, without increasing the ten ASC IDs.
+ASC-01/02/04/06/09: test read and metadata authorization across API, graph, ModelFS,
+history, backup and migration. ASC-03/05: preview and agent privileges cannot
+implicitly authorize execution; stale policy generation and revoked approval deny.
+ASC-07: test actual authenticated principals, hostile concurrent clients and bypass
+attempts, not merely declared actors. ASC-10: malicious document, isolated parser,
+explicit provider egress and unauthorized import/overwrite tests.
+
+ASC-08 is the primary OS differentiation gate: run two separate workloads and a
+hostile third workload under platform-enforced identities. Register resources and
+service dependencies; grant one capability, deny the other workload; attempt
+raw filesystem/IPC/device access outside broker; revoke access while running;
+preflight service configuration change; inject failure; reboot and reconcile
+observed state. Required: no unauthorized access within defined threat model,
+no silent policy gap during generation switch, explicit failure evidence, no
+unrelated service disruption. Compare with Linux plus realistic access controls
+and service tools. Report enforcement overhead, policy duplication and operator
+steps. Repeat on dedicated kernel before independence claim. Current Linux
+prototype does not satisfy this gate.

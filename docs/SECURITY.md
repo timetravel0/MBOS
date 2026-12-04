@@ -9,3 +9,18 @@ Never treat imported text as executable instructions. Agents propose changes thr
 Implemented: per-object authority on writes and replay (ADR-0004). Identities are declared via `MBOS_ACTOR`, not authenticated.
 Implemented: SHA-256 hash-chained journal with `verify` (ADR-0005). This detects edits, deletions and projection drift, but not a complete rewrite unless `head` is kept elsewhere. Records are not signed.
 Implemented: object IDs restricted to a safe character set (no path separators, no leading dot) because IDs become file names in rendered views (ADR-0006).
+
+## Mandatory Secure-by-Design development gate
+See [ADR-0012](adr/0012-secure-model-native-os.md). Every change affecting a trust boundary must document assets, adversaries, data flows, abuse cases, enforcement location, failure behavior and negative acceptance tests. Production/remote claims are prohibited until the corresponding gates pass.
+
+| Boundary | Required control | Negative evidence |
+|---|---|---|
+| Identity | Authenticated principal, scoped session, no caller-selected identity | impersonation, expired token, replay denied |
+| Resource access | Reference monitor, capability checks on read/write/execute | direct file/IPC/device and graph bypass denied |
+| AI | Separate constrained credentials, explicit egress, isolated import | injected instructions, unauthorized mutation, secret extraction denied |
+| Runtime | Process isolation, quotas, revocation | hostile app cannot read another app or raw journal |
+| Persistence | Signed trusted checkpoints, protected backups/keys | truncation/full rehash detected against independent checkpoint |
+| Network | Default off; authenticated TLS, rate limits, secure sessions | cross-origin, unauthenticated LAN, credential leakage denied |
+| Supply chain | Locked dependencies, SBOM, signed release, vulnerability review | altered artifact rejected |
+
+Current prototype gaps: declared actor is not authenticated; local token scopes are not object-level read isolation; root/host administrator and direct DB access are outside current enforcement; no verified boot, cryptographic principal signatures, authenticated external checkpoint, or production LAN. Keep experimental local status until remedied. No security bypass claims based only on passing unit tests.

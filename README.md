@@ -4,6 +4,10 @@
 
 MBOS is a research project exploring an operating environment built on Model-Based Systems Engineering (MBSE) and Authoritative Source of Truth (ASOT). Its goal is to make information, dependencies, policies and executable behavior first-class system resources.
 
+## Architectural mandates
+
+Secure by design and OS-level model governance are mandatory. MBOS is not intended to be merely a semantic web application: model policy must govern real runtime resources through a platform-enforced reference monitor. The current Linux-based local prototype does not yet provide complete mediation or authenticated multiuser isolation. See [ADR-0012](docs/adr/0012-secure-model-native-os.md), [Security](docs/SECURITY.md) and [Roadmap](docs/ROADMAP.md).
+
 ## Status
 v0.1 host Truth Engine passed CI run 6 at aacaddf. v0.1.1 bootable Linux-based appliance: boot smoke test passed on branch `asot-core` at ee5d118 (run 47228613046). Independent kernel remains a later milestone.
 

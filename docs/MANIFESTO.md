@@ -10,3 +10,6 @@
 8. Observed state is distinct from desired state.
 9. Users retain control of their information, including export and deletion.
 10. Claims of correctness require evidence; authority alone is not truth.
+
+## Non-negotiable principles
+Secure by design: deny by default, least privilege, explicit trust boundaries and verifiable negative evidence. Model-native OS: the model governs actual resource access and lifecycle through an enforced platform boundary, not just documents and application data. No claim of OS differentiation until hostile workload and resource lifecycle acceptance gates pass. See ADR-0012.

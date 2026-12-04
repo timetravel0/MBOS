@@ -29,3 +29,6 @@ The v0.1.1 appliance uses a Linux kernel, BusyBox initramfs and statically linke
 
 ## Kernel portability
 The model API dispatch is separated from the HTTP adapter in src/model_api.rs. It still uses Store and SQLite. See [ADR-0009](adr/0009-kernel-independence.md) for staged platform boundaries and independent kernel acceptance gates.
+
+## Mandatory OS boundary
+[ADR-0012](adr/0012-secure-model-native-os.md) supersedes app-only interpretations. Model objects define durable desired resource state and policies; a platform reference monitor mediates real access. Validated policy is compiled into an enforcement generation rather than interpreted via a database query on every syscall. Applications and AI run outside the privileged boundary. Resource operations use capability-scoped IPC, not direct storage or arbitrary shell access. Observed state is collected separately. Linux isolation is the first implementation; dedicated kernel must pass equivalent security and semantic conformance.

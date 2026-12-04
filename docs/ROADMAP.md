@@ -1,23 +1,23 @@
-# MBOS roadmap — semantic platform
+# MBOS roadmap — secure model-native operating system
 
-Release status is based on exact commit evidence, not feature existence.
-The last pre-completion candidate 733e22c passed the QEMU boot workflow but
-failed the host what-if test (SQL parameter binding); correction is included
-in the next candidate. No release promotion until the acceptance gates pass.
+Architecture mandate: [ADR-0012](adr/0012-secure-model-native-os.md). Security
+and OS differentiation are cross-cutting release gates, not late features.
+The ten ASC scenarios retain their IDs; R-020–027 extend their acceptance.
+Release status follows exact evidence.
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| v0.1 | Truth Engine, persistence, CLI, Linux boot, ModelFS | Existing verified core/boot regressions |
-| v0.2 | Local graphical Workspace, Model API | Browser and guest API regression |
-| v0.3 RC | Semantic operating environment: typed ontology, identities, graph, import, provider-neutral AI, analysis, review | Host/guest/browser CI, ten-document deterministic acceptance, no mutation on preview, agent token denial |
-| v0.3 release | Real document and AI acceptance | Codex/Claude connection and live extraction quality, review effort metrics, mixed-format fixture, resolved defects |
-| v0.3.x | Semantic hardening | Authenticated multi-authority approvals, protected provenance, richer ontology composition and reasoning, OCR/layout fidelity, policy-enforced revalidation |
-| v0.4 | Self-modelling OS and secure LAN | Typed resources/services, desired vs observed, reconciliation, TLS and authenticated sessions; ASC-08 |
-| v0.5 | Governed agent execution | Durable action policies, stale approvals rejected, idempotent multi-object execution; ASC-05/07 |
-| v0.6 | Independent kernel research | Rust no_std x86-64 boot, memory, IPC, storage/network and conformance; ASC-09 |
-| v1.0 | Research release | All ten ASC oracles and fair comparator measurements, reproducible release bundle |
+| v0.1–0.2 | Existing Truth Engine, boot, ModelFS, local Workspace | Preserve verified regressions |
+| v0.3 RC | Semantic operating environment, provider-neutral AI, import and analysis | Host/guest/browser, deterministic ten-document scenario, agent denial |
+| v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections, isolated parsers/agents, live AI fixture and review metrics |
+| v0.4 | Model-native runtime on Linux | Privileged resource broker, isolated workloads, policy enforcement and revocation, desired/observed service reconciliation, hostile-process ASC-08 gate |
+| v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate |
+| v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial and idempotent external effects |
+| v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation and secure boot/update path; semantic and security parity |
+| v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts and documented trust model |
 
-Kernel development remains a parallel research track, not a dependency for
-semantic usability. Linux remains supported until selected vertical-slice
-parity is proven. No schedule or performance guarantees.
-See [Challenge Suite v0.3](ASOT_CHALLENGE_SUITE.md) and [AI integration](AI_INTEGRATION.md).
+Prioritize secure local runtime over UI expansion or LAN exposure. The existing
+v0.3 candidate is experimental; no production security or independent kernel
+claim. Dedicated kernel remains a parallel research track after defining portable
+resource/capability contracts. Linux support continues until selected runtime
+and security parity is proven. No schedule or performance guarantees.

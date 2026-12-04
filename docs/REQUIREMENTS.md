@@ -46,3 +46,18 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 Scenario IDs refer to Challenge Suite v0.3; see its legacy mapping for earlier IDs.
 
 These are proposed acceptance requirements, not implemented capability claims. Existing generic object-level impact does not satisfy them in full.
+
+## Mandatory cross-cutting OS and security requirements (proposed acceptance gates)
+
+| ID | Requirement | Acceptance evidence |
+|---|---|---|
+| R-020 | Authenticated principals and least-privilege capabilities | impersonation, unauthorized reads/writes/execution, revoked handles denied |
+| R-021 | Complete mediation of governed runtime resources | hostile process cannot bypass broker via filesystem, IPC, network or device |
+| R-022 | Policy generation activation and fail-closed revocation | atomic policy update, crash and stale handle checks |
+| R-023 | Isolated agent/import execution and explicit data egress | malicious document and unauthorized export fixtures |
+| R-024 | Trusted boot/update/checkpoint and recovery | altered image, forged history and rollback rejection within defined trust model |
+| R-025 | Model-native resource lifecycle | dependency-aware service change, desired/observed distinction, failure/restart reconciliation |
+| R-026 | Authorized projections and graph queries | protected nodes and metadata not disclosed via trace, search, ModelFS or export |
+| R-027 | Secure development and supply chain evidence | threat model, negative tests, dependency review, SBOM and signed release |
+
+R-020–027 are release requirements, not implemented claims. They apply across all ASC scenarios; no additional scenario numbering required.
