@@ -171,3 +171,6 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 ## v0.4 criterion 1: concurrent broker (T-08)
 - Connection I/O moved to one thread per connection; only complete requests reach the single thread that owns the journal, so a stalled client no longer blocks others. In-flight limits: 8 per non-root UID, 64 overall; root exempt so the administrator console cannot be locked out.
 - `runtime_acceptance.py` `MBOS BROKER CONCURRENCY PASS`: 20 stalled connections from one UID; the excess is closed; another UID and root are served within 1.5 s.
+
+## v0.4 criterion 3: crash during policy update (R-022)
+- `runtime_acceptance.py` `MBOS POLICY CRASH PASS`: 20 policy updates, each followed by SIGKILL of the broker at a random 0–4 ms delay. After every restart: journal verifies, generation is old or new (never partial), an acknowledged update is durable, effective access matches the stored policy, and a proposal bound to an older generation is stale and cannot be approved.

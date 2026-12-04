@@ -209,6 +209,39 @@ def main():
             assert dropped>=12,dropped # beyond 8 per UID the broker closes the connection
             holder.wait(timeout=10)
             print("MBOS BROKER CONCURRENCY PASS")
+            # R-022 / v0.4 criterion 3: SIGKILL while a policy update is in flight, 20 times.
+            import random
+            stale=as_uid(61900,sock,db,{"op":"proposal-submit","id":"project","expected":request(sock,{"op":"read","id":"project"})["result"]["rev"],"payload":{"budget":7}})["response"]["result"]["proposal"]
+            extra={"uid":61002,"id":"project","op":"read"}
+            previous=request(sock,{"op":"policy"})["result"]["policy"]["grants"]
+            base=[g for g in previous if g!=extra]
+            committed=0
+            for i in range(20):
+                gen=request(sock,{"op":"policy"})["result"]["generation"]
+                grants=base+[extra] if extra not in previous else base
+                c=socket.socket(socket.AF_UNIX);c.connect(str(sock))
+                c.sendall(json.dumps({"op":"policy-replace","expected":gen,"policy":{"grants":grants}}).encode()+b"\n")
+                time.sleep(random.uniform(0,0.004))
+                proc.kill();proc.wait(timeout=5)
+                c.settimeout(1)
+                try:acked=json.loads(c.makefile("rb").readline() or b"null")
+                except (OSError,ValueError):acked=None
+                c.close();sock.unlink()
+                proc=start()
+                assert request(sock,{"op":"model-admin","request":{"op":"verify"}})["ok"]
+                now=request(sock,{"op":"policy"})["result"]
+                assert now["generation"] in (gen,gen+1),(gen,now)
+                if acked and acked.get("ok"):assert now["generation"]==gen+1 # acknowledged means durable
+                assert now["policy"]["grants"]==(grants if now["generation"]==gen+1 else previous)
+                committed+=now["generation"]==gen+1
+                assert as_uid(61002,sock,db,{"op":"read","id":"project"})["response"]["ok"]==(extra in now["policy"]["grants"])
+                previous=now["policy"]["grants"]
+            # Stale handle: a proposal bound to an older policy generation cannot be approved.
+            if committed:
+                review=request(sock,{"op":"proposal-review","proposal":stale})["result"]
+                assert review["status"]=="stale",review
+                assert not request(sock,{"op":"proposal-approve","proposal":stale,"head":review["head"]})["ok"]
+            print(f"MBOS POLICY CRASH PASS ({committed}/20 updates committed before the kill)")
             print("MBOS RUNTIME UID + ISOLATION + REVOCATION PASS")
             print("MBOS SEMANTIC PROJECTION + SERVICE LIFECYCLE PASS")
         finally:
