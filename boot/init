@@ -21,7 +21,8 @@ if grep -q 'mbos.secure=1' /proc/cmdline; then
     umask 077
     mkdir -p /mnt/data/secure /run/mbos
     chmod 700 /mnt/data/secure
-    chmod 755 /run/mbos
+    # /run is created here under umask 077; non-root clients must reach the socket.
+    chmod 755 /run /run/mbos
     export MBOS_SECURE=1
     export MBOS_SOCKET=/run/mbos/broker.sock
     mbos-core /mnt/data/secure/truth.db runtime-serve "$MBOS_SOCKET" &

@@ -170,6 +170,7 @@ fn dispatch(s:&mut Store,services:&mut Services,peer:u32,req:&Value)->Result<Val
         validate_policy(&req["policy"])?;
         for g in req["policy"]["grants"].as_array().ok_or("invalid policy")?{
             let id=g["id"].as_str().ok_or("invalid id")?;
+            if id==SERVICES_VIEW{continue;} // pseudo-resource, validated by validate_policy
             if !matches!(s.get(id,None)?.1.as_str(),"data"|"ontology"|"instance"|"document"){return Err("unsupported resource kind".into());}
         }
         let rev=s.put(POLICY,"data",req["expected"].as_i64().ok_or("expected generation required")?,req["policy"].clone(),ADMIN)?;
