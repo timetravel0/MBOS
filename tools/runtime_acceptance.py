@@ -264,7 +264,7 @@ def main():
                 assert rc==-31,(probe,rc)
             print("MBOS PARSER SANDBOX PASS")
             # v0.4 criterion 5: hostile process (tools/hostile_process.py), UID 61666, no grants then one.
-            script=binary.parent/"hostile.py" # (base is reused above for the grant list)
+            script=base/"hostile.py"
             script.write_bytes((ROOT/"tools/hostile_process.py").read_bytes());script.chmod(0o644)
             def uid_of(pid_dir):
                 try:return int((pid_dir/"status").read_text().split("Uid:")[1].split()[0])
