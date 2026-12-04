@@ -416,7 +416,7 @@ impl Services{
         });}
         let mut child=cmd.spawn()?;
         let ready=(||->Result<()> {let out=child.stdout.as_mut().ok_or("missing worker readiness pipe")?;let mut fd=PollFd{fd:out.as_raw_fd(),events:1,revents:0};if unsafe{poll(&mut fd,1,2000)}!=1{return Err("worker readiness timeout".into());}
-    let mut b=[0];out.read_exact(&mut b)?;if b!=[b'R']{return Err("worker isolation not established".into());}Ok(())})();
+    let mut b=[0];out.read_exact(&mut b)?;if b!=*b"R"{return Err("worker isolation not established".into());}Ok(())})();
         if let Err(e)=ready{let _=child.kill();let _=child.wait();return Err(e);}
         self.children.insert(id.to_owned(),child);Ok(())
     }
@@ -496,14 +496,14 @@ pub fn worker()->Result<()>{
         ins(0x06,0,0,0x7fff0000),ins(0x06,0,0,0x80000000)
     ];
     let program=Program{len:filter.len() as u16,filter:filter.as_ptr()};
-    unsafe extern "C"{fn read(fd:i32,buf:*mut u8,len:usize)->isize;fn write(fd:i32,buf:*const u8,len:usize)->isize;fn _exit(status:i32)->!;}
+    unsafe extern "C"{fn read(fd:i32,buf:*mut std::ffi::c_void,len:usize)->isize;fn write(fd:i32,buf:*const std::ffi::c_void,len:usize)->isize;fn _exit(status:i32)->!;}
     if unsafe{prctl(38,1usize,0usize,0usize,0usize)}!=0||unsafe{prctl(22,2usize,&program as *const Program)}!=0{return Err("seccomp setup failed".into());}
     fn raw_read(mut b:&mut [u8])->bool{
-        while !b.is_empty(){let n=unsafe{read(0,b.as_mut_ptr(),b.len())};if n<=0{return false;}b=&mut b[n as usize..];}true
+        while !b.is_empty(){let n=unsafe{read(0,b.as_mut_ptr().cast(),b.len())};if n<=0{return false;}b=&mut b[n as usize..];}true
     }
     // Avoid Rust runtime calls after installing the filter.
     unsafe{
-        if write(1,b"R".as_ptr(),1)!=1{_exit(1);}
+        if write(1,b"R".as_ptr().cast(),1)!=1{_exit(1);}
         let mut header=[0u8;4];
         let mut buf=[0u8;32768];
         loop{
@@ -516,7 +516,7 @@ pub fn worker()->Result<()>{
             let mut lines=0u32;
             for byte in data.iter(){checksum=(checksum^u32::from(*byte)).wrapping_mul(16777619);if *byte==b'\n'{lines+=1;}}
             let mut out=[0u8;12];out[..4].copy_from_slice(&(len as u32).to_le_bytes());out[4..8].copy_from_slice(&checksum.to_le_bytes());out[8..].copy_from_slice(&lines.to_le_bytes());
-            if write(1,out.as_ptr(),out.len())!=out.len() as isize{_exit(4);}
+            if write(1,out.as_ptr().cast(),out.len())!=out.len() as isize{_exit(4);}
         }
     }
 }
