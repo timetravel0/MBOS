@@ -597,16 +597,17 @@ impl Explorer {
         ui.set_text(self.title, "No document selected");
         ui.set_text(
             self.meta,
-            &if self.place == Place::Trash {
-                "The Trash is empty.".into()
-            } else if n == 0 && ui.text(self.search).trim().is_empty() {
-                "No documents here yet: type a name on the left and press Enter.".into()
-            } else if n == 0 {
-                "Nothing matches the search.".into()
-            } else {
+            &if n > 0 {
                 format!("{n} documents")
+            } else if !ui.text(self.search).trim().is_empty() {
+                "Nothing matches the search.".into()
+            } else if self.place == Place::Trash {
+                "The Trash is empty.".into()
+            } else {
+                "No documents here yet: type a name on the left and press Enter.".into()
             },
         );
+        ui.set_text(self.trash_btn, "Move to Trash");
         ui.set_text(self.preview, "");
         if let Some(l) = ui.list_model_mut::<Revs>(self.revs) {
             l.0.clear();
