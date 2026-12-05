@@ -143,7 +143,19 @@ fn uncovered(all: &[Win], w: &Win) -> Vec<(i32, i32)> {
         .flat_map(|y| (c.x + 24..c.x + c.w - 24).step_by(8).map(move |x| (x, y)));
     title
         .chain(body)
-        .filter(|&(x, y)| !above.iter().any(|o| o.frame.contains(x, y)))
+        // Resize handles reach a few pixels outside a frame: keep clear of them too.
+        .filter(|&(x, y)| {
+            !above.iter().any(|o| {
+                let f = o.frame;
+                R {
+                    x: f.x - 16,
+                    y: f.y - 16,
+                    w: f.w + 32,
+                    h: f.h + 32,
+                }
+                .contains(x, y)
+            })
+        })
         .collect()
 }
 
