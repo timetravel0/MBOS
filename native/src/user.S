@@ -13,35 +13,74 @@ enter_user:
 .global syscall_entry
 syscall_entry:
     cld
+    # Full integer trap frame; first nine slots are caller-saved.
     push r15
     push r14
     push r13
     push r12
     push rbp
     push rbx
-    lea rcx,[rsp+48]
+    push r11
+    push r10
+    push r9
+    push r8
+    push rdx
+    push rcx
+    push rsi
+    push rdi
+    push rax
+    lea rcx,[rsp+120]
     mov rdx,rsi
     mov rsi,rdi
     mov rdi,rax
-    sub rsp,8
     call rust_syscall
-    add rsp,8
+    cmp rax,-2
+    je probe_switch
+    # Rust writes the saved RAX slot for an app switch, and returns -3
+    # to preserve the selected frame. Ordinary syscall return is in RAX.
+    cmp rax,-3
+    je restore_frame
+    mov [rsp],rax
+    jmp restore_frame
+probe_switch:
+    add rsp,120
+    jmp clear_context
+.global timer_entry
+timer_entry:
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push rbp
+    push rbx
+    push r11
+    push r10
+    push r9
+    push r8
+    push rdx
+    push rcx
+    push rsi
+    push rdi
+    push rax
+    lea rdi,[rsp+120]
+    call rust_timer
+restore_frame:
+    pop rax
+    pop rdi
+    pop rsi
+    pop rcx
+    pop rdx
+    pop r8
+    pop r9
+    pop r10
+    pop r11
     pop rbx
     pop rbp
     pop r12
     pop r13
     pop r14
     pop r15
-    cmp rax,-2
-    je clear_context
-    xor edi,edi
-    xor esi,esi
-    xor edx,edx
-    xor ecx,ecx
-    xor r8d,r8d
-    xor r9d,r9d
-    xor r10d,r10d
-    xor r11d,r11d
     iretq
 clear_context:
     xor eax,eax

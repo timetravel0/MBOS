@@ -48,8 +48,11 @@ select_view:
     mov eax,28
     int 0x80
     call render
+resume_report:
     mov eax,30
     int 0x80
+    test rax,rax
+    jz resume_report
     jmp workspace_loop
 history_view:
     mov r12d,3

@@ -42,7 +42,7 @@ Manual runs use dedicated 1 MiB images under native/target; do not use a real di
   separate report worker and recovery. QEMU exits 33 on success, 35 for
   journal failure. Disposable disks are created automatically by tests.
 
-No generalized metamodel, preemptive/general scheduler, dynamic ELF loader, independent app
+No generalized metamodel, general scheduler, dynamic ELF loader, independent app
 compositor, arbitrary-code sandbox, authenticated journal or power-loss
 atomicity guarantee. CRC detects accidental corruption, not tampering.
 A malformed nonempty journal refuses recovery instead of silently repairing.
@@ -68,8 +68,11 @@ beyond existing timeouts, because shared CI runners vary. Actual guest
 resident memory and internal operation latency remain future instrumentation.
 The roadmap is authoritative for milestone evidence.
 
-The cooperative runtime has exactly two built-in contexts; it saves six
-callee-saved integer registers and the IRET frame at syscall boundaries.
-Caller-saved registers are clobbered by the syscall ABI. No FPU/SIMD state,
-timer preemption or arbitrary program execution is supported. It is not a
-security boundary against untrusted programs or denial of service.
+The runtime has two fixed contexts and saves all 15 integer GPRs plus the
+IRET frame. A legacy PIT one-shot IRQ preempts the report worker after a
+nominal 10 ms slice; the desktop explicitly resumes it, with a maximum of 16
+slices before termination. The desktop and kernel are not preempted, and the
+input syscall still polls synchronously. No FPU/SIMD state or arbitrary program
+execution is supported. The fixture checks preemption before voluntary yield
+and verifies registers/private stack after resumption. The budget exhaustion
+path is not independently exercised yet. This is not a general sandbox.

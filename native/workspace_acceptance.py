@@ -43,8 +43,9 @@ def session(base,disk,rev,value,edit):
                 assert len(set(raw[100:]))>2
                 key("tab");wait(f"MBOS APP EXIT report live={value} write_denied")
                 log_text=serial.read_text(errors="replace")
-                markers=["MBOS APP START report principal=2","MBOS APP YIELD report","MBOS APP RESUME report",f"MBOS APP EXIT report live={value} write_denied"]
+                markers=["MBOS APP START report principal=2","MBOS APP PREEMPT report slice=1","MBOS APP RESUME report","MBOS APP YIELD report",f"MBOS APP EXIT report live={value} write_denied"]
                 assert [log_text.index(m) for m in markers]==sorted(log_text.index(m) for m in markers)
+                assert "MBOS APP BUDGET EXHAUSTED" not in log_text
                 cmd("screendump",{"filename":str(shot)})
                 assert shot.read_bytes()!=raw
                 key("tab");key("h");key("equal");key("tab")

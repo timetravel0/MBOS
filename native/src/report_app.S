@@ -17,6 +17,21 @@ report_entry:
     jne report_fail
     mov qword ptr [0x400000],0x524550
     mov r12d,0x1234
+    mov r10d,0x5678
+    mov r11d,0x9abc
+busy_slice:
+    mov ecx,8192
+1:  pause
+    dec ecx
+    jnz 1b
+    cmp r10d,0x5678
+    jne report_fail
+    cmp r11d,0x9abc
+    jne report_fail
+    mov eax,31
+    int 0x80
+    test rax,rax
+    jz busy_slice
     mov eax,30
     int 0x80
     cmp r12d,0x1234

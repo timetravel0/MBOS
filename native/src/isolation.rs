@@ -19,6 +19,8 @@ extern "C"{
     #[cfg(feature="workspace")]
     fn enter_workspace()->!;
     fn syscall_entry();
+    #[cfg(feature="workspace")]
+    fn timer_entry();
     fn page_fault_entry();
     fn general_fault_entry();
 }
@@ -82,6 +84,8 @@ pub fn run()->!{
         idt.add(13).write(gate(general_fault_entry as *const () as usize,0x8e));
         idt.add(14).write(gate(page_fault_entry as *const () as usize,0x8e));
         idt.add(128).write(gate(syscall_entry as *const () as usize,0xee));
+        #[cfg(feature="workspace")]
+        {idt.add(32).write(gate(timer_entry as *const () as usize,0x8e));timer_init();}
         let ptr=Idtr{limit:(core::mem::size_of::<[Gate;256]>()-1) as u16,base:idt as u64};
         asm!("lidt [{}]",in(reg)&ptr,options(readonly,nostack,preserves_flags));
         core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
@@ -98,6 +102,8 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         let task=addr_of!(TASK).read();
         let generation=addr_of!(GENERATION).read();
         let state=addr_of!(STATE).read();
+        #[cfg(feature="workspace")]
+        if op==31&&task==2{return addr_of!(SLICES).read();}
         #[cfg(feature="workspace")]
         if (28..=30).contains(&op){return switch_app(task,op,arg,frame,state);}
         #[cfg(feature="workspace")]
@@ -242,27 +248,32 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
     }
 }
 
-// Six callee-saved registers followed by the five-word IRET frame.
-// Syscall caller-saved registers are always clobbered except the return value.
+// Full integer register frame: 15 GPRs + 5 IRET words.
 #[cfg(feature="workspace")]
-static mut CONTEXTS:[[u64;11];2]=[[0;11];2];
+static mut CONTEXTS:[[u64;20];2]=[[0;20];2];
 #[cfg(feature="workspace")]
 static mut REPORT_ACTIVE:bool=false;
 #[cfg(feature="workspace")]
-unsafe fn switch_app(task:u32,op:u64,arg:u64,frame:*mut u64,state:crate::journal::State)->u64{
-    let active=addr_of!(REPORT_ACTIVE).read();
-    let start=task==1&&op==28&&!active;
-    let resume=task==1&&op==30&&active;
-    let yield_report=task==2&&op==30&&active;
-    let exit=task==2&&op==29&&active&&arg==state.value;
-    if !(start||resume||yield_report||exit){return u64::MAX;}
-    let saved=frame.sub(6);
-    let contexts=addr_of_mut!(CONTEXTS).cast::<[u64;11]>();
-    contexts.add((task-1) as usize).write(core::ptr::read(saved.cast::<[u64;11]>()));
+static mut SLICES:u64=0;
+#[cfg(feature="workspace")]
+unsafe fn timer_init(){
+    // Remap legacy PIC, mask every hardware IRQ. Only IRQ0 is used.
+    for (port,value) in [(0x20,0x11),(0xa0,0x11),(0x21,0x20),(0xa1,0x28),(0x21,4),(0xa1,2),(0x21,1),(0xa1,1),(0x21,0xff),(0xa1,0xff)]{out(port,value);}
+}
+#[cfg(feature="workspace")]
+unsafe fn timer_arm(){
+    // PIT channel 0 mode 0, approximately 10 ms. Worker RFLAGS.IF=1.
+    out(0x43,0x30);out(0x40,0x9c);out(0x40,0x2e);out(0x21,0xfe);
+}
+#[cfg(feature="workspace")]
+unsafe fn swap_context(task:u32,frame:*mut u64,start:bool){
+    let saved=frame.sub(15).cast::<[u64;20]>();
+    let contexts=addr_of_mut!(CONTEXTS).cast::<[u64;20]>();
+    contexts.add((task-1) as usize).write(saved.read());
     if start{
-        contexts.add(1).write([0,0,0,0,0,0,addr_of!(report_entry) as u64,0x23,2,0x401000,0x1b]);
-        addr_of_mut!(REPORT_ACTIVE).write(true);
-        line(format_args!("MBOS APP START report principal=2"));
+        let mut initial=[0;20];
+        initial[15..].copy_from_slice(&[addr_of!(report_entry) as u64,0x23,0x202,0x401000,0x1b]);
+        contexts.add(1).write(initial);
     }
     let next=3-task;
     let pt=addr_of_mut!(user_code_pt);
@@ -276,12 +287,52 @@ unsafe fn switch_app(task:u32,op:u64,arg:u64,frame:*mut u64,state:crate::journal
     if start{core::ptr::write_bytes(0x400000 as *mut u8,0,4096);}
     addr_of_mut!(TASK).write(next);addr_of_mut!(GENERATION).write(u64::from(next));
     addr_of_mut!(PENDING_KEY).write(None);
-    core::ptr::write(saved.cast::<[u64;11]>(),contexts.add((next-1) as usize).read());
-    if exit{
-        addr_of_mut!(REPORT_ACTIVE).write(false);
-        contexts.add(1).write([0;11]);
-        line(format_args!("MBOS APP EXIT report live={} write_denied",arg));
+    saved.write(contexts.add((next-1) as usize).read());
+    if next==2{timer_arm();}else{out(0x21,0xff);}
+}
+#[cfg(feature="workspace")]
+unsafe fn switch_app(task:u32,op:u64,arg:u64,frame:*mut u64,state:crate::journal::State)->u64{
+    let active=addr_of!(REPORT_ACTIVE).read();
+    let start=task==1&&op==28&&!active;
+    let resume=task==1&&op==30&&active;
+    let yield_report=task==2&&op==30&&active;
+    let exit=task==2&&op==29&&active&&arg==state.value;
+    if !(start||resume||yield_report||exit){return u64::MAX;}
+    // The suspended syscall eventually returns zero.
+    frame.sub(15).write(0);
+    if start{
+        addr_of_mut!(REPORT_ACTIVE).write(true);addr_of_mut!(SLICES).write(0);
+        line(format_args!("MBOS APP START report principal=2"));
     }else if yield_report{line(format_args!("MBOS APP YIELD report"));}
     else if resume{line(format_args!("MBOS APP RESUME report"));}
-    0
+    swap_context(task,frame,start);
+    if exit{
+        addr_of_mut!(REPORT_ACTIVE).write(false);
+        addr_of_mut!(CONTEXTS).cast::<[u64;20]>().add(1).write([0;20]);
+        line(format_args!("MBOS APP EXIT report live={} write_denied",arg));
+        // Desktop resume syscall returns 1 on completion.
+        frame.sub(15).write(1);
+    }
+    u64::MAX-2
+}
+#[no_mangle]
+extern "C" fn rust_timer(frame:*mut u64){
+    unsafe{
+        out(0x20,0x20);
+        #[cfg(feature="workspace")]
+        {
+            if frame.add(1).read()&3!=3||addr_of!(TASK).read()!=2||!addr_of!(REPORT_ACTIVE).read(){halt();}
+            let n=addr_of!(SLICES).read()+1;addr_of_mut!(SLICES).write(n);
+            swap_context(2,frame,false);
+            line(format_args!("MBOS APP PREEMPT report slice={n}"));
+            if n>=16{
+                addr_of_mut!(REPORT_ACTIVE).write(false);
+                addr_of_mut!(CONTEXTS).cast::<[u64;20]>().add(1).write([0;20]);
+                frame.sub(15).write(1);
+                line(format_args!("MBOS APP BUDGET EXHAUSTED"));
+            }
+        }
+        #[cfg(not(feature="workspace"))]
+        {let _=frame;halt();}
+    }
 }
