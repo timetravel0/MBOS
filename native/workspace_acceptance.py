@@ -41,7 +41,30 @@ def session(base,disk,rev,value,edit):
                 assert shot.read_bytes()!=raw
                 key("tab");key("h");key("equal");key("tab")
                 if edit:
-                    key("equal");key("ret");wait("MBOS WORKSPACE COMMIT DENIED")
+                    # Pointer starts at 320,240. Move in bounded relative steps.
+                    pos=[320,240]
+                    def move(x,y):
+                        while pos!=[x,y]:
+                            dx=max(-60,min(60,x-pos[0]));dy=max(-60,min(60,y-pos[1]))
+                            cmd("input-send-event",{"events":[{"type":"rel","data":{"axis":"x","value":dx}},{"type":"rel","data":{"axis":"y","value":dy}}]})
+                            pos[0]+=dx;pos[1]+=dy;time.sleep(.12)
+                    def button(down):
+                        cmd("input-send-event",{"events":[{"type":"btn","data":{"down":down,"button":"left"}}]});time.sleep(.2)
+                    def click(x,y):move(x,y);button(True);button(False)
+                    # Select report from object window then budget.
+                    click(80,154);wait("MBOS MOUSE VIEW 1")
+                    click(80,120);wait("MBOS MOUSE VIEW 0")
+                    # Drag inspector title 18px left, 16px down.
+                    move(300,76);button(True);move(282,92);button(False)
+                    wait("MBOS WINDOW MOVE id=1 x=180 y=82")
+                    # Close inspector, then restore it from taskbar.
+                    click(598,92);wait("MBOS WINDOW CLOSE id=1")
+                    click(240,468);wait("MBOS WINDOW RESTORE id=1")
+                    # Actual mouse + and commit before preview (must deny).
+                    click(270,410);wait("MBOS MOUSE ACTION 1")
+                    click(470,410);wait("MBOS MOUSE ACTION 4")
+                    wait("MBOS WORKSPACE COMMIT DENIED")
+                    # Review and commit continue with the existing keyboard oracle.
                     key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
                     # Change invalidates the reviewed value.
                     key("equal");key("ret")
@@ -51,7 +74,7 @@ def session(base,disk,rev,value,edit):
                     key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=52000")
                     key("esc");key("equal");key("p")
                     wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
-                    key("ret");wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000")
+                    click(470,410);wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000")
                 key("h");key("equal");key("q");wait("MBOS WORKSPACE EXIT")
             assert p.wait(timeout=10)==33
         finally:

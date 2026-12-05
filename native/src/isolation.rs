@@ -95,7 +95,7 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         let generation=addr_of!(GENERATION).read();
         let state=addr_of!(STATE).read();
         #[cfg(feature="workspace")]
-        if (16..=23).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
+        if (16..=27).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
         // In the workspace profile, old test-only mutation/switch calls are denied.
         #[cfg(feature="workspace")]
         if matches!(op,2..=6){return u64::MAX;}
@@ -169,7 +169,7 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             if handle>>23!=0{return u64::MAX;}
             let x=(handle&1023) as usize;let y=((handle>>10)&1023) as usize;let color=((handle>>20)&7) as u8;
             let ok=if op==22{crate::workspace::number(x,y,arg,color)}else{
-                if !(0x200000..0x201000).contains(&arg){return u64::MAX;}
+                if !(0x200000..0x202000).contains(&arg){return u64::MAX;}
                 let limit=(0x201000-arg).min(65) as usize;
                 let b=core::slice::from_raw_parts(arg as *const u8,limit);
                 let Some(n)=b.iter().position(|&v|v==0) else{return u64::MAX;};
@@ -177,6 +177,10 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             };
             return if ok{0}else{u64::MAX};
         }
+        if op==24{return crate::workspace::window(arg as usize);}
+        if op==25{return crate::workspace::focus();}
+        if op==26{crate::workspace::hide_cursor();crate::workspace::view(arg);return 0;}
+        if op==27{crate::workspace::show_cursor();return 0;}
         if op==23{return crate::journal::historical(state,arg).unwrap_or(u64::MAX);}
         if op==18{
             if !allowed(task,handle,2,generation){return u64::MAX;}

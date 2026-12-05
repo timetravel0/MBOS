@@ -56,3 +56,16 @@ command must consume a matching pending PS/2 event; review remains bound to
 exact revision/value. The display client is still trusted built-in code, not
 an independent compositor or trusted confirmation UI against malicious apps.
 No generalized ontology or arbitrary object creation yet. No new Rust crates.
+
+## Windowed desktop
+
+The workspace now has two movable overlapping windows (Objects and Inspector),
+focus/z-order, title-bar drag, close and taskbar restore, a software pointer and
+clickable draft/review/commit/reset controls. PS/2 mouse input is enabled and
+polled along with keyboard input. Rendering remains in the fixed Ring-3 client;
+geometry/hit testing and one-use mutation events are enforced by the trusted
+kernel UI adapter. Keyboard shortcuts remain optional. The QEMU fixture now
+injects relative mouse events and checks selection, drag, close/restore and
+review-gated mouse commit. This is not a general-purpose multi-application
+window server, resize/maximize, arbitrary app isolation, or a trusted desktop
+against hostile clients. User code mapping expands to two RX pages only.

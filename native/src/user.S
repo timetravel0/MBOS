@@ -161,12 +161,14 @@ user_fail:
 
 .section .user_text,"ax"
 .macro rect x,y,w,h,c
-    movabs rsi, (\x | (\y<<10) | (\w<<20) | (\h<<30) | (\c<<40))
+    movabs rsi,(\x | (\y<<10) | (\w<<20) | (\h<<30) | (\c<<40))
+    add rsi,r14
     mov eax,20
     int 0x80
 .endm
 .macro label x,y,c,s
     mov edi,(\x | (\y<<10) | (\c<<20))
+    add edi,r14d
     lea rsi,[rip+\s]
     mov eax,21
     int 0x80
@@ -177,6 +179,7 @@ user_fail:
     int 0x80
     mov rsi,rax
     mov edi,(\x | (\y<<10) | (\c<<20))
+    add edi,r14d
     mov eax,22
     int 0x80
 .endm
@@ -190,6 +193,16 @@ workspace_entry:
 workspace_loop:
     mov eax,17
     int 0x80
+    cmp rax,9
+    je redraw
+    cmp rax,10
+    jb keyboard_event
+    cmp rax,13
+    ja workspace_loop
+    sub rax,10
+    mov r12,rax
+    jmp redraw
+keyboard_event:
     cmp rax,7
     je next_view
     cmp rax,8
@@ -224,7 +237,6 @@ history_prev:
     dec r13
     jmp redraw
 send_event:
-    # Report/contract views are read-only; edits occur only on Budget.
     test r12,r12
     jz event_ok
     cmp rax,6
@@ -238,19 +250,72 @@ redraw:
     call render
     jmp workspace_loop
 render:
+    mov rsi,r12
+    mov eax,26
+    int 0x80
+    xor r14d,r14d
     rect 0,0,640,480,0
     rect 0,0,640,52,1
     label 18,10,4,s_title
     label 18,30,3,s_sub
-    rect 12,66,172,354,1
-    label 24,80,4,s_objects
-    label 24,110,3,s_budget
-    label 24,144,3,s_report
-    label 24,178,3,s_contract
-    label 24,212,3,s_history
-    label 24,280,4,s_rights
-    label 24,304,3,s_rw
-    # Active selection bar.
+    # Paint lower window first and focused window last.
+    mov eax,25
+    int 0x80
+    test rax,rax
+    jz focus_left
+    call left_window
+    call right_window
+    jmp taskbar
+focus_left:
+    call right_window
+    call left_window
+taskbar:
+    xor r14d,r14d
+    rect 0,454,640,26,1
+    rect 8,456,154,22,2
+    label 14,460,3,s_objects
+    rect 178,456,164,22,2
+    label 184,460,3,s_inspector
+    label 365,460,3,s_footer
+    mov eax,27
+    int 0x80
+    ret
+left_window:
+    xor esi,esi
+    mov eax,24
+    int 0x80
+    test rax,0x100000
+    jz left_done
+    mov r14,rax
+    and r14d,0xfffff
+    rect 0,0,172,354,1
+    rect 0,0,172,24,4
+    label 8,5,3,s_objects
+    label 150,5,3,s_close
+    rect 8,42,156,28,2
+    label 16,49,3,s_budget
+    rect 8,76,156,28,2
+    label 16,83,3,s_report
+    rect 8,110,156,28,2
+    label 16,117,3,s_contract
+    rect 8,144,156,28,2
+    label 16,151,3,s_history
+    label 12,220,4,s_rights
+    label 12,244,3,s_rw
+left_done:
+    ret
+right_window:
+    mov esi,1
+    mov eax,24
+    int 0x80
+    test rax,0x100000
+    jz right_done
+    mov r14,rax
+    and r14d,0xfffff
+    rect 0,0,430,354,1
+    rect 0,0,430,24,4
+    label 10,5,3,s_inspector
+    label 408,5,3,s_close
     cmp r12,0
     je budget_view
     cmp r12,1
@@ -259,69 +324,65 @@ render:
     je contract_view
     jmp history_panel
 budget_view:
-    rect 12,106,5,22,4
-    label 206,80,4,s_budget_head
-    label 206,110,3,s_current
-    field 390,110,5,0
-    label 206,136,3,s_revision
-    field 390,136,3,2
-    rect 198,170,430,100,2
-    label 210,180,4,s_rel
-    label 210,206,3,s_live
-    field 426,206,5,0
-    label 210,232,3,s_pin
-    field 426,232,3,1
-    label 206,288,4,s_edit
-    label 206,314,3,s_draft
-    field 390,314,3,3
+    label 12,34,4,s_budget_head
+    label 12,60,3,s_current
+    field 192,60,5,0
+    label 12,84,3,s_revision
+    field 192,84,3,2
+    rect 8,112,414,86,2
+    label 16,120,4,s_rel
+    label 16,144,3,s_live
+    field 230,144,5,0
+    label 16,168,3,s_pin
+    field 230,168,3,1
+    label 12,212,4,s_edit
+    label 12,236,3,s_draft
+    field 192,236,3,3
     mov esi,4
     mov eax,19
     int 0x80
     test rax,rax
     jz status_line
-    rect 198,342,430,76,6
-    label 210,350,0,s_review
-    label 210,372,0,s_live
-    field 426,372,0,3
-    label 210,394,0,s_pin
-    field 426,394,0,1
-    jmp status_line
+    rect 8,260,414,42,6
+    label 16,266,0,s_review
+    label 16,284,0,s_pin
+    field 230,284,0,1
+    jmp buttons
 report_view:
-    rect 12,140,5,22,4
-    label 206,80,4,s_report_head
-    label 206,120,3,s_source
-    label 206,150,3,s_live
-    field 426,150,5,0
-    label 206,180,3,s_revision
-    field 426,180,3,2
-    label 206,230,3,s_readonly
+    label 12,40,4,s_report_head
+    label 12,80,3,s_source
+    label 12,116,3,s_live
+    field 230,116,5,0
+    label 12,150,3,s_revision
+    field 230,150,3,2
+    label 12,220,3,s_readonly
     jmp status_line
 contract_view:
-    rect 12,174,5,22,4
-    label 206,80,4,s_contract_head
-    label 206,120,3,s_source
-    label 206,150,3,s_pin
-    field 426,150,5,1
-    label 206,180,3,s_pinned_rev
-    label 206,230,3,s_readonly
+    label 12,40,4,s_contract_head
+    label 12,80,3,s_source
+    label 12,116,3,s_pin
+    field 230,116,5,1
+    label 12,150,3,s_pinned_rev
+    label 12,220,3,s_readonly
     jmp status_line
 history_panel:
-    rect 12,208,5,22,4
-    label 206,80,4,s_history_head
-    label 206,120,3,s_revision
+    label 12,40,4,s_history_head
+    label 12,80,3,s_revision
     mov rsi,r13
-    mov edi,(426 | (120<<10) | (3<<20))
+    mov edi,(230 | (80<<10) | (3<<20))
+    add edi,r14d
     mov eax,22
     int 0x80
     mov rsi,r13
     mov eax,23
     int 0x80
     mov rsi,rax
-    mov edi,(426 | (150<<10) | (5<<20))
+    mov edi,(230 | (116<<10) | (5<<20))
+    add edi,r14d
     mov eax,22
     int 0x80
-    label 206,150,3,s_current
-    label 206,190,3,s_history_help
+    label 12,116,3,s_current
+    label 12,180,3,s_history_help
 status_line:
     mov esi,5
     mov eax,19
@@ -332,23 +393,37 @@ status_line:
     je status_denied
     cmp rax,3
     je status_cancelled
-    label 206,430,4,s_ready
-    jmp footer
+    label 12,280,4,s_ready
+    jmp maybe_buttons
 status_committed:
-    label 206,430,5,s_committed
-    jmp footer
+    label 12,280,5,s_committed
+    jmp maybe_buttons
 status_denied:
-    label 206,430,7,s_denied
-    jmp footer
+    label 12,280,7,s_denied
+    jmp maybe_buttons
 status_cancelled:
-    label 206,430,4,s_cancelled
-footer:
-    rect 0,454,640,26,1
-    label 12,460,3,s_footer
+    label 12,280,4,s_cancelled
+maybe_buttons:
+    test r12,r12
+    jnz right_done
+buttons:
+    rect 10,316,55,26,2
+    label 31,322,3,s_minus
+    rect 70,316,55,26,2
+    label 91,322,3,s_plus
+    rect 130,316,115,26,4
+    label 143,322,3,s_preview
+    rect 250,316,95,26,5
+    label 261,322,3,s_commit
+    rect 350,316,70,26,2
+    label 354,322,3,s_cancel
+right_done:
     ret
-s_title: .asciz "MBOS / MODEL WORKSPACE"
+s_title: .asciz "MBOS / MODEL DESKTOP"
 s_sub: .asciz "ONE SOURCE OF TRUTH / OFFLINE"
 s_objects: .asciz "OBJECTS"
+s_inspector: .asciz "INSPECTOR"
+s_close: .asciz "X"
 s_budget: .asciz "BUDGET"
 s_report: .asciz "REPORT"
 s_contract: .asciz "CONTRACT"
@@ -375,7 +450,12 @@ s_ready: .asciz "READY"
 s_committed: .asciz "COMMITTED TO JOURNAL"
 s_denied: .asciz "REVIEW REQUIRED"
 s_cancelled: .asciz "CANCELLED"
-s_footer: .asciz "TAB VIEW  H HISTORY  +/- EDIT  P REVIEW  ENTER OK  Q"
+s_minus: .asciz "-"
+s_plus: .asciz "+"
+s_preview: .asciz "REVIEW"
+s_commit: .asciz "COMMIT"
+s_cancel: .asciz "RESET"
+s_footer: .asciz "TAB VIEW / Q EXIT"
 .section .text
 .global enter_workspace
 enter_workspace:

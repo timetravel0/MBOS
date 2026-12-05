@@ -44,6 +44,7 @@ _start:
     or eax, 7
     mov dword ptr [pd+16], eax
     mov dword ptr [user_code_pt], 0x200005
+    mov dword ptr [user_code_pt+8], 0x201005
     mov dword ptr [user_stack_pt], 0x400007
     mov dword ptr [user_stack_pt+4], 0x80000000
     mov eax, cr4

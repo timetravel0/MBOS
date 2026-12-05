@@ -16,9 +16,9 @@ pub fn init()->bool{
     if !(0xb0c0..=0xb0c5).contains(&get(0)){return false;}
     reg(4,0);reg(1,W as u16);reg(2,H as u16);reg(3,8);reg(4,1);
     if get(1)!=W as u16||get(2)!=H as u16||get(3)!=8{return false;}
-    let palette=[[5,8,13],[10,15,23],[16,23,33],[43,52,63],[22,44,62],[15,50,39],[57,38,13],[55,20,20]];
+    let palette=[[5,8,13],[10,15,23],[16,23,33],[55,58,62],[22,44,62],[15,50,39],[57,38,13],[55,20,20]];
     unsafe{out(0x3c8,0);for rgb in palette{for c in rgb{out(0x3c9,c);}}}
-    true
+    mouse_init()
 }
 fn span(mut offset:usize,mut len:usize,color:u8){
     while len>0{
@@ -102,13 +102,172 @@ pub fn number(x:usize,y:usize,mut v:u64,color:u8)->bool{
     loop{i-=1;b[i]=b'0'+(v%10) as u8;v/=10;if v==0{break;}}
     text(x,y,&b[i..],color)
 }
-// PS/2 translated set-1 scancodes. No IRQ delivery; fixed single-task profile.
+
+// One fixed desktop session. Two independent movable windows (model and
+// projection/history inspector), focus and close/minimize in trusted UI state.
+// Window positions are transient, not model facts.
+#[derive(Clone,Copy)]
+pub struct Window{pub x:u16,pub y:u16,pub visible:bool}
+static mut WINDOWS:[Window;2]=[Window{x:12,y:66,visible:true},Window{x:198,y:66,visible:true}];
+static mut FOCUS:usize=1;
+static mut VIEW:u64=0;
+static mut MOUSE_X:i32=320;
+static mut MOUSE_Y:i32=240;
+static mut BUTTON:bool=false;
+static mut DRAG:Option<(usize,i32,i32)>=None;
+static mut PACKET:[u8;3]=[0;3];
+static mut PACKET_N:usize=0;
+static mut SAVED:[u8;144]=[0;144];
+static mut CURSOR:bool=false;
+const WIDTHS:[i32;2]=[172,430];
+const HEIGHTS:[i32;2]=[354,354];
+fn ibf()->bool{for _ in 0..100000{if unsafe{input(0x64)}&2==0{return true;}}false}
+fn obf()->bool{for _ in 0..100000{if unsafe{input(0x64)}&1!=0{return true;}}false}
+fn command(c:u8)->bool{if !ibf(){return false;}unsafe{out(0x64,c);}true}
+fn data(c:u8)->bool{if !ibf(){return false;}unsafe{out(0x60,c);}true}
+fn aux(c:u8)->bool{
+    if !command(0xd4)||!data(c){return false;}
+    for _ in 0..100000{
+        let s=unsafe{input(0x64)};
+        if s&1!=0{let b=unsafe{input(0x60)};if s&0x20!=0{return b==0xfa;}}
+    }
+    false
+}
+fn mouse_init()->bool{
+    // Disable keyboard and auxiliary IRQs (polling only); enable both clocks.
+    if !command(0xa8)||!command(0x20)||!obf(){return false;}
+    let config=unsafe{input(0x60)};
+    if !command(0x60)||!data(config&!0x23){return false;}
+    if !aux(0xf6)||!aux(0xf4){return false;}
+    crate::line(format_args!("MBOS PS2 MOUSE READY"));true
+}
+fn pixel(x:usize,y:usize)->u8{
+    let offset=y*W+x;let bank=(offset>>16) as u16;
+    unsafe{
+        if core::ptr::addr_of!(BANK).read()!=bank{
+            reg(5,bank);core::ptr::addr_of_mut!(BANK).write(bank);
+        }
+        (0xa0000 as *const u8).add(offset&65535).read_volatile()
+    }
+}
+pub fn hide_cursor(){
+    unsafe{
+        if !core::ptr::addr_of!(CURSOR).read(){return;}
+        let x=core::ptr::addr_of!(MOUSE_X).read() as usize;
+        let y=core::ptr::addr_of!(MOUSE_Y).read() as usize;
+        let saved=core::ptr::addr_of!(SAVED).cast::<u8>();
+        for j in 0..12{for i in 0..12{if x+i<W&&y+j<H{span((y+j)*W+x+i,1,saved.add(j*12+i).read());}}}
+        core::ptr::addr_of_mut!(CURSOR).write(false);
+    }
+}
+pub fn show_cursor(){
+    hide_cursor();
+    unsafe{
+        let x=core::ptr::addr_of!(MOUSE_X).read() as usize;
+        let y=core::ptr::addr_of!(MOUSE_Y).read() as usize;
+        let saved=core::ptr::addr_of_mut!(SAVED).cast::<u8>();
+        for j in 0..12{for i in 0..12{
+            if x+i<W&&y+j<H{
+                saved.add(j*12+i).write(pixel(x+i,y+j));
+                if i<=j/2{span((y+j)*W+x+i,1,if i==0||i==j/2||j==11{0}else{3});}
+            }
+        }}
+        core::ptr::addr_of_mut!(CURSOR).write(true);
+    }
+}
+pub fn window(n:usize)->u64{
+    if n>1{return u64::MAX;}
+    unsafe{
+        let a=core::ptr::addr_of!(WINDOWS).cast::<Window>().add(n).read();
+        u64::from(a.x)|(u64::from(a.y)<<10)|(u64::from(a.visible)<<20)|(u64::from(core::ptr::addr_of!(FOCUS).read()==n)<<21)
+    }
+}
+pub fn focus()->u64{unsafe{core::ptr::addr_of!(FOCUS).read() as u64}}
+pub fn view(v:u64){if v<4{unsafe{core::ptr::addr_of_mut!(VIEW).write(v);}}}
+fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
+    hide_cursor();
+    unsafe{
+        let x=core::ptr::addr_of!(MOUSE_X).read();
+        let y=core::ptr::addr_of!(MOUSE_Y).read();
+        let dx=if a&0x40!=0{0}else{i32::from(b)-if a&0x10!=0{256}else{0}};
+        let dy=if a&0x80!=0{0}else{i32::from(c)-if a&0x20!=0{256}else{0}};
+        let x=(x+dx).clamp(0,639);let y=(y-dy).clamp(0,479);
+        core::ptr::addr_of_mut!(MOUSE_X).write(x);
+        core::ptr::addr_of_mut!(MOUSE_Y).write(y);
+        let down=a&1!=0;let was=core::ptr::addr_of!(BUTTON).read();
+        core::ptr::addr_of_mut!(BUTTON).write(down);
+        let windows=core::ptr::addr_of_mut!(WINDOWS).cast::<Window>();
+        if !down{core::ptr::addr_of_mut!(DRAG).write(None);}
+        if down{
+            if let Some((n,ox,oy))=core::ptr::addr_of!(DRAG).read(){
+                let mut w=windows.add(n).read();
+                w.x=(x-ox).clamp(0,640-WIDTHS[n]) as u16;
+                w.y=(y-oy).clamp(52,454-HEIGHTS[n]) as u16;
+                windows.add(n).write(w);
+                crate::line(format_args!("MBOS WINDOW MOVE id={n} x={} y={}",w.x,w.y));
+                return Some(9);
+            }
+        }
+        if down&&!was{
+            // Desktop taskbar buttons restore minimized windows.
+            if y>=454{
+                let n=if x<170{0}else if x<350{1}else{show_cursor();return None;};
+                let mut w=windows.add(n).read();w.visible=true;windows.add(n).write(w);
+                core::ptr::addr_of_mut!(FOCUS).write(n);crate::line(format_args!("MBOS WINDOW RESTORE id={n}"));return Some(9);
+            }
+            let top=core::ptr::addr_of!(FOCUS).read();
+            for n in [top,1-top]{
+                let mut w=windows.add(n).read();
+                let rx=x-i32::from(w.x);let ry=y-i32::from(w.y);
+                if !w.visible||rx<0||ry<0||rx>=WIDTHS[n]||ry>=HEIGHTS[n]{continue;}
+                core::ptr::addr_of_mut!(FOCUS).write(n);
+                if ry<24{
+                    if rx>=WIDTHS[n]-24{w.visible=false;windows.add(n).write(w);crate::line(format_args!("MBOS WINDOW CLOSE id={n}"));}
+                    else{core::ptr::addr_of_mut!(DRAG).write(Some((n,rx,ry)));}
+                    return Some(9);
+                }
+                if n==0{
+                    for (i,row) in [42,76,110,144].iter().enumerate(){
+                        if ry>=*row&&ry<*row+28{
+                            let mut other=windows.add(1).read();other.visible=true;windows.add(1).write(other);
+                            core::ptr::addr_of_mut!(FOCUS).write(1);
+                            crate::line(format_args!("MBOS MOUSE VIEW {i}"));return Some(10+i as u64);
+                        }
+                    }
+                }else if core::ptr::addr_of!(VIEW).read()==0&&ry>=316&&ry<342{
+                    // Button positions are the client ABI. Hit testing is against
+                    // actual focused visible geometry, not a user-provided action.
+                    for (start,end,event) in [(10,65,2),(70,125,1),(130,245,3),(250,345,4),(350,420,5)]{
+                        if rx>=start&&rx<end{crate::line(format_args!("MBOS MOUSE ACTION {event}"));return Some(event);}
+                    }
+                }
+                return Some(9);
+            }
+        }
+    }
+    show_cursor();None
+}
+// Keyboard and PS/2 mouse share the polling queue. Cursor motion is handled
+// locally; meaningful window actions are returned to the fixed Ring-3 client.
 pub fn key()->u64{
+    show_cursor();
     loop{
         let status=unsafe{input(0x64)};
         if status&1==0{core::hint::spin_loop();continue;}
         let code=unsafe{input(0x60)};
-        if status&0x20!=0||code&0x80!=0{continue;}
-        match code{0x0d|0x4e=>return 1,0x0c|0x4a=>return 2,0x19=>return 3,0x1c=>return 4,0x01=>return 5,0x10=>return 6,0x0f=>return 7,0x23=>return 8,_=>{}}
+        if status&0x20!=0{
+            unsafe{
+                let n=core::ptr::addr_of!(PACKET_N).read();
+                if n==0&&code&8==0{continue;}
+                let p=core::ptr::addr_of_mut!(PACKET).cast::<u8>();p.add(n).write(code);
+                if n<2{core::ptr::addr_of_mut!(PACKET_N).write(n+1);continue;}
+                core::ptr::addr_of_mut!(PACKET_N).write(0);
+                if let Some(event)=mouse_packet(p.read(),p.add(1).read(),p.add(2).read()){return event;}
+            }
+            continue;
+        }
+        if code&0x80!=0{continue;}
+        let event=match code{0x0d|0x4e=>1,0x0c|0x4a=>2,0x19=>3,0x1c=>4,0x01=>5,0x10=>6,0x0f=>7,0x23=>8,_=>continue};
+        hide_cursor();return event;
     }
 }
