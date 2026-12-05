@@ -1,13 +1,16 @@
 """Independent boot, two user contexts, mailbox and durable budget."""
-import os,pathlib,subprocess,tempfile
+import os,pathlib,subprocess,tempfile,time,json
+measurements=[]
 root=pathlib.Path(__file__).resolve().parent
 def boot(disk):
+    started=time.monotonic()
     try:
         p=subprocess.run(["bash",str(root/"run.sh")],capture_output=True,timeout=60,env={**os.environ,"MBOS_NATIVE_DISK":str(disk)})
     except subprocess.TimeoutExpired as e:
         print((e.stdout or b"").decode(errors="replace"),flush=True)
         print((e.stderr or b"").decode(errors="replace"),flush=True)
         raise
+    measurements.append({"boot_to_exit_ms":round((time.monotonic()-started)*1000),"exit_code":p.returncode})
     out=p.stdout.decode(errors="replace");print(out,flush=True)
     return p.returncode,out
 with tempfile.TemporaryDirectory() as d:
@@ -23,3 +26,5 @@ with tempfile.TemporaryDirectory() as d:
     code,out=boot(disk)
     assert code==35 and "MBOS NATIVE PANIC" in out
     print("MBOS NATIVE PERSISTENCE + CORRUPTION DENIAL PASS")
+
+(root/"target"/"metrics-probe-timing.json").write_text(json.dumps(measurements,indent=2)+"\n")

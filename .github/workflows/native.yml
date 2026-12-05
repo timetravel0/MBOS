@@ -11,12 +11,28 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - run: rustup target add x86_64-unknown-none
       - run: sudo apt-get update && sudo apt-get install -y grub-pc-bin grub-common mtools xorriso qemu-system-x86
       - run: bash native/build.sh
       - run: python3 native/acceptance.py
       - run: bash native/build.sh workspace
       - run: python3 native/workspace_acceptance.py
+      - name: Compare native footprint with parent
+        run: |
+          baseline="$RUNNER_TEMP/mbos-parent"
+          git worktree add --detach "$baseline" HEAD^
+          trap 'git worktree remove --force "$baseline"' EXIT
+          bash "$baseline/native/build.sh"
+          bash "$baseline/native/build.sh" workspace
+          python3 native/metrics.py --baseline "$baseline"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mbos-native-metrics
+          path: native/target/metrics*.json
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: mbos-native-iso

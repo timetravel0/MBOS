@@ -21,3 +21,13 @@ a general desktop OS.
   do not suppress CI or conceal failures.
 - Use cargo xtask for common host build/run/check commands.
 - Update USAGE for behavioral changes. Status and CI links belong only in ROADMAP.
+
+## Native footprint discipline
+
+- Prefer deleting or sharing code to adding subsystems. Measure source and
+  compiled footprint before claiming an optimization.
+- Keep native metrics and acceptance in CI; compare both profiles to the
+  parent under the same toolchain. Budget increases require documented review.
+- Never reduce readability, tests, bounds checks or trust-boundary validation
+  to satisfy a line-count metric. A maintained dependency can be justified
+  for security with an explicit budget review.

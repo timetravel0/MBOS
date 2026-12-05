@@ -1,9 +1,11 @@
 """Interactive workspace acceptance through QEMU keyboard, serial, and screen."""
 import json,os,pathlib,socket,subprocess,tempfile,time
 root=pathlib.Path(__file__).resolve().parent
+measurements=[]
 def session(base,disk,rev,value,edit):
     serial=base/"serial.log";qmp=base/"qmp.sock";qmp.unlink(missing_ok=True)
     with serial.open("wb") as log:
+        started=time.monotonic()
         p=subprocess.Popen(["bash",str(root/"run.sh"),"workspace"],stdout=log,stderr=subprocess.STDOUT,env={**os.environ,"MBOS_NATIVE_DISK":str(disk),"MBOS_NATIVE_DISPLAY":"none","MBOS_NATIVE_QMP":str(qmp)})
         def wait(marker):
             end=time.monotonic()+30
@@ -15,6 +17,8 @@ def session(base,disk,rev,value,edit):
             raise AssertionError(marker+"\n"+serial.read_text(errors="replace"))
         try:
             wait(f"MBOS WORKSPACE READY revision={rev} live={value} pinned=50000")
+            measurement={"revision":rev,"boot_to_ready_ms":round((time.monotonic()-started)*1000)}
+            measurements.append(measurement)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.settimeout(5);sock.connect(str(qmp));io=sock.makefile("rwb")
                 json.loads(io.readline())
@@ -87,7 +91,9 @@ def session(base,disk,rev,value,edit):
                     for k in ("7","2","5","0","1","backspace","0","ret"):key(k)
                     wait("MBOS WORKSPACE DRAFT INPUT 72500")
                     click(365,410);wait("MBOS WORKSPACE PREVIEW base=2 draft=72500")
+                    started_commit=time.monotonic()
                     click(470,410);wait("MBOS WORKSPACE COMMITTED revision=3 live=72500 pinned=50000")
+                    measurement["mouse_to_commit_observed_ms"]=round((time.monotonic()-started_commit)*1000)
                 key("h");key("equal");key("q");wait("MBOS WORKSPACE EXIT")
             assert p.wait(timeout=10)==33
         finally:
@@ -98,3 +104,5 @@ with tempfile.TemporaryDirectory() as d:
     session(base,disk,1,50000,True)
     session(base,disk,3,72500,False)
 print("MBOS NATIVE WORKSPACE KEYBOARD + REVIEW + PERSISTENCE PASS")
+
+(root/"target"/"metrics-workspace-timing.json").write_text(json.dumps(measurements,indent=2)+"\n")

@@ -1,102 +1,68 @@
 # MBOS Native
 
-Independent x86-64 GRUB/Rust no_std experiment with QEMU pc IDE storage.
-Build on Linux with Rust stable, grub-pc-bin, grub-common, mtools, xorriso, QEMU.
+Independent x86-64 GRUB/Rust no_std research kernel for QEMU pc. No Linux
+kernel, network, or third-party Rust dependencies.
+
+## Build and run
+
+On Linux install Rust stable, grub-pc-bin, grub-common, mtools, xorriso and QEMU.
 
 ```sh
 rustup target add x86_64-unknown-none
 bash native/build.sh
 python3 native/acceptance.py
-```
-
-The fixture creates a disposable disk, boots twice and corrupts a record to
-check fail-closed recovery. Fixed ring-3 tasks run sequentially with distinct
-stack frames, static kernel-owned handles and a single-message mailbox.
-A fixed 64-sector append-only budget journal uses CRC, explicit cache flush
-and readback before updating memory. The journal is not the Linux ASOT
-format, not authenticated and not proven power-loss atomic. A torn nonempty
-record causes refusal, not automatic repair. No arbitrary code, scheduler,
-full independent address spaces, dynamic handles, general IPC or GUI.
-Do not load untrusted programs. QEMU exit 33 means fixture success; 35 means
-journal failure. Manual run uses target/native-data.img (1 MiB); only use
-a dedicated image. No Linux kernel or copied upstream source.
-The roadmap is authoritative.
-
-## Model Workspace
-
-Build and start the separate interactive profile:
-
-```sh
 bash native/build.sh workspace
+python3 native/workspace_acceptance.py
+python3 native/metrics.py
 bash native/run.sh workspace
 ```
 
-VGA 80x25 native text-mode panels, PS/2 keyboard, no Linux or web UI. The
-fixed Ring-3 client requests keyboard events and commands; kernel-owned
-renderer and transaction logic draw model projections. +/- changes the
-transient draft by 1000; P reviews impact; Enter commits only the exact
-reviewed value and revision; Esc cancels; Q exits. The probe's automatic
-write syscalls are disabled in this profile. Separate default workspace disk.
-The report/contract are fixed projections of one budget, not general model
-objects or a dynamic graph. This is not a pixel GUI, general userspace
-compositor, independent desktop applications or semantic parity. No mouse,
-scheduler, user-controlled arbitrary text, authentication or network.
-The GUI fixture uses QMP keyboard events, screenshot nonblank check and
-reboot persistence, with no credentials.
+The workspace is a 640x480 native pixel desktop with two overlapping movable,
+resizable windows, focus, maximize/restore, close/taskbar restore, mouse and
+keyboard. Click objects to select budget, report, contract or history.
+Click the numeric field, type digits and Backspace, Enter ends editing.
+Review and Commit are separate actions; Escape resets a draft. Tab/H navigate,
++/- adjust the draft or select a historical revision, Q exits. No browser.
+Manual runs use dedicated 1 MiB images under native/target; do not use a real disk.
 
-## Pixel workspace
+## Architecture and boundaries
 
-The same workspace profile now requests QEMU std VGA banked VBE 640x480x8.
-The fixed Ring-3 program composes the layout using bounded rectangle, text
-and number primitives. The kernel owns the device, validates coordinates,
-colors and read-only text pointers and exposes authorized budget fields and
-historical journal values. Tab cycles budget/report/contract/history; H opens
-history; +/- selects a revision there. Only Budget permits edits. An input
-command must consume a matching pending PS/2 event; review remains bound to
-exact revision/value. The display client is still trusted built-in code, not
-an independent compositor or trusted confirmation UI against malicious apps.
-No generalized ontology or arbitrary object creation yet. No new Rust crates.
+- Kernel mediates device access and static scoped capability handles.
+- The Ring-3 desktop uses shared assembly widget primitives and bounded graphics
+  calls. Report selection launches a separate built-in read-only worker with
+  private stack and RX mapping, then returns to the desktop.
+- The budget journal is authoritative: 64 fixed append-only sectors, CRC,
+  explicit ATA cache flush and readback. Live report and pinned contract are
+  fixed projections. Review is bound to the exact value/revision and a one-use
+  input event.
+- The probe tests independent boot, two sequential contexts, mailbox, memory
+  denial, two-boot recovery and corruption denial. The workspace fixture tests
+  QMP keyboard/mouse, window operations, direct edit, review denial, commit,
+  separate report worker and recovery. QEMU exits 33 on success, 35 for
+  journal failure. Disposable disks are created automatically by tests.
 
-## Windowed desktop
+No generalized metamodel, scheduler, dynamic ELF loader, independent app
+compositor, arbitrary-code sandbox, authenticated journal or power-loss
+atomicity guarantee. CRC detects accidental corruption, not tampering.
+A malformed nonempty journal refuses recovery instead of silently repairing.
+Do not load untrusted programs. Native is not a replacement for the Linux
+profile until semantic and security parity are demonstrated.
 
-The workspace now has two movable overlapping windows (Objects and Inspector),
-focus/z-order, title-bar drag, close and taskbar restore, a software pointer and
-clickable draft/review/commit/reset controls. PS/2 mouse input is enabled and
-polled along with keyboard input. Rendering remains in the fixed Ring-3 client;
-geometry/hit testing and one-use mutation events are enforced by the trusted
-kernel UI adapter. Keyboard shortcuts remain optional. The QEMU fixture now
-injects relative mouse events and checks selection, drag, close/restore and
-review-gated mouse commit. This is not a general-purpose multi-application
-window server, resize/maximize, arbitrary app isolation, or a trusted desktop
-against hostile clients. User code mapping expands to two RX pages only.
+## Footprint and regression control
 
-Window controls now include shared dynamic chrome, maximize/restore and
-bottom-right resize grips. Minimum sizes preserve all existing controls;
-windows can enlarge to the available desktop. The history panel has clickable
-previous/next buttons. Content remains fixed at its minimum layout, with extra
-space rather than responsive reflow. This is still a fixed two-window client,
-not a generic independent application compositor. The test suite extends the
-mouse scenario to maximize, restore and resize.
+The CI builds both native profiles and the parent commit on the same runner.
+`metrics.py` reports nonblank tracked Rust/assembly lines by component,
+external Cargo package count, ELF bytes, summed PT_LOAD memory bytes and ISO
+bytes for both profiles. PT_LOAD is static mapped ELF footprint, not actual
+runtime RAM usage. Initial ceilings are 256 KiB ELF, 1 MiB PT_LOAD and 16 MiB
+ISO per profile, zero external packages; any dependency or budget increase
+requires review. Per-change growth beyond max(4 KiB, 10%) for binaries or
+max(100 lines, 10%) for source fails CI. These are guardrails, not performance
+targets; do not compress source or sacrifice safety to satisfy them.
 
-## Shared controls and numeric editing
-
-The built-in client shares Button and NumberField drawing macros in addition
- to shared window chrome. Click the draft field to enter a new amount using
- digits and Backspace; Enter ends editing, Escape resets the draft. Review and
- Commit remain separate explicit actions. Input is bounded to 999,999,999 EUR,
- and the kernel consumes a matching physical input event for each edit.
- This is a numeric field, not a general Unicode text editor or a standalone
- toolkit library. The mouse fixture enters 72500, corrects a digit and commits
- through the review flow, then verifies recovery.
-
-## Built-in application runtime
-
-The assembly toolkit and desktop are now separate source units. Opening Report
- launches a distinct built-in Ring-3 worker with its own RX page and private
- stack. The desktop code pages are unmapped during execution; the worker can
- read through its own handle but cannot use desktop handles, write the budget
- or invoke desktop graphics calls. The kernel restores the desktop after the
- worker returns. This is a sequential launch/return runtime, not a scheduler,
- ELF loader, independent app window, or general sandbox. The desktop still
- renders the report projection through its own read grant. The worker is
- deliberately tiny and exists to prove the application boundary.
+The acceptance fixtures report host-observed QEMU boot and UI transaction
+timings in JSON. These are wall-clock measurements including emulator and
+input/polling overhead, not isolated kernel latency. No timing thresholds
+beyond existing timeouts, because shared CI runners vary. Actual guest
+resident memory and internal operation latency remain future instrumentation.
+The roadmap is authoritative for milestone evidence.
