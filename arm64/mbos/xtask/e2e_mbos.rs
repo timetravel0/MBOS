@@ -159,6 +159,34 @@ fn uncovered(all: &[Win], w: &Win) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// Drags window `id` (the topmost, just opened) by its title bar so its frame starts at
+/// `(x, y)`, then waits for the new geometry.
+fn drag_to(s: &mut Session, id: &str, x: i32, y: i32) -> Result<Win, String> {
+    let w = find(s, id)?;
+    let grab = (w.frame.x + 120, w.frame.y + (w.content.y - w.frame.y) / 2);
+    let (dx, dy) = (x - w.frame.x, y - w.frame.y);
+    s.move_to(grab.0 as u32, grab.1 as u32)?;
+    sleep(60);
+    s.button("left", true)?;
+    for i in 1..=10 {
+        sleep(30);
+        s.move_to(
+            (grab.0 + dx * i / 10).max(0) as u32,
+            (grab.1 + dy * i / 10).max(0) as u32,
+        )?;
+    }
+    sleep(60);
+    s.button("left", false)?;
+    for _ in 0..20 {
+        sleep(300);
+        let w = find(s, id)?;
+        if (w.frame.x, w.frame.y) == (x, y) {
+            return Ok(w);
+        }
+    }
+    Err(format!("window {id} did not move to {x},{y}"))
+}
+
 /// Focuses window `id` with a click where nothing covers it; checks the compositor says so.
 fn focus(s: &mut Session, id: &str) -> Result<(), String> {
     for _ in 0..3 {
@@ -293,6 +321,8 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
         &format!("editor: opened object 1 \"{NAME}\" at revision 1"),
     );
     let a = new_window(s, "Editor", &[&ex.id])?;
+    // Side by side with the second editor later: each keeps an uncovered part to click.
+    let a = drag_to(s, &a.id, 10, 40)?;
     // 5-6. Edit and save through the service.
     s.type_text(A_TEXT)?;
     let mark = s.position();
@@ -318,6 +348,7 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
         &format!("editor: opened object 1 \"{NAME}\" at revision 2"),
     );
     let b = new_window(s, "Editor", &[&ex.id, &a.id])?;
+    let b = drag_to(s, &b.id, 1280 - b.frame.w - 10, 60)?;
     s.chord(&["ctrl", "end"])?;
     s.type_text(B_TEXT)?;
     // A starts its own change, then B saves first.
