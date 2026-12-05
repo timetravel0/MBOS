@@ -88,3 +88,15 @@ The built-in client shares Button and NumberField drawing macros in addition
  This is a numeric field, not a general Unicode text editor or a standalone
  toolkit library. The mouse fixture enters 72500, corrects a digit and commits
  through the review flow, then verifies recovery.
+
+## Built-in application runtime
+
+The assembly toolkit and desktop are now separate source units. Opening Report
+ launches a distinct built-in Ring-3 worker with its own RX page and private
+ stack. The desktop code pages are unmapped during execution; the worker can
+ read through its own handle but cannot use desktop handles, write the budget
+ or invoke desktop graphics calls. The kernel restores the desktop after the
+ worker returns. This is a sequential launch/return runtime, not a scheduler,
+ ELF loader, independent app window, or general sandbox. The desktop still
+ renders the report projection through its own read grant. The worker is
+ deliberately tiny and exists to prove the application boundary.

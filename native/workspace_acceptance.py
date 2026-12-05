@@ -37,7 +37,7 @@ def session(base,disk,rev,value,edit):
                 assert len(raw)==len(b"P6\n640 480\n255\n")+640*480*3
                 # Nonblank framebuffer; serial/keyboard assertions verify behavior.
                 assert len(set(raw[100:]))>2
-                key("tab");cmd("screendump",{"filename":str(shot)})
+                key("tab");wait(f"MBOS APP EXIT report live={value} write_denied");cmd("screendump",{"filename":str(shot)})
                 assert shot.read_bytes()!=raw
                 key("tab");key("h");key("equal");key("tab")
                 if edit:

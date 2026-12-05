@@ -103,6 +103,7 @@ gdt_ptr:
 pml4: .skip 4096
 pdpt: .skip 4096
 pd: .skip 4096
+.global user_code_pt
 user_code_pt: .skip 4096
 .global user_stack_pt
 user_stack_pt: .skip 4096

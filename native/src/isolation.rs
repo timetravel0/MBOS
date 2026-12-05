@@ -1,7 +1,7 @@
 //! Fixed ring-3 probe, not a general process manager.
 use core::{arch::{asm,global_asm},ptr::{addr_of,addr_of_mut,write_unaligned}};
 use crate::{line,halt,out};
-global_asm!(include_str!("user.S"));
+global_asm!(concat!(include_str!("user.S"),include_str!("ui_toolkit.S"),include_str!("desktop.S"),include_str!("report_app.S")));
 extern "C"{
     static mut gdt:u64;
     static user_forbidden:u8;
@@ -10,6 +10,12 @@ extern "C"{
     static user_other_stack:u8;
     static user_b_after_fault:u8;
     static mut user_stack_pt:u64;
+    #[cfg(feature="workspace")]
+    static mut user_code_pt:u64;
+    #[cfg(feature="workspace")]
+    static report_entry:u8;
+    #[cfg(feature="workspace")]
+    static desktop_report_resume:u8;
     #[cfg(not(feature="workspace"))]
     fn enter_user()->!;
     #[cfg(feature="workspace")]
@@ -94,6 +100,8 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         let task=addr_of!(TASK).read();
         let generation=addr_of!(GENERATION).read();
         let state=addr_of!(STATE).read();
+        #[cfg(feature="workspace")]
+        if op==28||op==29{return switch_app(task,op,arg,frame,state);}
         #[cfg(feature="workspace")]
         if (16..=27).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
         // In the workspace profile, old test-only mutation/switch calls are denied.
@@ -234,4 +242,39 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
         if op==16{line(format_args!("MBOS WORKSPACE READY revision={} live={} pinned={}",current.revision,current.value,current.initial));}
         0
     }
+}
+
+#[cfg(feature="workspace")]
+unsafe fn switch_app(task:u32,op:u64,arg:u64,frame:*mut u64,state:crate::journal::State)->u64{
+    let pt=addr_of_mut!(user_code_pt);
+    if task==1&&op==28{
+        // Desktop code becomes non-present, worker gets only its RX page.
+        pt.write_volatile(0);pt.add(1).write_volatile(0);
+        pt.add(2).write_volatile(0x202005);
+        addr_of_mut!(user_stack_pt).write_volatile(0x8000000000401007);
+        for va in [0x200000usize,0x201000,0x202000,0x400000]{
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+        }
+        core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
+        addr_of_mut!(TASK).write(2);addr_of_mut!(GENERATION).write(2);
+        addr_of_mut!(PENDING_KEY).write(None);
+        frame.write(addr_of!(report_entry) as u64);
+        frame.add(2).write(2);frame.add(3).write(0x401000);
+        line(format_args!("MBOS APP START report principal=2"));
+        return u64::MAX-1;
+    }
+    if task==2&&op==29&&arg==state.value{
+        // Restore desktop mapping, revoke worker mapping and identity.
+        pt.add(2).write_volatile(0);pt.write_volatile(0x200005);pt.add(1).write_volatile(0x201005);
+        addr_of_mut!(user_stack_pt).write_volatile(0x8000000000400007);
+        for va in [0x200000usize,0x201000,0x202000,0x400000]{
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+        }
+        addr_of_mut!(TASK).write(1);addr_of_mut!(GENERATION).write(1);
+        frame.write(addr_of!(desktop_report_resume) as u64);
+        frame.add(2).write(2);frame.add(3).write(0x401000);
+        line(format_args!("MBOS APP EXIT report live={} write_denied",arg));
+        return u64::MAX-1;
+    }
+    u64::MAX
 }
