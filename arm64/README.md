@@ -99,3 +99,9 @@ revision. BindSchema changes schema revision and properties atomically; a
 subsequent Properties record must satisfy the pinned schema. Older document
 records remain readable. This core is not yet exposed through guest IPC or UI;
 no schema administrator grants, inheritance or relation endpoint rules yet.
+
+`mbos-model::graph` derives potential transitive impact from current live
+references; pinned references and schema bindings do not propagate changes.
+Traversal is iterative, deduplicated and cycle-safe. Callers must provide a
+trusted read predicate; hidden vertices are not traversed. Property resolution
+checks both endpoints. No persistent graph index or expression evaluation.

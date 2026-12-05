@@ -17,6 +17,7 @@ pub mod proto;
 pub mod store;
 pub mod semantic;
 pub mod schema;
+pub mod graph;
 
 use capability::{Grant, Operation, Request, permits};
 
