@@ -110,3 +110,7 @@ before claiming benefits.
 ## Simplification direction
 
 See [upstream study](adr/0020-simplicity-and-upstream-study.md). Preserve current milestone evidence. Evaluate a narrow independent-kernel experiment in parallel with v0.5 rather than adding further Linux UI layers; architecture choice and code reuse require explicit evidence before changing the v0.6 target. No milestone status change.
+
+## Native kernel experiment (separate branch)
+
+Open: `native-kernel` carries a minimal x86-64 GRUB/Rust no_std boot and RAM-only budget demonstration using the existing capability predicate. Exit criteria for this first increment: independent QEMU boot, expected live/pinned values, denied simulated wrong principal/stale revision/generation and deterministic exit. CI evidence pending. This is not ring-3 isolation or durable ASOT. Subsequent gates: page protection and user mode, kernel-owned handle table and IPC, crash-consistent persistent model service, native UI. Existing v0.4.x evidence preserved; v0.6 remains gated by actual parity.

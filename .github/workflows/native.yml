@@ -1,0 +1,21 @@
+name: MBOS independent kernel experiment
+on:
+  push:
+    branches: [native-kernel]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-unknown-none
+      - run: sudo apt-get update && sudo apt-get install -y grub-pc-bin grub-common xorriso qemu-system-x86
+      - run: bash native/build.sh
+      - run: python3 native/acceptance.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mbos-native-iso
+          path: native/target/mbos-native.iso
