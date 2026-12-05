@@ -68,6 +68,7 @@ fn gate(handler:usize,flags:u8)->Gate{
 }
 pub fn run()->!{
     let state=crate::journal::recover().expect("journal recovery failed");
+    crate::metamodel::verify(state).expect("metamodel validation failed");
     line(format_args!("MBOS JOURNAL RECOVERED revision={} budget={} pinned={}",state.revision,state.value,state.initial));
     unsafe{
         addr_of_mut!(STATE).write(state);
@@ -112,7 +113,7 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         #[cfg(feature="workspace")]
         if matches!(op,2..=6){return u64::MAX;}
         match op{
-            1 if allowed(task,handle,op,generation)=>state.value,
+            1 if allowed(task,handle,op,generation)=>crate::metamodel::resolve(state,if handle==3{2}else{1}).unwrap_or(u64::MAX),
             2 if allowed(task,handle,op,generation)&&state.revision==1&&arg==60000=>{
                 match crate::journal::append(state,1,arg,task as u64){
                     Ok(next)=>{addr_of_mut!(STATE).write(next);line(format_args!("MBOS JOURNAL COMMITTED revision={}",next.revision));0}
@@ -170,7 +171,7 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             let event=crate::workspace::key();addr_of_mut!(PENDING_KEY).write(Some(event));return event;
         }
         if op==19{
-            return match arg{0=>state.value,1=>state.initial,2=>state.revision,3=>addr_of!(DRAFT).read(),4=>u64::from(addr_of!(PREVIEW).read().is_some()),5=>addr_of!(STATUS).read(),6=>u64::from(crate::workspace::editing()),_=>u64::MAX};
+            return match arg{0=>crate::metamodel::resolve(state,1).unwrap_or(u64::MAX),1=>crate::metamodel::resolve(state,3).unwrap_or(u64::MAX),2=>state.revision,3=>addr_of!(DRAFT).read(),4=>u64::from(addr_of!(PREVIEW).read().is_some()),5=>addr_of!(STATUS).read(),6=>u64::from(crate::workspace::editing()),_=>u64::MAX};
         }
         if op==20{
             if arg>>43!=0{return u64::MAX;}
@@ -220,6 +221,7 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
                         addr_of_mut!(PREVIEW).write(Some((state.revision,draft)));
                         addr_of_mut!(STATUS).write(0);
                         line(format_args!("MBOS WORKSPACE PREVIEW base={} draft={}",state.revision,draft));
+                        line(format_args!("MBOS IMPACT live_mask={}",crate::metamodel::impact(1)));
                     }
                 }
                 4=>{

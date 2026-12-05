@@ -7,6 +7,7 @@ global_asm!(include_str!("boot.S"));
 mod capability;
 mod disk;
 mod journal;
+mod metamodel;
 mod isolation;
 #[cfg(feature="workspace")]
 mod workspace;

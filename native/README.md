@@ -76,3 +76,13 @@ input syscall still polls synchronously. No FPU/SIMD state or arbitrary program
 execution is supported. The fixture checks preemption before voluntary yield
 and verifies registers/private stack after resumption. The budget exhaustion
 path is not independently exercised yet. This is not a general sandbox.
+
+## Native metamodel boundary
+
+The initial schema declares stable numeric object IDs, kinds, authority and
+live/pinned references. Projection reads go through a common resolver;
+pinned reads resolve the exact disk revision instead of a copied value.
+Journal writes and replay enforce the amount type/range and authority;
+impact is derived from declared live edges. The catalog is still built-in
+and limited to three objects, with one numeric property and one-hop references.
+No dynamic creation, persisted schemas, general graph or host format parity.

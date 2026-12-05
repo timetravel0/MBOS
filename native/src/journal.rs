@@ -29,7 +29,7 @@ pub fn recover()->Result<State,()>{
         if b.iter().all(|&x|x==0){gap=true;continue;}
         if gap||&b[..8]!=MAGIC||crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap()){return Err(());}
         let next=State{revision:num(&b,8),value:num(&b,16),initial:num(&b,24)};
-        let actor_ok=if state.revision==0{next.initial==50000&&next.value==50000&&num(&b,32)==0}else{next.initial==state.initial&&num(&b,32)==1};
+        let actor_ok=if state.revision==0{next.initial==50000&&next.value==50000&&num(&b,32)==0}else{next.initial==state.initial&&num(&b,32)==1&&crate::metamodel::writable(1,1,next.value)};
         if next.revision!=state.revision+1||!actor_ok||b[40..508].iter().any(|&x|x!=0){return Err(());}
         state=next;
     }
@@ -40,13 +40,12 @@ pub fn recover()->Result<State,()>{
     Ok(state)
 }
 pub fn append(s:State,expected:u64,value:u64,actor:u64)->Result<State,()>{
-    if expected!=s.revision||s.revision>=MAX||actor!=1{return Err(());}
+    if expected!=s.revision||s.revision>=MAX||actor!=1||!crate::metamodel::writable(1,actor as u32,value){return Err(());}
     let next=State{revision:s.revision+1,value,initial:s.initial};
     persist(s.revision as u32,next,actor)?;
     Ok(next)
 }
 
-#[cfg(feature="workspace")]
 pub fn historical(state:State,revision:u64)->Result<u64,()>{
     if revision==0||revision>state.revision{return Err(());}
     let b=disk::read((revision-1) as u32)?;

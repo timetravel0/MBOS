@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as d:
     for i in (1,2):
         code,out=boot(disk)
         assert code==33,code
-        for marker in ("MBOS NATIVE BOOT OK",f"MBOS JOURNAL RECOVERED revision={i}", "MBOS SUPERVISOR MEMORY DENIED","MBOS RING3 MODEL SYSCALL PASS","MBOS UNMAPPED STACK DENIED","MBOS HANDLE + MAILBOX + PRIVATE STACK PASS","LIVE budget=60000 PINNED contract=50000 revision=2"):
+        for marker in ("MBOS NATIVE BOOT OK","MBOS METAMODEL LIVE PINNED IMPACT PASS","MBOS OBJECT id=3 name=contract authority=1",f"MBOS JOURNAL RECOVERED revision={i}", "MBOS SUPERVISOR MEMORY DENIED","MBOS RING3 MODEL SYSCALL PASS","MBOS UNMAPPED STACK DENIED","MBOS HANDLE + MAILBOX + PRIVATE STACK PASS","LIVE budget=60000 PINNED contract=50000 revision=2"):
             assert marker in out,marker
         assert ("MBOS JOURNAL COMMITTED revision=2" in out)==(i==1)
     with disk.open("r+b") as f:
