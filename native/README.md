@@ -98,3 +98,18 @@ and read-only reboot without mutation. No production state is used.
 The footprint comparison additionally anchors to the pre-metamodel commit
 until the regression is resolved and reviewed; a failed parent cannot reset
 that budget. No limit increases.
+
+Run the host-side production-module behavioral suite without QEMU:
+
+```sh
+rustc --edition=2021 --test native/behavior.rs -o /tmp/mbos-behavior
+/tmp/mbos-behavior --nocapture
+```
+
+The harness imports the actual native journal and metamodel source and replaces
+only the disk adapter with a thread-local faultable memory device. Eight named
+scenarios cover financial boundaries, immutable contract projection, stale and
+competing writes, full journal, read/write failure, ambiguous successful write
+with failed readback, torn write, and recovery read failure. This does not prove
+physical ATA behavior or power-loss atomicity; QEMU acceptance remains required.
+No new production code or dependency is introduced by the harness.
