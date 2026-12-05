@@ -45,3 +45,11 @@ pub fn append(s:State,expected:u64,value:u64,actor:u64)->Result<State,()>{
     persist(s.revision as u32,next,actor)?;
     Ok(next)
 }
+
+#[cfg(feature="workspace")]
+pub fn historical(state:State,revision:u64)->Result<u64,()>{
+    if revision==0||revision>state.revision{return Err(());}
+    let b=disk::read((revision-1) as u32)?;
+    if &b[..8]!=MAGIC||num(&b,8)!=revision||num(&b,24)!=state.initial||crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap()){return Err(());}
+    Ok(num(&b,16))
+}

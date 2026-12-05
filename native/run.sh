@@ -17,4 +17,4 @@ fi
 [[ "$disk" != *,* ]] || { echo "Comma not allowed in disk path" >&2; exit 1; }
 qmp=()
 if [[ -n "${MBOS_NATIVE_QMP:-}" ]]; then qmp=(-qmp "unix:$MBOS_NATIVE_QMP,server=on,wait=off");fi
-exec qemu-system-x86_64 -machine pc -cpu max -m 128 -smp 1 -nic none -display "$display" -serial stdio -monitor none -no-reboot -boot d -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive "file=$disk,format=raw,if=ide,index=0,cache=directsync" -cdrom "$iso" "${qmp[@]}"
+exec qemu-system-x86_64 -machine pc -vga std -cpu max -m 128 -smp 1 -nic none -display "$display" -serial stdio -monitor none -no-reboot -boot d -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive "file=$disk,format=raw,if=ide,index=0,cache=directsync" -cdrom "$iso" "${qmp[@]}"

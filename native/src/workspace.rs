@@ -1,53 +1,106 @@
-//! Native VGA text-mode workspace. Only kernel code accesses display and input.
-//! Drafts are transient; the journal remains the sole authoritative model.
-use crate::{input,out,journal::State};
-const BG:u8=0x17;
-const BAR:u8=0x1f;
-const CARD:u8=0x70;
-const ACCENT:u8=0x1b;
-const WARN:u8=0x6f;
-fn put(x:usize,y:usize,c:u8,color:u8){
-    if x<80&&y<25{
-        unsafe{(0xb8000 as *mut u16).add(y*80+x).write_volatile(u16::from(c)|(u16::from(color)<<8));}
+//! Kernel graphics/input device primitives. Layout lives in the fixed Ring-3 client.
+use crate::{input,out};
+use core::arch::asm;
+const W:usize=640;
+const H:usize=480;
+static mut BANK:u16=0xffff;
+fn reg(index:u16,value:u16){unsafe{
+    asm!("out dx, ax",in("dx")0x1ceu16,in("ax")index,options(nomem,nostack,preserves_flags));
+    asm!("out dx, ax",in("dx")0x1cfu16,in("ax")value,options(nomem,nostack,preserves_flags));
+}}
+fn get(index:u16)->u16{unsafe{
+    asm!("out dx, ax",in("dx")0x1ceu16,in("ax")index,options(nomem,nostack,preserves_flags));
+    let v:u16;asm!("in ax, dx",in("dx")0x1cfu16,out("ax")v,options(nomem,nostack,preserves_flags));v
+}}
+pub fn init()->bool{
+    if !(0xb0c0..=0xb0c5).contains(&get(0)){return false;}
+    reg(4,0);reg(1,W as u16);reg(2,H as u16);reg(3,8);reg(4,1);
+    if get(1)!=W as u16||get(2)!=H as u16||get(3)!=8{return false;}
+    let palette=[[5,8,13],[10,15,23],[16,23,33],[43,52,63],[22,44,62],[15,50,39],[57,38,13],[55,20,20]];
+    unsafe{out(0x3c8,0);for rgb in palette{for c in rgb{out(0x3c9,c);}}}
+    true
+}
+fn span(mut offset:usize,mut len:usize,color:u8){
+    while len>0{
+        let bank=(offset>>16) as u16;
+        let within=offset&0xffff;
+        let count=len.min(65536-within);
+        unsafe{
+            if core::ptr::addr_of!(BANK).read()!=bank{
+                reg(5,bank);core::ptr::addr_of_mut!(BANK).write(bank);
+            }
+            for i in 0..count{(0xa0000 as *mut u8).add(within+i).write_volatile(color);}
+        }
+        offset+=count;len-=count;
     }
 }
-fn text(x:usize,y:usize,s:&str,color:u8){for (i,b) in s.bytes().enumerate(){put(x+i,y,b,color);}}
-fn fill(x:usize,y:usize,w:usize,h:usize,color:u8){for j in y..(y+h).min(25){for i in x..(x+w).min(80){put(i,j,b' ',color);}}}
-fn number(x:usize,y:usize,mut v:u64,color:u8){
+pub fn rect(x:usize,y:usize,w:usize,h:usize,color:u8)->bool{
+    if color>7||w==0||h==0||x>=W||y>=H||w>W-x||h>H-y{return false;}
+    for row in y..y+h{span(row*W+x,w,color);}
+    true
+}
+fn glyph(c:u8)->[u8;7]{
+    match c{
+        b'0'=>[14,17,19,21,25,17,14],
+        b'1'=>[4,12,4,4,4,4,14],
+        b'2'=>[14,17,1,2,4,8,31],
+        b'3'=>[30,1,1,14,1,1,30],
+        b'4'=>[2,6,10,18,31,2,2],
+        b'5'=>[31,16,16,30,1,1,30],
+        b'6'=>[14,16,16,30,17,17,14],
+        b'7'=>[31,1,2,4,8,8,8],
+        b'8'=>[14,17,17,14,17,17,14],
+        b'9'=>[14,17,17,15,1,1,14],
+        b'A'=>[14,17,17,31,17,17,17],
+        b'B'=>[30,17,17,30,17,17,30],
+        b'C'=>[15,16,16,16,16,16,15],
+        b'D'=>[30,17,17,17,17,17,30],
+        b'E'=>[31,16,16,30,16,16,31],
+        b'F'=>[31,16,16,30,16,16,16],
+        b'G'=>[15,16,16,23,17,17,15],
+        b'H'=>[17,17,17,31,17,17,17],
+        b'I'=>[31,4,4,4,4,4,31],
+        b'J'=>[7,2,2,2,18,18,12],
+        b'K'=>[17,18,20,24,20,18,17],
+        b'L'=>[16,16,16,16,16,16,31],
+        b'M'=>[17,27,21,21,17,17,17],
+        b'N'=>[17,25,21,19,17,17,17],
+        b'O'=>[14,17,17,17,17,17,14],
+        b'P'=>[30,17,17,30,16,16,16],
+        b'Q'=>[14,17,17,17,21,18,13],
+        b'R'=>[30,17,17,30,20,18,17],
+        b'S'=>[15,16,16,14,1,1,30],
+        b'T'=>[31,4,4,4,4,4,4],
+        b'U'=>[17,17,17,17,17,17,14],
+        b'V'=>[17,17,17,17,17,10,4],
+        b'W'=>[17,17,17,21,21,27,17],
+        b'X'=>[17,17,10,4,10,17,17],
+        b'Y'=>[17,17,10,4,4,4,4],
+        b'Z'=>[31,1,2,4,8,16,31],
+        b'-'=>[0,0,0,31,0,0,0],
+        b'+'=>[0,4,4,31,4,4,0],
+        b':'=>[0,4,4,0,4,4,0],
+        b'/'=>[1,1,2,4,8,16,16],
+        b'['=>[14,8,8,8,8,8,14],
+        b']'=>[14,2,2,2,2,2,14],
+        b'>'=>[16,8,4,2,4,8,16],
+        _=>[0;7]
+    }
+}
+pub fn text(x:usize,y:usize,bytes:&[u8],color:u8)->bool{
+    if color>7||x>=W||y>H-14||bytes.len()>64||bytes.len()*12>W-x{return false;}
+    for (i,&c) in bytes.iter().enumerate(){
+        let g=glyph(c);
+        for (j,bits) in g.iter().enumerate(){
+            for k in 0..5{if bits&(1<<(4-k))!=0{let _=rect(x+i*12+k*2,y+j*2,2,2,color);}}
+        }
+    }
+    true
+}
+pub fn number(x:usize,y:usize,mut v:u64,color:u8)->bool{
     let mut b=[b'0';20];let mut i=b.len();
     loop{i-=1;b[i]=b'0'+(v%10) as u8;v/=10;if v==0{break;}}
-    for (j,&c) in b[i..].iter().enumerate(){put(x+j,y,c,color);}
-}
-pub fn draw(state:State,draft:u64,preview:Option<(u64,u64)>,status:u64){
-    unsafe{out(0x3d4,0x0a);out(0x3d5,0x20);}
-    fill(0,0,80,25,BG);fill(0,0,80,2,BAR);
-    text(2,0,"MBOS NATIVE   /   MODEL WORKSPACE",BAR);
-    text(2,1,"ONE SOURCE OF TRUTH     |     LOCAL OFFLINE SESSION",ACCENT);
-    fill(1,3,22,19,CARD);
-    text(3,4,"OBJECTS",CARD);text(3,6,"> budget",CARD);
-    text(3,8,"  report [LIVE]",CARD);text(3,10,"  contract [PINNED]",CARD);
-    text(3,14,"AUTHORITY",CARD);text(3,16," Task 1: READ/WRITE",CARD);
-    text(25,3,"BUDGET  /  EUR",ACCENT);
-    text(25,5,"Current value:",BG);number(43,5,state.value,BAR);
-    text(25,6,"Revision:",BG);number(43,6,state.revision,BAR);
-    text(25,8,"RELATIONSHIPS",ACCENT);
-    text(25,10,"Report   [LIVE]     EUR",BG);number(51,10,state.value,BAR);
-    text(25,11,"Contract [PINNED]   EUR",BG);number(51,11,state.initial,BAR);
-    text(25,12,"Pinned revision 1",BG);
-    text(25,14,"EDIT / IMPACT PREVIEW",ACCENT);
-    text(25,15,"Draft EUR:",BG);number(43,15,draft,BAR);
-    if let Some((base,value))=preview{
-        fill(24,16,55,5,WARN);
-        text(25,16,"REVIEW REQUIRED - no change committed",WARN);
-        text(25,17,"Report becomes EUR",WARN);number(46,17,value,WARN);
-        text(25,18,"Contract unchanged EUR",WARN);number(51,18,state.initial,WARN);
-        text(25,19,"Based on revision",WARN);number(46,19,base,WARN);
-    }else{text(25,17,"Press P to review impact before committing.",BG);}
-    let message=match status{1=>"COMMITTED - journal flushed and read back",2=>"PREVIEW REQUIRED / STALE / INVALID",3=>"CANCELLED - journal unchanged",_=>"READY"};
-    text(2,22,message,ACCENT);
-    fill(0,23,80,2,BAR);
-    text(1,23,"+/- 1000   P Preview   Enter Commit   Esc Cancel   Q Exit",BAR);
-    text(1,24,"Model data is never written directly by the application.",BAR);
+    text(x,y,&b[i..],color)
 }
 // PS/2 translated set-1 scancodes. No IRQ delivery; fixed single-task profile.
 pub fn key()->u64{
@@ -56,6 +109,6 @@ pub fn key()->u64{
         if status&1==0{core::hint::spin_loop();continue;}
         let code=unsafe{input(0x60)};
         if status&0x20!=0||code&0x80!=0{continue;}
-        match code{0x0d|0x4e=>return 1,0x0c|0x4a=>return 2,0x19=>return 3,0x1c=>return 4,0x01=>return 5,0x10=>return 6,_=>{}}
+        match code{0x0d|0x4e=>return 1,0x0c|0x4a=>return 2,0x19=>return 3,0x1c=>return 4,0x01=>return 5,0x10=>return 6,0x0f=>return 7,0x23=>return 8,_=>{}}
     }
 }

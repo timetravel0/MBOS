@@ -37,6 +37,8 @@ static mut DRAFT:u64=0;
 static mut PREVIEW:Option<(u64,u64)>=None;
 #[cfg(feature="workspace")]
 static mut STATUS:u64=0;
+#[cfg(feature="workspace")]
+static mut PENDING_KEY:Option<u64>=None;
 
 static mut TASK:u32=1;
 static mut GENERATION:u64=1;
@@ -80,7 +82,7 @@ pub fn run()->!{
         asm!("lidt [{}]",in(reg)&ptr,options(readonly,nostack,preserves_flags));
         core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
         #[cfg(feature="workspace")]
-        {addr_of_mut!(DRAFT).write(state.value);enter_workspace()}
+        {if !crate::workspace::init(){line(format_args!("MBOS VBE INIT FAILED"));out(0xf4,0x11);halt();}addr_of_mut!(DRAFT).write(state.value);enter_workspace()}
         #[cfg(not(feature="workspace"))]
         enter_user()
     }
@@ -93,7 +95,7 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         let generation=addr_of!(GENERATION).read();
         let state=addr_of!(STATE).read();
         #[cfg(feature="workspace")]
-        if (16..=18).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
+        if (16..=23).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
         // In the workspace profile, old test-only mutation/switch calls are denied.
         #[cfg(feature="workspace")]
         if matches!(op,2..=6){return u64::MAX;}
@@ -152,9 +154,34 @@ extern "C" fn rust_bad_fault()->!{line(format_args!("MBOS GENERAL PROTECTION FAU
 fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State,generation:u64)->u64{
     if task!=1||!allowed(task,1,1,generation){return u64::MAX;}
     unsafe{
-        if op==17{return crate::workspace::key();}
+        if op==17{
+            let event=crate::workspace::key();addr_of_mut!(PENDING_KEY).write(Some(event));return event;
+        }
+        if op==19{
+            return match arg{0=>state.value,1=>state.initial,2=>state.revision,3=>addr_of!(DRAFT).read(),4=>u64::from(addr_of!(PREVIEW).read().is_some()),5=>addr_of!(STATUS).read(),_=>u64::MAX};
+        }
+        if op==20{
+            if arg>>43!=0{return u64::MAX;}
+            let ok=crate::workspace::rect((arg&1023) as usize,((arg>>10)&1023) as usize,((arg>>20)&1023) as usize,((arg>>30)&1023) as usize,((arg>>40)&7) as u8);
+            return if ok{0}else{u64::MAX};
+        }
+        if op==21||op==22{
+            if handle>>23!=0{return u64::MAX;}
+            let x=(handle&1023) as usize;let y=((handle>>10)&1023) as usize;let color=((handle>>20)&7) as u8;
+            let ok=if op==22{crate::workspace::number(x,y,arg,color)}else{
+                if !(0x200000..0x201000).contains(&arg){return u64::MAX;}
+                let limit=(0x201000-arg).min(65) as usize;
+                let b=core::slice::from_raw_parts(arg as *const u8,limit);
+                let Some(n)=b.iter().position(|&v|v==0) else{return u64::MAX;};
+                crate::workspace::text(x,y,&b[..n],color)
+            };
+            return if ok{0}else{u64::MAX};
+        }
+        if op==23{return crate::journal::historical(state,arg).unwrap_or(u64::MAX);}
         if op==18{
             if !allowed(task,handle,2,generation){return u64::MAX;}
+            if addr_of!(PENDING_KEY).read()!=Some(arg){return u64::MAX;}
+            addr_of_mut!(PENDING_KEY).write(None);
             let draft=addr_of!(DRAFT).read();
             match arg{
                 1|2=>{
@@ -191,7 +218,6 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             }
         }
         let current=addr_of!(STATE).read();
-        crate::workspace::draw(current,addr_of!(DRAFT).read(),addr_of!(PREVIEW).read(),addr_of!(STATUS).read());
         if op==16{line(format_args!("MBOS WORKSPACE READY revision={} live={} pinned={}",current.revision,current.value,current.initial));}
         0
     }

@@ -43,3 +43,16 @@ compositor, independent desktop applications or semantic parity. No mouse,
 scheduler, user-controlled arbitrary text, authentication or network.
 The GUI fixture uses QMP keyboard events, screenshot nonblank check and
 reboot persistence, with no credentials.
+
+## Pixel workspace
+
+The same workspace profile now requests QEMU std VGA banked VBE 640x480x8.
+The fixed Ring-3 program composes the layout using bounded rectangle, text
+and number primitives. The kernel owns the device, validates coordinates,
+colors and read-only text pointers and exposes authorized budget fields and
+historical journal values. Tab cycles budget/report/contract/history; H opens
+history; +/- selects a revision there. Only Budget permits edits. An input
+command must consume a matching pending PS/2 event; review remains bound to
+exact revision/value. The display client is still trusted built-in code, not
+an independent compositor or trusted confirmation UI against malicious apps.
+No generalized ontology or arbitrary object creation yet. No new Rust crates.

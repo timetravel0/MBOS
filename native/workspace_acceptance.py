@@ -33,9 +33,13 @@ def session(base,disk,rev,value,edit):
                 shot=base/f"workspace-{rev}.ppm"
                 cmd("screendump",{"filename":str(shot)})
                 raw=shot.read_bytes()
-                assert raw.startswith(b"P6") and len(raw)>10000
+                assert raw.startswith(b"P6\n640 480\n255\n"),raw[:80]
+                assert len(raw)==len(b"P6\n640 480\n255\n")+640*480*3
                 # Nonblank framebuffer; serial/keyboard assertions verify behavior.
                 assert len(set(raw[100:]))>2
+                key("tab");cmd("screendump",{"filename":str(shot)})
+                assert shot.read_bytes()!=raw
+                key("tab");key("h");key("equal");key("tab")
                 if edit:
                     key("equal");key("ret");wait("MBOS WORKSPACE COMMIT DENIED")
                     key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
@@ -48,7 +52,7 @@ def session(base,disk,rev,value,edit):
                     key("esc");key("equal");key("p")
                     wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
                     key("ret");wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000")
-                key("q");wait("MBOS WORKSPACE EXIT")
+                key("h");key("equal");key("q");wait("MBOS WORKSPACE EXIT")
             assert p.wait(timeout=10)==33
         finally:
             if p.poll() is None:p.kill();p.wait()
