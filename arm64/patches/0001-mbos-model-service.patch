@@ -919,6 +919,22 @@ index 00d11ba..c73e2cc 100644
              Ok(code) => println!("init: {} exited with {}", prog, code),
              Err(e) => println!("init: cannot run {}: {:?}", prog, e),
          }
+diff --git a/user/tests/src/t_data.rs b/user/tests/src/t_data.rs
+index d262605..062f414 100644
+--- a/user/tests/src/t_data.rs
++++ b/user/tests/src/t_data.rs
+@@ -488,7 +488,10 @@ fn hostile() {
+     check_eq!(raw(nr::FILE_SET_TIMES, [rh, 0, 0, 0, 0, 0]), err(E::ACCESS));
+     // Unused numbers of the range (the secret store's calls follow FILE_SET_TIMES).
+     check_eq!(nr::SECRET_READ, nr::FILE_SET_TIMES + 1);
+-    for n in [nr::SECRET_REMOVE + 1, nr::FS_LAST] {
++    // MBOS patch: MODEL_STORE_OPEN takes the number after the secret store's calls.
++    check_eq!(nr::MODEL_STORE_OPEN, nr::SECRET_REMOVE + 1);
++    check_eq!(raw(nr::MODEL_STORE_OPEN, [0; 6]), err(E::BAD_HANDLE));
++    for n in [nr::MODEL_STORE_OPEN + 1, nr::FS_LAST] {
+         check_eq!(raw(n, [0; 6]), err(E::NOSYS));
+     }
+     for n in [nr::SECRET_READ, nr::SECRET_WRITE, nr::SECRET_REMOVE] {
 diff --git a/xtask/Cargo.toml b/xtask/Cargo.toml
 index b9ebe2e..00b7e8a 100644
 --- a/xtask/Cargo.toml

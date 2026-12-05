@@ -90,7 +90,12 @@ pub fn replay(bytes: &[u8]) -> Result<Replay, Corrupt> {
             offset: off as u64,
             error,
         };
+        // A zero header is an append whose header never reached the disk, but only if what
+        // follows fits in that one append; zeroes in the middle of the journal are damage.
         if rest[..HEADER].iter().all(|&b| b == 0) {
+            if rest.len() > HEADER + MAX_BODY {
+                return Err(corrupt(Error::Malformed));
+            }
             torn(&mut r);
             break;
         }
@@ -169,6 +174,29 @@ mod tests {
         );
         assert_eq!(r.store.get(1).unwrap().latest().text, "v4");
         assert_eq!(replay(&[]).unwrap().records, 0);
+    }
+
+    #[test]
+    fn a_zeroed_header_before_more_than_one_append_is_damage() {
+        let big = "x".repeat(crate::MAX_TEXT);
+        let mut j = Vec::new();
+        let mut head = [0; 32];
+        let mut first = 0;
+        for i in 0..3u64 {
+            let change = if i == 0 {
+                Change::Create { id: 1, name: "Big".into(), text: big.clone() }
+            } else {
+                Change::Revise { id: 1, base: i, text: big.clone(), restored_from: 0 }
+            };
+            let (f, d) = frame(&head, &Record { principal: 1, change });
+            head = d;
+            j.extend(f);
+            if i == 0 {
+                first = j.len();
+            }
+        }
+        j[first..first + HEADER].fill(0);
+        assert_eq!(replay(&j).err().map(|c| c.offset), Some(first as u64));
     }
 
     #[test]

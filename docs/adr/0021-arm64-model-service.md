@@ -55,6 +55,30 @@ Status: accepted (arm64-native). Context: [ARM64_INTEGRATION](../ARM64_INTEGRATI
 
 ## Consequences and limits
 
+Independent review of the first increment (findings fixed): the service serves at most
+`WAIT_MANY_MAX - 1` channels, 16 per principal, and only channels carrying
+`READ | WRITE | WAIT`; a failed wait stops it instead of spinning; write access belongs
+to each channel (a later bind of the same principal does not change it); revocation
+closes the principal's channels; a zeroed frame header is a torn tail only when what
+follows fits in one append, otherwise the journal is damaged; an append whose undo also
+failed is reported as "outcome unknown" and the service refuses further requests.
+
+Open findings, accepted for this slice and tracked for the next:
+
+- Replies are charged to modeld's 4 MiB channel budget. A granted app that sends requests
+  without reading the replies can exhaust it, and replies to other clients then fail
+  (their channels are closed). Per-connection flow control needs a queue-depth signal or a
+  per-reply credit in the protocol.
+- No byte or revision quota: a granted app can grow the journal until memory or disk runs
+  out (replay at start needs the whole journal in memory).
+- Authorization is principal-wide: any `model` app (and any process it moves its channel
+  to) reads and writes every document of the desktop user. Per-object policy objects are
+  later work.
+- An app with the `process` capability (System Monitor) can terminate modeld, which init
+  does not restart.
+- A journal planted on the disk while an unpatched kernel ran is accepted (its chain has no
+  key; see the last item below).
+
 - Grants are asserted by the launcher per app (`apps.conf` capability), held in the
   service's memory, not yet a policy object in the journal. Principals are numbers.
 - An app can move (not copy) its client channel to a child; that child then acts as

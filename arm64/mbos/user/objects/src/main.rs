@@ -458,15 +458,9 @@ impl Explorer {
             .unwrap_or_default();
         if let Some((id, rev)) = changes.last() {
             println!("objects: object {} now at revision {}", id, rev);
-            let keep = self.id;
-            let follow = self.rev == self.latest;
-            self.reload(ui, None);
-            if follow
-                && keep.is_some()
-                && let Some(i) = ui.selected(self.list)
-            {
-                self.show(ui, i, true);
-            }
+            // Showing the newest revision: follow to the new one; else keep the one shown.
+            let follow = self.id.filter(|_| self.rev == self.latest);
+            self.reload(ui, follow);
         }
     }
 }

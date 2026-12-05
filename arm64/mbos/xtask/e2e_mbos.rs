@@ -134,11 +134,13 @@ fn focus(s: &mut Session, id: &str) -> Result<(), String> {
     let all = windows(s);
     let w = all.iter().find(|w| w.id == id).ok_or("window gone")?;
     let c = w.content;
-    for fy in [6, 5, 7, 4, 8, 3, 9] {
-        for fx in [5, 2, 8, 1, 9] {
-            let (x, y) = (c.x + c.w * fx / 10, c.y + c.h * fy / 10);
+    for y in (c.y + 40..c.y + c.h - 8).step_by(8) {
+        for x in (c.x + 4..c.x + c.w - 4).step_by(8) {
             if !all.iter().any(|o| o.id != id && o.frame.contains(x, y)) {
-                return click(s, x, y);
+                click(s, x, y)?;
+                // The raise is logged once the window list settles.
+                sleep(700);
+                return Ok(());
             }
         }
     }
@@ -180,6 +182,14 @@ fn wait(s: &mut Session, r: &mut Report, text: &str) -> bool {
     ok.is_ok()
 }
 
+/// Waits for every line of `texts`, in any order, printed after `mark`.
+fn wait_all(s: &mut Session, r: &mut Report, mark: usize, texts: &[&str]) {
+    for t in texts {
+        s.rewind(mark);
+        wait(s, r, t);
+    }
+}
+
 fn disk(out: &Path) -> PathBuf {
     out.join("mbos.img")
 }
@@ -212,7 +222,11 @@ fn finish(s: Session, out: &Path, name: &str, bad: &mut usize) {
 }
 
 fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
+    // modeld starts before the desktop: search the whole log.
+    let ready = s.position();
+    s.rewind(0);
     wait(s, r, "modeld: ready, 0 records");
+    s.rewind(ready);
     evidence(s, r, "mbos-01-desktop", out)?;
     // 2. Object Explorer from the launcher.
     launch(s, "docu")?;
@@ -231,10 +245,19 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     let a = new_window(s, "Editor", &[&ex.id])?;
     // 5-6. Edit and save through the service.
     s.type_text(A_TEXT)?;
+    let mark = s.position();
     s.chord(&["ctrl", "s"])?;
-    wait(s, r, "editor: saved object 1 as revision 2");
-    // 9. The explorer follows (a change notice, no copy).
-    wait(s, r, "objects: object 1 now at revision 2");
+    // 9. The explorer follows (a change notice, no copy), in either order.
+    wait_all(
+        s,
+        r,
+        mark,
+        &[
+            "editor: saved object 1 as revision 2",
+            "objects: object 1 now at revision 2",
+            "objects: showing object 1 revision 2 of 2",
+        ],
+    );
     evidence(s, r, "mbos-03-saved-rev2", out)?;
     // 8. A second process on the same object: Editor B from the explorer.
     focus(s, &ex.id)?;
@@ -252,9 +275,17 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     s.chord(&["ctrl", "end"])?;
     s.type_text(A_LATE)?;
     focus(s, &b.id)?;
+    let mark = s.position();
     s.chord(&["ctrl", "s"])?;
-    wait(s, r, "editor: saved object 1 as revision 3");
-    wait(s, r, "objects: object 1 now at revision 3");
+    wait_all(
+        s,
+        r,
+        mark,
+        &[
+            "editor: saved object 1 as revision 3",
+            "objects: object 1 now at revision 3",
+        ],
+    );
     sleep(800);
     evidence(s, r, "mbos-04-two-editors", out)?;
     // 10. A's save is stale: refused, nothing overwritten.
@@ -287,7 +318,10 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
 
 fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
     // 12-13. After the reboot: the same document and history.
+    let ready = s.position();
+    s.rewind(0);
     wait(s, r, "modeld: ready, 3 records, 1 objects");
+    s.rewind(ready);
     launch(s, "docu")?;
     wait(s, r, &format!("objects: 1 documents: {NAME} (rev 3)"));
     wait(s, r, "objects: showing object 1 revision 3 of 3");

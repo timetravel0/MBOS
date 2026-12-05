@@ -25,7 +25,7 @@ use mbos_model::journal::{self, Digest};
 use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo};
 use mbos_model::store::{Change, Record, Store};
 use mbos_model::{Edit, Error, Session, authorized, next_revision, resource};
-use vibe_rt::abi::{obj, rights, signals};
+use vibe_rt::abi::{limits, obj, rights, signals};
 use vibe_rt::channel::Channel;
 use vibe_rt::fs::File;
 use vibe_rt::handle::{wait_item, wait_many};
@@ -34,18 +34,33 @@ use vibe_rt::{Handle, println};
 
 vibe_rt::entry!(main);
 
-/// Most client channels served at once; a bind beyond is closed at once.
-const MAX_CLIENTS: usize = 64;
+/// Most client channels served at once (one wait item each, plus the control channel); a
+/// bind or delegation beyond is refused.
+const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - 1;
+/// Most channels of one principal, so one app cannot take every slot.
+const MAX_PER_PRINCIPAL: usize = 16;
+/// Rights a bound channel needs to be served (a channel without `WAIT` would make every
+/// `wait_many` fail).
+const SERVED: u32 = rights::READ | rights::WRITE | rights::WAIT;
 
+/// A principal's grant state: live until revoked; revocation bumps the generation.
 struct Grants {
-    read: bool,
-    write: bool,
+    live: bool,
     generation: u64,
+}
+
+/// Who sent a request: the channel's session and the access it was bound (or delegated) with.
+/// Write access belongs to the channel, so a later read-only bind of the same principal does
+/// not take it from (nor give it to) other channels.
+#[derive(Clone, Copy)]
+struct Who {
+    session: Session,
+    write: bool,
 }
 
 struct Conn {
     ch: Channel,
-    session: Session,
+    who: Who,
 }
 
 struct Service {
@@ -108,15 +123,17 @@ impl Service {
         s
     }
 
-    fn may(&self, session: Session, id: u64, op: Operation) -> bool {
+    fn may(&self, who: Who, id: u64, op: Operation) -> bool {
+        let session = who.session;
         let Some(g) = self.grants.get(&session.principal) else {
             return false;
         };
-        let granted = match op {
-            Operation::Read => g.read,
-            Operation::Write => g.write,
-            Operation::Propose => false,
-        };
+        let granted = g.live
+            && match op {
+                Operation::Read => true,
+                Operation::Write => who.write,
+                Operation::Propose => false,
+            };
         let name = resource(id);
         let name = core::str::from_utf8(&name).unwrap_or("");
         granted
@@ -135,8 +152,9 @@ impl Service {
     }
 
     /// The grant `next_revision` checks writes against (empty when not granted).
-    fn write_check(&self, session: Session, edit: Edit<'_>, current: u64) -> Result<u64, Error> {
-        if !self.may(session, edit.id, Operation::Write) {
+    fn write_check(&self, who: Who, edit: Edit<'_>, current: u64) -> Result<u64, Error> {
+        let session = who.session;
+        if !self.may(who, edit.id, Operation::Write) {
             return Err(Error::Denied);
         }
         let g = &self.grants[&session.principal];
@@ -168,7 +186,14 @@ impl Service {
             {
                 self.failed = true;
             }
-            println!("modeld: append failed; nothing committed");
+            if self.failed {
+                // The frame may be on disk and replay after a restart.
+                println!(
+                    "modeld: append failed and could not be undone; outcome unknown, refusing requests"
+                );
+            } else {
+                println!("modeld: append failed; nothing committed");
+            }
             return Err(Error::Unavailable);
         }
         self.end += bytes.len() as u64;
@@ -176,7 +201,7 @@ impl Service {
         self.store.apply(rec)
     }
 
-    fn handle(&mut self, s: Session, req: Request) -> Result<Reply, Error> {
+    fn handle(&mut self, s: Who, req: Request) -> Result<Reply, Error> {
         if self.failed {
             return Err(Error::Unavailable);
         }
@@ -245,7 +270,7 @@ impl Service {
                     0,
                 )?;
                 let (id, rev) = self.commit(Record {
-                    principal: s.principal,
+                    principal: s.session.principal,
                     change: Change::Create { id, name, text },
                 })?;
                 Ok(Reply::Committed { id, rev })
@@ -262,7 +287,7 @@ impl Service {
                     current,
                 )?;
                 let (id, rev) = self.commit(Record {
-                    principal: s.principal,
+                    principal: s.session.principal,
                     change: Change::Revise {
                         id,
                         base,
@@ -297,7 +322,7 @@ impl Service {
                     restored_from: rev,
                 };
                 let (id, rev) = self.commit(Record {
-                    principal: s.principal,
+                    principal: s.session.principal,
                     change,
                 })?;
                 Ok(Reply::Committed { id, rev })
@@ -307,7 +332,7 @@ impl Service {
 
     /// The current revision of `id`, after checking `s` may write it (so a refusal does not
     /// reveal whether the object exists).
-    fn current(&self, s: Session, id: u64) -> Result<u64, Error> {
+    fn current(&self, s: Who, id: u64) -> Result<u64, Error> {
         if !self.may(s, id, Operation::Write) {
             return Err(Error::Denied);
         }
@@ -323,57 +348,69 @@ impl Service {
                 let Some(h) = handles.pop() else { return };
                 let is_channel = h
                     .info()
-                    .is_ok_and(|i| i.obj_type == obj::CHANNEL && i.rights & rights::READ != 0);
-                if !is_channel || conns.len() >= MAX_CLIENTS {
+                    .is_ok_and(|i| i.obj_type == obj::CHANNEL && i.rights & SERVED == SERVED);
+                if !is_channel || room(conns, principal).is_err() {
                     println!("modeld: bind for principal {} refused", principal);
                     return;
                 }
                 let g = self.grants.entry(principal).or_insert(Grants {
-                    read: false,
-                    write: false,
+                    live: false,
                     generation: 1,
                 });
-                (g.read, g.write) = (true, write);
+                g.live = true;
                 conns.push(Conn {
                     ch: Channel::from_handle(h),
-                    session: Session {
-                        principal,
-                        generation: g.generation,
+                    who: Who {
+                        session: Session {
+                            principal,
+                            generation: g.generation,
+                        },
+                        write,
                     },
                 });
             }
             Control::Revoke { principal } => {
                 if let Some(g) = self.grants.get_mut(&principal) {
-                    (g.read, g.write) = (false, false);
+                    g.live = false;
                     g.generation += 1;
                 }
+                // Its channels can never be served again: free their slots now.
+                conns.retain(|c| c.who.session.principal != principal);
                 println!("modeld: principal {} revoked", principal);
             }
         }
     }
 }
 
-/// A new channel bound to the same principal and grant generation as `s`.
-fn delegate(svc: &Service, s: Session, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
+/// Whether one more channel of `principal` may be served.
+fn room(conns: &[Conn], principal: u32) -> Result<(), Error> {
+    let mine = conns
+        .iter()
+        .filter(|c| c.who.session.principal == principal)
+        .count();
+    if conns.len() >= MAX_CLIENTS || mine >= MAX_PER_PRINCIPAL {
+        return Err(Error::Exhausted);
+    }
+    Ok(())
+}
+
+/// A new channel bound to the same principal, grant generation and access as `who`.
+fn delegate(svc: &Service, who: Who, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
+    let s = who.session;
     let live = svc
         .grants
         .get(&s.principal)
-        .is_some_and(|g| g.read && g.generation == s.generation);
+        .is_some_and(|g| g.live && g.generation == s.generation);
     if !live {
         return Err(Error::Denied);
     }
-    if conns.len() >= MAX_CLIENTS {
-        return Err(Error::Exhausted);
-    }
+    room(conns, s.principal)?;
     let (client, server) = Channel::create().map_err(|_| Error::Exhausted)?;
     let h = client
         .into_handle()
         .duplicate(mbos_client::CLIENT_RIGHTS)
         .map_err(|_| Error::Exhausted)?;
-    conns.push(Conn {
-        ch: server,
-        session: s,
-    });
+    conns.push(Conn { ch: server, who });
     Ok(h)
 }
 
@@ -405,8 +442,11 @@ fn main() {
         for c in &conns {
             items.push(wait_item(&c.ch, signals::READABLE | signals::PEER_CLOSED));
         }
-        if wait_many(&mut items, None).is_err() {
-            continue;
+        if let Err(e) = wait_many(&mut items, None) {
+            // Every item is a channel checked to carry WAIT: this is a broken invariant.
+            // Stop rather than spin; clients see PEER_CLOSED.
+            println!("modeld: wait failed ({:?}); stopping", e);
+            return;
         }
         let mut buf = Vec::new();
         let mut hs = Vec::new();
@@ -424,11 +464,11 @@ fn main() {
                     closed.push(i);
                     continue;
                 }
-                let session = conns[i].session;
+                let who = conns[i].who;
                 if let Ok((seq, Request::Delegate)) = Request::decode(&buf)
                     && hs.is_empty()
                 {
-                    let reply = delegate(&svc, session, &mut conns);
+                    let reply = delegate(&svc, who, &mut conns);
                     let (bytes, mut out) = match reply {
                         Ok(h) => (Reply::Session.encode(seq), alloc::vec![h]),
                         Err(e) => (Reply::Failed(e).encode(seq), Vec::new()),
@@ -440,7 +480,7 @@ fn main() {
                 }
                 let (seq, reply, changed) = match Request::decode(&buf) {
                     // A client never sends handles; any it does are closed with `hs`.
-                    Ok((seq, req)) if hs.is_empty() => match svc.handle(session, req) {
+                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req) {
                         Ok(r @ Reply::Committed { id, rev }) => (seq, r, Some((id, rev))),
                         Ok(r) => (seq, r, None),
                         Err(e) => (seq, Reply::Failed(e), None),
@@ -458,7 +498,7 @@ fn main() {
                 if let Some((id, rev)) = changed {
                     let notice = Reply::Changed { id, rev }.encode(0);
                     for (j, c) in conns.iter().enumerate() {
-                        if j != i && svc.may(c.session, id, Operation::Read) {
+                        if j != i && svc.may(c.who, id, Operation::Read) {
                             let _ = c.ch.write(&notice, &mut Vec::new());
                         }
                     }

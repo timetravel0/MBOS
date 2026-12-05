@@ -37,6 +37,7 @@ vibe_rt::entry!(main);
 const USER: u32 = 1000;
 const READER: u32 = 2000;
 const REVOKED: u32 = 3000;
+const QUOTA: u32 = 4000;
 const NAME: &str = "Meeting notes";
 
 struct T {
@@ -56,6 +57,11 @@ impl T {
 
 fn denied(r: &Result<Reply, Failure>) -> bool {
     *r == Err(Failure::Service(E::Denied))
+}
+
+/// Refused, or the service closed the channel (a revoked principal's channels are dropped).
+fn cut(r: &Result<Reply, Failure>) -> bool {
+    denied(r) || matches!(r, Err(Failure::Transport(_)))
 }
 
 fn doc(c: &mut Client, id: u64, rev: u64) -> Option<(u64, String)> {
@@ -384,22 +390,48 @@ fn first(t: &mut T, ctl: &Control) {
     let end = Instant::now() + Duration::from_secs(5);
     let mut gone = false;
     while !gone && Instant::now() < end {
-        gone = denied(&x.call(&Request::Read { id, rev: 0 }));
+        gone = cut(&x.call(&Request::Read { id, rev: 0 }));
     }
-    t.check(gone, "revoked principal refused on its next request");
+    t.check(gone, "revoked principal's channel refused or closed");
     let mut y = Client::from_handle(ctl.bind(REVOKED, false).unwrap());
     t.check(
         doc(&mut y, id, 0).is_some(),
         "re-granted principal reads on a new channel",
     );
     t.check(
-        denied(&x.call(&Request::Read { id, rev: 0 })),
+        cut(&x.call(&Request::Read { id, rev: 0 })),
         "revoked channel stays refused",
     );
     t.check(
-        matches!(x.delegate(), Err(Failure::Service(E::Denied))),
+        matches!(
+            x.delegate(),
+            Err(Failure::Service(E::Denied) | Failure::Transport(_))
+        ),
         "revoked channel cannot delegate",
     );
+
+    // One principal cannot take every slot of the service.
+    let mut q = Client::from_handle(ctl.bind(QUOTA, false).unwrap());
+    let mut extra = Vec::new();
+    let mut refused = false;
+    for _ in 0..32 {
+        match q.delegate() {
+            Ok(h) => extra.push(h),
+            Err(f) => {
+                refused = matches!(f, Failure::Service(E::Exhausted));
+                break;
+            }
+        }
+    }
+    t.check(
+        refused && extra.len() == 15,
+        "per-principal channel quota (16) enforced",
+    );
+    t.check(
+        doc(&mut y, id, 0).is_some(),
+        "another principal is still served at the quota",
+    );
+    drop(extra);
 
     malformed(t, ctl.bind(USER, true).unwrap());
 }
