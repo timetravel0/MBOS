@@ -170,7 +170,7 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             let x=(handle&1023) as usize;let y=((handle>>10)&1023) as usize;let color=((handle>>20)&7) as u8;
             let ok=if op==22{crate::workspace::number(x,y,arg,color)}else{
                 if !(0x200000..0x202000).contains(&arg){return u64::MAX;}
-                let limit=(0x201000-arg).min(65) as usize;
+                let limit=(0x202000-arg).min(65) as usize;
                 let b=core::slice::from_raw_parts(arg as *const u8,limit);
                 let Some(n)=b.iter().position(|&v|v==0) else{return u64::MAX;};
                 crate::workspace::text(x,y,&b[..n],color)

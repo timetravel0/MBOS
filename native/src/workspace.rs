@@ -107,14 +107,15 @@ pub fn number(x:usize,y:usize,mut v:u64,color:u8)->bool{
 // projection/history inspector), focus and close/minimize in trusted UI state.
 // Window positions are transient, not model facts.
 #[derive(Clone,Copy)]
-pub struct Window{pub x:u16,pub y:u16,pub visible:bool}
-static mut WINDOWS:[Window;2]=[Window{x:12,y:66,visible:true},Window{x:198,y:66,visible:true}];
+pub struct Window{pub x:u16,pub y:u16,pub w:u16,pub h:u16,pub visible:bool}
+static mut WINDOWS:[Window;2]=[Window{x:12,y:66,w:172,h:354,visible:true},Window{x:198,y:66,w:430,h:354,visible:true}];
 static mut FOCUS:usize=1;
 static mut VIEW:u64=0;
 static mut MOUSE_X:i32=320;
 static mut MOUSE_Y:i32=240;
 static mut BUTTON:bool=false;
-static mut DRAG:Option<(usize,i32,i32)>=None;
+static mut DRAG:Option<(usize,i32,i32,bool)>=None;
+static mut RESTORE:[Option<Window>;2]=[None,None];
 static mut PACKET:[u8;3]=[0;3];
 static mut PACKET_N:usize=0;
 static mut SAVED:[u8;144]=[0;144];
@@ -135,10 +136,12 @@ fn aux(c:u8)->bool{
 }
 fn mouse_init()->bool{
     // Disable keyboard and auxiliary IRQs (polling only); enable both clocks.
+    if !command(0xad)||!command(0xa7){return false;}
+    for _ in 0..64{if unsafe{input(0x64)}&1==0{break;}unsafe{let _=input(0x60);}}
     if !command(0xa8)||!command(0x20)||!obf(){return false;}
     let config=unsafe{input(0x60)};
     if !command(0x60)||!data(config&!0x23){return false;}
-    if !aux(0xf6)||!aux(0xf4){return false;}
+    if !aux(0xf6)||!aux(0xf4)||!command(0xae){return false;}
     crate::line(format_args!("MBOS PS2 MOUSE READY"));true
 }
 fn pixel(x:usize,y:usize)->u8{
@@ -179,7 +182,7 @@ pub fn window(n:usize)->u64{
     if n>1{return u64::MAX;}
     unsafe{
         let a=core::ptr::addr_of!(WINDOWS).cast::<Window>().add(n).read();
-        u64::from(a.x)|(u64::from(a.y)<<10)|(u64::from(a.visible)<<20)|(u64::from(core::ptr::addr_of!(FOCUS).read()==n)<<21)
+        u64::from(a.x)|(u64::from(a.y)<<10)|(u64::from(a.visible)<<20)|(u64::from(core::ptr::addr_of!(FOCUS).read()==n)<<21)|(u64::from(a.w)<<22)|(u64::from(a.h)<<32)
     }
 }
 pub fn focus()->u64{unsafe{core::ptr::addr_of!(FOCUS).read() as u64}}
@@ -199,12 +202,18 @@ fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
         let windows=core::ptr::addr_of_mut!(WINDOWS).cast::<Window>();
         if !down{core::ptr::addr_of_mut!(DRAG).write(None);}
         if down{
-            if let Some((n,ox,oy))=core::ptr::addr_of!(DRAG).read(){
+            if let Some((n,ox,oy,resize))=core::ptr::addr_of!(DRAG).read(){
                 let mut w=windows.add(n).read();
-                w.x=(x-ox).clamp(0,640-WIDTHS[n]) as u16;
-                w.y=(y-oy).clamp(52,454-HEIGHTS[n]) as u16;
+                if resize{
+                    w.w=(x-i32::from(w.x)+ox).clamp(WIDTHS[n],640-i32::from(w.x)) as u16;
+                    w.h=(y-i32::from(w.y)+oy).clamp(HEIGHTS[n],454-i32::from(w.y)) as u16;
+                }else{
+                    w.x=(x-ox).clamp(0,640-i32::from(w.w)) as u16;
+                    w.y=(y-oy).clamp(52,454-i32::from(w.h)) as u16;
+                }
                 windows.add(n).write(w);
-                crate::line(format_args!("MBOS WINDOW MOVE id={n} x={} y={}",w.x,w.y));
+                if resize{crate::line(format_args!("MBOS WINDOW RESIZE id={n} w={} h={}",w.w,w.h));}
+                else{crate::line(format_args!("MBOS WINDOW MOVE id={n} x={} y={}",w.x,w.y));}
                 return Some(9);
             }
         }
@@ -219,11 +228,28 @@ fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
             for n in [top,1-top]{
                 let mut w=windows.add(n).read();
                 let rx=x-i32::from(w.x);let ry=y-i32::from(w.y);
-                if !w.visible||rx<0||ry<0||rx>=WIDTHS[n]||ry>=HEIGHTS[n]{continue;}
+                if !w.visible||rx<0||ry<0||rx>=i32::from(w.w)||ry>=i32::from(w.h){continue;}
                 core::ptr::addr_of_mut!(FOCUS).write(n);
+                let restore=core::ptr::addr_of_mut!(RESTORE).cast::<Option<Window>>().add(n);
                 if ry<24{
-                    if rx>=WIDTHS[n]-24{w.visible=false;windows.add(n).write(w);crate::line(format_args!("MBOS WINDOW CLOSE id={n}"));}
-                    else{core::ptr::addr_of_mut!(DRAG).write(Some((n,rx,ry)));}
+                    if rx>=i32::from(w.w)-24{
+                        w.visible=false;windows.add(n).write(w);
+                        crate::line(format_args!("MBOS WINDOW CLOSE id={n}"));
+                    }else if rx>=i32::from(w.w)-48{
+                        if let Some(old)=restore.read(){
+                            windows.add(n).write(old);restore.write(None);
+                            crate::line(format_args!("MBOS WINDOW UNMAXIMIZE id={n}"));
+                        }else{
+                            restore.write(Some(w));windows.add(n).write(Window{x:0,y:52,w:640,h:402,visible:true});
+                            crate::line(format_args!("MBOS WINDOW MAXIMIZE id={n}"));
+                        }
+                    }else if restore.read().is_none(){
+                        core::ptr::addr_of_mut!(DRAG).write(Some((n,rx,ry,false)));
+                    }
+                    return Some(9);
+                }
+                if restore.read().is_none()&&rx>=i32::from(w.w)-12&&ry>=i32::from(w.h)-12{
+                    core::ptr::addr_of_mut!(DRAG).write(Some((n,i32::from(w.w)-rx,i32::from(w.h)-ry,true)));
                     return Some(9);
                 }
                 if n==0{
@@ -234,6 +260,9 @@ fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
                             crate::line(format_args!("MBOS MOUSE VIEW {i}"));return Some(10+i as u64);
                         }
                     }
+                }else if core::ptr::addr_of!(VIEW).read()==3&&ry>=316&&ry<342{
+                    if (10..65).contains(&rx){return Some(2);}
+                    if (70..125).contains(&rx){return Some(1);}
                 }else if core::ptr::addr_of!(VIEW).read()==0&&ry>=316&&ry<342{
                     // Button positions are the client ABI. Hit testing is against
                     // actual focused visible geometry, not a user-provided action.

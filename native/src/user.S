@@ -286,12 +286,11 @@ left_window:
     int 0x80
     test rax,0x100000
     jz left_done
+    mov r15,rax
     mov r14,rax
     and r14d,0xfffff
-    rect 0,0,172,354,1
-    rect 0,0,172,24,4
+    call window_frame
     label 8,5,3,s_objects
-    label 150,5,3,s_close
     rect 8,42,156,28,2
     label 16,49,3,s_budget
     rect 8,76,156,28,2
@@ -310,12 +309,11 @@ right_window:
     int 0x80
     test rax,0x100000
     jz right_done
+    mov r15,rax
     mov r14,rax
     and r14d,0xfffff
-    rect 0,0,430,354,1
-    rect 0,0,430,24,4
+    call window_frame
     label 10,5,3,s_inspector
-    label 408,5,3,s_close
     cmp r12,0
     je budget_view
     cmp r12,1
@@ -383,6 +381,10 @@ history_panel:
     int 0x80
     label 12,116,3,s_current
     label 12,180,3,s_history_help
+    rect 10,316,55,26,2
+    label 31,322,3,s_minus
+    rect 70,316,55,26,2
+    label 91,322,3,s_plus
 status_line:
     mov esi,5
     mov eax,19
@@ -419,6 +421,64 @@ buttons:
     label 354,322,3,s_cancel
 right_done:
     ret
+# Shared window chrome. r15 carries geometry; r14 is packed origin.
+window_frame:
+    mov rsi,r15
+    shr rsi,22
+    and esi,0xfffff
+    shl rsi,20
+    add rsi,r14
+    movabs rax,(1<<40)
+    or rsi,rax
+    mov eax,20
+    int 0x80
+    mov rsi,r15
+    shr rsi,22
+    and esi,1023
+    shl rsi,20
+    add rsi,r14
+    movabs rax,((24<<30)|(4<<40))
+    or rsi,rax
+    mov eax,20
+    int 0x80
+    # Close and maximize glyphs aligned with right edge.
+    mov rdi,r15
+    shr rdi,22
+    and edi,1023
+    sub edi,22
+    add edi,r14d
+    add edi,((5<<10)|(3<<20))
+    lea rsi,[rip+s_close]
+    mov eax,21
+    int 0x80
+    mov rdi,r15
+    shr rdi,22
+    and edi,1023
+    sub edi,46
+    add edi,r14d
+    # ADD (not OR) for the y-coordinate, since origin is nonzero.
+    add edi,((5<<10)|(3<<20))
+    lea rsi,[rip+s_max]
+    mov eax,21
+    int 0x80
+    # Visible resize grip, bottom-right corner.
+    mov rsi,r15
+    shr rsi,22
+    and esi,1023
+    sub esi,10
+    mov rax,r15
+    shr rax,32
+    and eax,1023
+    sub eax,10
+    shl rax,10
+    add rsi,rax
+    add rsi,r14
+    movabs rax,((8<<20)|(8<<30)|(3<<40))
+    or rsi,rax
+    mov eax,20
+    int 0x80
+    ret
+s_max: .asciz "+"
 s_title: .asciz "MBOS / MODEL DESKTOP"
 s_sub: .asciz "ONE SOURCE OF TRUTH / OFFLINE"
 s_objects: .asciz "OBJECTS"

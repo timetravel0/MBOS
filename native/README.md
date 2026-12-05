@@ -69,3 +69,11 @@ injects relative mouse events and checks selection, drag, close/restore and
 review-gated mouse commit. This is not a general-purpose multi-application
 window server, resize/maximize, arbitrary app isolation, or a trusted desktop
 against hostile clients. User code mapping expands to two RX pages only.
+
+Window controls now include shared dynamic chrome, maximize/restore and
+bottom-right resize grips. Minimum sizes preserve all existing controls;
+windows can enlarge to the available desktop. The history panel has clickable
+previous/next buttons. Content remains fixed at its minimum layout, with extra
+space rather than responsive reflow. This is still a fixed two-window client,
+not a generic independent application compositor. The test suite extends the
+mouse scenario to maximize, restore and resize.

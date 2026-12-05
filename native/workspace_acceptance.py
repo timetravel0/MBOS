@@ -54,6 +54,14 @@ def session(base,disk,rev,value,edit):
                     # Select report from object window then budget.
                     click(80,154);wait("MBOS MOUSE VIEW 1")
                     click(80,120);wait("MBOS MOUSE VIEW 0")
+                    # Maximize and restore inspector with the titlebar control.
+                    click(590,76);wait("MBOS WINDOW MAXIMIZE id=1")
+                    click(600,62);wait("MBOS WINDOW UNMAXIMIZE id=1")
+                    # Enlarge inspector vertically by 20 pixels, then shrink back.
+                    move(623,415);button(True);move(623,435);button(False)
+                    wait("MBOS WINDOW RESIZE id=1 w=430 h=374")
+                    move(623,435);button(True);move(623,415);button(False)
+                    wait("MBOS WINDOW RESIZE id=1 w=430 h=354")
                     # Drag inspector title 18px left, 16px down.
                     move(300,76);button(True);move(282,92);button(False)
                     wait("MBOS WINDOW MOVE id=1 x=180 y=82")
