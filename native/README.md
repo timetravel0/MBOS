@@ -1,7 +1,7 @@
 # MBOS Native
 
-Independent x86-64 GRUB Multiboot2 / Rust no_std experiment. Build with Rust
-stable, grub-pc-bin, grub-common, mtools, xorriso and QEMU:
+Independent x86-64 GRUB/Rust no_std experiment with QEMU pc IDE storage.
+Build on Linux with Rust stable, grub-pc-bin, grub-common, mtools, xorriso, QEMU.
 
 ```sh
 rustup target add x86_64-unknown-none
@@ -9,15 +9,15 @@ bash native/build.sh
 python3 native/acceptance.py
 ```
 
-The boot fixture checks the original RAM budget demonstration and a fixed
-ring-3 program using an interrupt-gate syscall. The CPU enforces supervisor
-memory denial; code is read-only and stack non-executable. A TSS provides a
-privileged trap stack. Only the exact expected page fault is resumed.
-The ring-3 demo has its own temporary scalar value, not the existing model
-service. No process scheduler, dynamic loader, multiple address spaces,
-durable journal, handle table, real IPC or general exception recovery.
-Kernel identity mapping is not W^X; other vectors are not fully handled.
-Do not run arbitrary code. QEMU exit 33 is expected on successful fixture.
-No copied upstream source. The roadmap is authoritative.
-
-The fixed probe now switches between two sequential ring-3 contexts, with a remapped private stack, kernel-owned static handles, generation change and one-message mailbox. It checks wrong-owner/read-only denial and an unmapped stack address. This is not a scheduler, full independent address spaces, arbitrary-code sandbox or general IPC. FPU context switching and durable storage are not implemented.
+The fixture creates a disposable disk, boots twice and corrupts a record to
+check fail-closed recovery. Fixed ring-3 tasks run sequentially with distinct
+stack frames, static kernel-owned handles and a single-message mailbox.
+A fixed 64-sector append-only budget journal uses CRC, explicit cache flush
+and readback before updating memory. The journal is not the Linux ASOT
+format, not authenticated and not proven power-loss atomic. A torn nonempty
+record causes refusal, not automatic repair. No arbitrary code, scheduler,
+full independent address spaces, dynamic handles, general IPC or GUI.
+Do not load untrusted programs. QEMU exit 33 means fixture success; 35 means
+journal failure. Manual run uses target/native-data.img (1 MiB); only use
+a dedicated image. No Linux kernel or copied upstream source.
+The roadmap is authoritative.

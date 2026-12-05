@@ -26,9 +26,9 @@ struct Idtr{limit:u16,base:u64}
 struct Gate{low:u16,selector:u16,ist:u8,flags:u8,mid:u16,high:u32,zero:u32}
 const EMPTY:Gate=Gate{low:0,selector:0,ist:0,flags:0,mid:0,high:0,zero:0};
 static mut IDT:[Gate;256]=[EMPTY;256];
-static mut VALUE:u64=50000;
+static mut STATE:crate::journal::State=crate::journal::State{revision:0,value:0,initial:0};
 static mut FAULT:bool=false;
-static mut UPDATED:bool=false;
+
 static mut TASK:u32=1;
 static mut GENERATION:u64=1;
 static mut MAILBOX:Option<u64>=None;
@@ -50,7 +50,10 @@ fn gate(handler:usize,flags:u8)->Gate{
     Gate{low:handler as u16,selector:8,ist:0,flags,mid:(handler>>16) as u16,high:(handler>>32) as u32,zero:0}
 }
 pub fn run()->!{
+    let state=crate::journal::recover().expect("journal recovery failed");
+    line(format_args!("MBOS JOURNAL RECOVERED revision={} budget={} pinned={}",state.revision,state.value,state.initial));
     unsafe{
+        addr_of_mut!(STATE).write(state);
         let t=addr_of_mut!(TSS.0).cast::<u8>();
         let stack=addr_of_mut!(TRAP_STACK.0) as u64+16384;
         write_unaligned(t.add(4).cast::<u64>(),stack);
@@ -76,10 +79,14 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         if frame.add(1).read()&3!=3{halt();}
         let task=addr_of!(TASK).read();
         let generation=addr_of!(GENERATION).read();
+        let state=addr_of!(STATE).read();
         match op{
-            1 if allowed(task,handle,op,generation)=>addr_of!(VALUE).read(),
-            2 if allowed(task,handle,op,generation)&&!addr_of!(UPDATED).read()&&arg==60000=>{
-                addr_of_mut!(VALUE).write(arg);addr_of_mut!(UPDATED).write(true);0
+            1 if allowed(task,handle,op,generation)=>state.value,
+            2 if allowed(task,handle,op,generation)&&state.revision==1&&arg==60000=>{
+                match crate::journal::append(state,1,arg,task as u64){
+                    Ok(next)=>{addr_of_mut!(STATE).write(next);line(format_args!("MBOS JOURNAL COMMITTED revision={}",next.revision));0}
+                    Err(())=>{line(format_args!("MBOS JOURNAL WRITE FAILED"));out(0xf4,0x11);halt()}
+                }
             }
             4 if allowed(task,handle,op,generation)&&addr_of!(MAILBOX).read().is_none()=>{
                 addr_of_mut!(MAILBOX).write(Some(arg));0
@@ -87,7 +94,7 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
             5 if allowed(task,handle,op,generation)=>{
                 let value=addr_of!(MAILBOX).read();addr_of_mut!(MAILBOX).write(None);value.unwrap_or(u64::MAX)
             }
-            3 if task==1&&addr_of!(FAULT).read()&&addr_of!(UPDATED).read()=>{
+            3 if task==1&&addr_of!(FAULT).read()&&state.revision==2&&state.value==60000=>{
                 addr_of_mut!(user_stack_pt).write_volatile(0x8000000000401007);
                 asm!("invlpg [{}]",in(reg)0x400000usize,options(nostack,preserves_flags));
                 core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
@@ -96,8 +103,9 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
                 frame.add(2).write(2);frame.add(3).write(0x401000);
                 line(format_args!("MBOS RING3 MODEL SYSCALL PASS"));u64::MAX-1
             }
-            6 if task==2&&addr_of!(SECOND_FAULT).read()&&addr_of!(MAILBOX).read().is_none()&&addr_of!(VALUE).read()==60000=>{
+            6 if task==2&&addr_of!(SECOND_FAULT).read()&&addr_of!(MAILBOX).read().is_none()&&state.value==60000=>{
                 line(format_args!("MBOS HANDLE + MAILBOX + PRIVATE STACK PASS"));
+                line(format_args!("LIVE budget={} PINNED contract={} revision={}",state.value,state.initial,state.revision));
                 out(0xf4,0x10);halt()
             }
             255=>{line(format_args!("MBOS USER PROBE FAIL task={task}"));halt()}

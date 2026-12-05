@@ -83,6 +83,8 @@ user_entry:
     mov eax,1
     mov edi,1
     int 0x80
+    cmp rax,60000
+    je already_updated
     cmp rax,50000
     jne user_fail
     mov eax,2
@@ -91,6 +93,7 @@ user_entry:
     int 0x80
     test rax,rax
     jne user_fail
+already_updated:
     mov eax,1
     mov edi,1
     int 0x80
