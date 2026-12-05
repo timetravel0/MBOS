@@ -129,19 +129,21 @@ fn click(s: &mut Session, x: i32, y: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// Points of window `w` no other window covers: its title bar first (clicking there only
-/// focuses and raises), then its content.
+/// Points of window `w` that no window above it covers (the compositor lists windows bottom
+/// to top), away from the resize borders: its title bar first (a click there only focuses
+/// and raises), then its content.
 fn uncovered(all: &[Win], w: &Win) -> Vec<(i32, i32)> {
     let (f, c) = (w.frame, w.content);
-    let title = (f.y + 6..c.y - 6)
+    let above: Vec<&Win> = all.iter().skip_while(|o| o.id != w.id).skip(1).collect();
+    let title = (f.y + 10..c.y - 8)
         .step_by(6)
-        .flat_map(|y| (f.x + 48..f.x + f.w - 150).step_by(12).map(move |x| (x, y)));
-    let body = (c.y + 40..c.y + c.h - 8)
+        .flat_map(|y| (f.x + 60..f.x + f.w - 150).step_by(12).map(move |x| (x, y)));
+    let body = (c.y + 40..c.y + c.h - 24)
         .step_by(8)
-        .flat_map(|y| (c.x + 4..c.x + c.w - 4).step_by(8).map(move |x| (x, y)));
+        .flat_map(|y| (c.x + 24..c.x + c.w - 24).step_by(8).map(move |x| (x, y)));
     title
         .chain(body)
-        .filter(|&(x, y)| !all.iter().any(|o| o.id != w.id && o.frame.contains(x, y)))
+        .filter(|&(x, y)| !above.iter().any(|o| o.frame.contains(x, y)))
         .collect()
 }
 
