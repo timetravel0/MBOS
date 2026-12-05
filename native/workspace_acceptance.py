@@ -83,6 +83,11 @@ def session(base,disk,rev,value,edit):
                     key("esc");key("equal");key("p")
                     wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
                     click(470,410);wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000")
+                    click(410,323)
+                    for k in ("7","2","5","0","1","backspace","0","ret"):key(k)
+                    wait("MBOS WORKSPACE DRAFT INPUT 72500")
+                    click(365,410);wait("MBOS WORKSPACE PREVIEW base=2 draft=72500")
+                    click(470,410);wait("MBOS WORKSPACE COMMITTED revision=3 live=72500 pinned=50000")
                 key("h");key("equal");key("q");wait("MBOS WORKSPACE EXIT")
             assert p.wait(timeout=10)==33
         finally:
@@ -91,5 +96,5 @@ def session(base,disk,rev,value,edit):
 with tempfile.TemporaryDirectory() as d:
     base=pathlib.Path(d);disk=base/"workspace.img"
     session(base,disk,1,50000,True)
-    session(base,disk,2,51000,False)
+    session(base,disk,3,72500,False)
 print("MBOS NATIVE WORKSPACE KEYBOARD + REVIEW + PERSISTENCE PASS")

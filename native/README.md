@@ -77,3 +77,14 @@ previous/next buttons. Content remains fixed at its minimum layout, with extra
 space rather than responsive reflow. This is still a fixed two-window client,
 not a generic independent application compositor. The test suite extends the
 mouse scenario to maximize, restore and resize.
+
+## Shared controls and numeric editing
+
+The built-in client shares Button and NumberField drawing macros in addition
+ to shared window chrome. Click the draft field to enter a new amount using
+ digits and Backspace; Enter ends editing, Escape resets the draft. Review and
+ Commit remain separate explicit actions. Input is bounded to 999,999,999 EUR,
+ and the kernel consumes a matching physical input event for each edit.
+ This is a numeric field, not a general Unicode text editor or a standalone
+ toolkit library. The mouse fixture enters 72500, corrects a digit and commits
+ through the review flow, then verifies recovery.

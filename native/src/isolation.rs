@@ -158,7 +158,7 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             let event=crate::workspace::key();addr_of_mut!(PENDING_KEY).write(Some(event));return event;
         }
         if op==19{
-            return match arg{0=>state.value,1=>state.initial,2=>state.revision,3=>addr_of!(DRAFT).read(),4=>u64::from(addr_of!(PREVIEW).read().is_some()),5=>addr_of!(STATUS).read(),_=>u64::MAX};
+            return match arg{0=>state.value,1=>state.initial,2=>state.revision,3=>addr_of!(DRAFT).read(),4=>u64::from(addr_of!(PREVIEW).read().is_some()),5=>addr_of!(STATUS).read(),6=>u64::from(crate::workspace::editing()),_=>u64::MAX};
         }
         if op==20{
             if arg>>43!=0{return u64::MAX;}
@@ -188,6 +188,15 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
             addr_of_mut!(PENDING_KEY).write(None);
             let draft=addr_of!(DRAFT).read();
             match arg{
+                14=>{addr_of_mut!(PREVIEW).write(None);addr_of_mut!(STATUS).write(0);addr_of_mut!(DRAFT).write(0);}
+                30..=39=>{
+                    if !crate::workspace::editing(){return u64::MAX;}
+                    let next=draft.saturating_mul(10).saturating_add(arg-30);
+                    if next>999_999_999{addr_of_mut!(STATUS).write(2);}else{addr_of_mut!(DRAFT).write(next);addr_of_mut!(STATUS).write(0);}
+                    addr_of_mut!(PREVIEW).write(None);
+                }
+                40=>{if !crate::workspace::editing(){return u64::MAX;}addr_of_mut!(DRAFT).write(draft/10);addr_of_mut!(PREVIEW).write(None);}
+                41=>{crate::workspace::stop_edit();line(format_args!("MBOS WORKSPACE DRAFT INPUT {}",draft));}
                 1|2=>{
                     let next=if arg==1{draft.saturating_add(1000).min(999_999_000)}else{draft.saturating_sub(1000)};
                     addr_of_mut!(DRAFT).write(next);
@@ -216,7 +225,7 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
                         line(format_args!("MBOS WORKSPACE COMMIT DENIED"));
                     }
                 }
-                5=>{addr_of_mut!(DRAFT).write(state.value);addr_of_mut!(PREVIEW).write(None);addr_of_mut!(STATUS).write(3);}
+                5=>{crate::workspace::stop_edit();addr_of_mut!(DRAFT).write(state.value);addr_of_mut!(PREVIEW).write(None);addr_of_mut!(STATUS).write(3);}
                 6=>{line(format_args!("MBOS WORKSPACE EXIT"));out(0xf4,0x10);halt()}
                 _=>return u64::MAX
             }

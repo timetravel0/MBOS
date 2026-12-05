@@ -111,6 +111,7 @@ pub struct Window{pub x:u16,pub y:u16,pub w:u16,pub h:u16,pub visible:bool}
 static mut WINDOWS:[Window;2]=[Window{x:12,y:66,w:172,h:354,visible:true},Window{x:198,y:66,w:430,h:354,visible:true}];
 static mut FOCUS:usize=1;
 static mut VIEW:u64=0;
+static mut EDITING:bool=false;
 static mut MOUSE_X:i32=320;
 static mut MOUSE_Y:i32=240;
 static mut BUTTON:bool=false;
@@ -186,7 +187,9 @@ pub fn window(n:usize)->u64{
     }
 }
 pub fn focus()->u64{unsafe{core::ptr::addr_of!(FOCUS).read() as u64}}
-pub fn view(v:u64){if v<4{unsafe{core::ptr::addr_of_mut!(VIEW).write(v);}}}
+pub fn view(v:u64){if v<4{unsafe{core::ptr::addr_of_mut!(VIEW).write(v);if v!=0{core::ptr::addr_of_mut!(EDITING).write(false);}}}}
+pub fn editing()->bool{unsafe{core::ptr::addr_of!(EDITING).read()}}
+pub fn stop_edit(){unsafe{core::ptr::addr_of_mut!(EDITING).write(false);}}
 fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
     hide_cursor();
     unsafe{
@@ -218,6 +221,7 @@ fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
             }
         }
         if down&&!was{
+            core::ptr::addr_of_mut!(EDITING).write(false);
             // Desktop taskbar buttons restore minimized windows.
             if y>=454{
                 let n=if x<170{0}else if x<350{1}else{show_cursor();return None;};
@@ -260,6 +264,9 @@ fn mouse_packet(a:u8,b:u8,c:u8)->Option<u64>{
                             crate::line(format_args!("MBOS MOUSE VIEW {i}"));return Some(10+i as u64);
                         }
                     }
+                }else if core::ptr::addr_of!(VIEW).read()==0&&ry>=230&&ry<256&&rx>=180&&rx<414{
+                    core::ptr::addr_of_mut!(EDITING).write(true);
+                    return Some(14);
                 }else if core::ptr::addr_of!(VIEW).read()==3&&ry>=316&&ry<342{
                     if (10..65).contains(&rx){return Some(2);}
                     if (70..125).contains(&rx){return Some(1);}
@@ -296,6 +303,10 @@ pub fn key()->u64{
             continue;
         }
         if code&0x80!=0{continue;}
+        if editing(){
+            let event=match code{0x02..=0x0a=>30+u64::from(code-1),0x0b=>30,0x0e=>40,0x1c=>41,0x01=>5,_=>continue};
+            hide_cursor();return event;
+        }
         let event=match code{0x0d|0x4e=>1,0x0c|0x4a=>2,0x19=>3,0x1c=>4,0x01=>5,0x10=>6,0x0f=>7,0x23=>8,_=>continue};
         hide_cursor();return event;
     }

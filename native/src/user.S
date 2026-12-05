@@ -183,6 +183,16 @@ user_fail:
     mov eax,22
     int 0x80
 .endm
+
+.macro button x,y,w,c,s
+    rect \x,\y,\w,26,\c
+    label (\x+5),(\y+6),3,\s
+.endm
+.macro numberfield x,y,w,n
+    rect \x,\y,\w,26,2
+    field (\x+10),(\y+6),3,\n
+.endm
+
 .global workspace_entry
 workspace_entry:
     xor r12d,r12d
@@ -193,6 +203,13 @@ workspace_entry:
 workspace_loop:
     mov eax,17
     int 0x80
+    cmp rax,14
+    je send_event
+    cmp rax,30
+    jb window_event
+    cmp rax,41
+    jbe send_event
+window_event:
     cmp rax,9
     je redraw
     cmp rax,10
@@ -335,7 +352,14 @@ budget_view:
     field 230,168,3,1
     label 12,212,4,s_edit
     label 12,236,3,s_draft
-    field 192,236,3,3
+    numberfield 180,230,234,3
+    mov esi,6
+    mov eax,19
+    int 0x80
+    test rax,rax
+    jz draft_not_focused
+    rect 180,254,234,2,4
+draft_not_focused:
     mov esi,4
     mov eax,19
     int 0x80
@@ -343,8 +367,8 @@ budget_view:
     jz status_line
     rect 8,260,414,42,6
     label 16,266,0,s_review
-    label 16,284,0,s_pin
-    field 230,284,0,1
+    label 16,284,0,s_live
+    field 230,284,0,3
     jmp buttons
 report_view:
     label 12,40,4,s_report_head
@@ -413,12 +437,9 @@ buttons:
     label 31,322,3,s_minus
     rect 70,316,55,26,2
     label 91,322,3,s_plus
-    rect 130,316,115,26,4
-    label 143,322,3,s_preview
-    rect 250,316,95,26,5
-    label 261,322,3,s_commit
-    rect 350,316,70,26,2
-    label 354,322,3,s_cancel
+    button 130,316,115,4,s_preview
+    button 250,316,95,5,s_commit
+    button 350,316,70,2,s_cancel
 right_done:
     ret
 # Shared window chrome. r15 carries geometry; r14 is packed origin.
