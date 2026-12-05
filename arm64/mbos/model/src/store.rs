@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
-use crate::{Error, MAX_NAME, MAX_TEXT, semantic::{self, Properties}};
+use crate::{Error, MAX_NAME, MAX_TEXT, semantic::{self, Properties, Reference}, schema::{self, Schema}};
 
 /// One journal record: who changed what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub enum Change {
     Set { id: u64, field: Field },
     /// Replace the typed properties in a new immutable revision.
     Properties { id: u64, base: u64, properties: Properties },
+    DefineSchema { id: u64, base: u64, schema: Schema },
+    BindSchema { id: u64, base: u64, binding: Reference, properties: Properties },
 }
 
 /// An object attribute other than its text.
@@ -82,6 +84,8 @@ const CREATE: u8 = 1;
 const REVISE: u8 = 2;
 const SET: u8 = 3;
 const PROPERTIES: u8 = 4;
+const DEFINE_SCHEMA: u8 = 5;
+const BIND_SCHEMA: u8 = 6;
 
 impl Record {
     pub fn encode(&self) -> Vec<u8> {
@@ -100,6 +104,16 @@ impl Record {
                 .u64(*base)
                 .u64(*restored_from)
                 .str(text),
+            Change::DefineSchema { id, base, schema } => {
+                w.u8(DEFINE_SCHEMA).u64(*id).u64(*base);
+                schema::encode(schema, &mut w);
+                &mut w
+            }
+            Change::BindSchema { id, base, binding, properties } => {
+                w.u8(BIND_SCHEMA).u64(*id).u64(*base).u64(binding.id).u64(binding.revision);
+                semantic::encode(properties, &mut w);
+                &mut w
+            }
             Change::Properties { id, base, properties } => {
                 w.u8(PROPERTIES).u64(*id).u64(*base);
                 semantic::encode(properties, &mut w);
@@ -132,6 +146,8 @@ impl Record {
                     text: r.str(MAX_TEXT)?,
                 }
             }
+            DEFINE_SCHEMA => Change::DefineSchema { id: r.u64()?, base: r.u64()?, schema: schema::decode(&mut r)? },
+            BIND_SCHEMA => Change::BindSchema { id: r.u64()?, base: r.u64()?, binding: Reference { id: r.u64()?, revision: r.u64()? }, properties: semantic::decode(&mut r)? },
             PROPERTIES => Change::Properties { id: r.u64()?, base: r.u64()?, properties: semantic::decode(&mut r)? },
             SET => Change::Set {
                 id: r.u64()?,
@@ -150,6 +166,8 @@ pub struct Revision {
     pub restored_from: u64,
     pub text: String,
     pub properties: Properties,
+    pub schema: Option<Schema>,
+    pub binding: Option<Reference>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,14 +245,32 @@ impl Store {
                 if text.len() > MAX_TEXT || base.checked_add(1).is_none() {
                     return Err(Error::Malformed);
                 }
-                if *restored_from != 0 && o.at(*restored_from).is_none_or(|r| r.text != *text) {
+                if *restored_from != 0 && o.at(*restored_from).is_none_or(|r| r.text != *text || r.schema.is_some() != o.latest().schema.is_some() || r.binding.map(|b| b.id) != o.latest().binding.map(|b| b.id)) {
                     return Err(Error::Malformed);
                 }
             }
             Change::Properties { id, base, properties } => {
                 let o = self.get(*id).ok_or(Error::NotFound)?;
                 if *base != o.revision() { return Err(Error::Conflict); }
-                semantic::validate(self, properties)?;
+                if o.latest().schema.is_some() { return Err(Error::Malformed); }
+                if let Some(binding) = o.latest().binding {
+                    schema::validate_instance(self, binding, properties)?;
+                } else { semantic::validate(self, properties)?; }
+            }
+            Change::DefineSchema { id, base, schema } => {
+                let o = self.get(*id).ok_or(Error::NotFound)?;
+                if *base != o.revision() { return Err(Error::Conflict); }
+                if o.latest().binding.is_some() || !o.latest().properties.is_empty() { return Err(Error::Malformed); }
+                schema::check(schema)?;
+            }
+            Change::BindSchema { id, base, binding, properties } => {
+                let o = self.get(*id).ok_or(Error::NotFound)?;
+                if *base != o.revision() { return Err(Error::Conflict); }
+                if o.latest().schema.is_some() || binding.id == *id ||
+                    o.latest().binding.is_some_and(|old| old.id != binding.id) {
+                    return Err(Error::Malformed);
+                }
+                schema::validate_instance(self, *binding, properties)?;
             }
             Change::Set { id, field } => {
                 self.get(*id).ok_or(Error::NotFound)?;
@@ -257,6 +293,8 @@ impl Store {
                     restored_from: 0,
                     text,
                     properties: Properties::new(),
+                    schema: None,
+                    binding: None,
                 }];
                 self.objects.insert(
                     id,
@@ -276,18 +314,28 @@ impl Store {
                 ..
             } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
-                let properties = if restored_from == 0 {
-                    o.latest().properties.clone()
-                } else {
-                    o.at(restored_from).ok_or(Error::NotFound)?.properties.clone()
-                };
-                o.revisions.push(Revision { principal, restored_from, text, properties });
+                let source = if restored_from == 0 { o.latest() } else { o.at(restored_from).ok_or(Error::NotFound)? };
+                let revision = Revision { principal, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding };
+                o.revisions.push(revision);
                 (id, o.revision())
             }
             Change::Properties { id, properties, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
-                o.revisions.push(Revision { principal, restored_from: 0, text, properties });
+                let binding = o.latest().binding;
+                o.revisions.push(Revision { principal, restored_from: 0, text, properties, schema: None, binding });
+                (id, o.revision())
+            }
+            Change::DefineSchema { id, schema, .. } => {
+                let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
+                let text = o.latest().text.clone();
+                o.revisions.push(Revision { principal, restored_from: 0, text, properties: Properties::new(), schema: Some(schema), binding: None });
+                (id, o.revision())
+            }
+            Change::BindSchema { id, binding, properties, .. } => {
+                let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
+                let text = o.latest().text.clone();
+                o.revisions.push(Revision { principal, restored_from: 0, text, properties, schema: None, binding: Some(binding) });
                 (id, o.revision())
             }
             Change::Set { id, field } => {

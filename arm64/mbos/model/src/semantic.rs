@@ -24,7 +24,7 @@ pub enum Value {
 
 pub type Properties = BTreeMap<String, Value>;
 
-fn valid_key(key: &str) -> bool {
+pub(crate) fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= MAX_KEY &&
         key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }

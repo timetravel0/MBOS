@@ -92,3 +92,10 @@ Documents, opened first by Documents.
 
 The upstream editor and files pure tests run via `bash arm64/host-app-tests.sh`,
 avoiding ARM-only syscalls on x86 Linux while retaining the actual library sources.
+
+Model core schemas: `mbos-model::schema` defines bounded declarative property rules.
+A schema is a revision of an existing object, and an instance pins a schema
+revision. BindSchema changes schema revision and properties atomically; a
+subsequent Properties record must satisfy the pinned schema. Older document
+records remain readable. This core is not yet exposed through guest IPC or UI;
+no schema administrator grants, inheritance or relation endpoint rules yet.
