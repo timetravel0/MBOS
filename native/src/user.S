@@ -144,61 +144,36 @@ user_entry:
     int 0x80
     test rax,rax
     jne user_fail
+# The same syscall assertion macro drives each typed storage fixture.
+.macro put id,kind,prev,value,result
+    mov eax,32
+    mov edi,1
+    movabs rsi,(\value | (\id<<30) | (\kind<<36) | (\prev<<38))
+    int 0x80
+    cmp rax,\result
+    jne user_fail
+.endm
+.macro get id,expected
+    mov eax,33
+    mov edi,1
+    mov esi,\id
+    int 0x80
+    movabs rdx,\expected
+    cmp rax,rdx
+.endm
 already_updated:
-    mov eax,33
-    mov edi,1
-    mov esi,4
-    int 0x80
-    cmp rax,-1
+    get 4,-1
     jne extra_present
-    # Project progress: id4 kind1, new value25.
-    mov eax,32
-    mov edi,1
-    movabs rsi,(25 | (4<<30) | (1<<36))
-    int 0x80
-    cmp rax,3
-    jne user_fail
-    # Engineering test: id5 kind2, boolean pass.
-    mov eax,32
-    mov edi,1
-    movabs rsi,(1 | (5<<30) | (2<<36))
-    int 0x80
-    cmp rax,4
-    jne user_fail
-    mov eax,32
-    mov edi,1
-    movabs rsi,(75 | (4<<30) | (1<<36) | (3<<38))
-    int 0x80
-    cmp rax,5
-    jne user_fail
+    put 4,1,0,25,3
+    put 5,2,0,1,4
+    put 4,1,3,75,5
 extra_present:
-    mov eax,33
-    mov edi,1
-    mov esi,4
-    int 0x80
-    movabs rdx,(75 | (1<<30) | (5<<32))
-    cmp rax,rdx
+    get 4,(75 | (1<<30) | (5<<32))
     jne user_fail
-    mov eax,33
-    mov edi,1
-    mov esi,5
-    int 0x80
-    movabs rdx,(1 | (2<<30) | (4<<32))
-    cmp rax,rdx
+    get 5,(1 | (2<<30) | (4<<32))
     jne user_fail
-    # Stale revision and invalid boolean must not append.
-    mov eax,32
-    mov edi,1
-    movabs rsi,(50 | (4<<30) | (1<<36) | (3<<38))
-    int 0x80
-    cmp rax,-1
-    jne user_fail
-    mov eax,32
-    mov edi,1
-    movabs rsi,(2 | (5<<30) | (2<<36) | (4<<38))
-    int 0x80
-    cmp rax,-1
-    jne user_fail
+    put 4,1,3,50,-1
+    put 5,2,4,2,-1
     mov eax,1
     mov edi,1
     int 0x80

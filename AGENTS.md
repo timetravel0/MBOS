@@ -2,8 +2,8 @@
 
 Read docs/ROADMAP.md for the sole authoritative plan and evidence; read
 docs/THREAT_MODEL.md and ADR-0012 before modifying a trust boundary.
-The purpose of MBOS is governed, model-native execution, not a clone of
-a general desktop OS.
+The purpose of MBOS is a usable model-native operating system, not a business
+application or a feature-for-feature clone of an existing OS.
 
 - One authoritative journal; derived views are replaceable.
 - One mediated resource interface; no alternate privileged write path.
@@ -31,3 +31,14 @@ a general desktop OS.
 - Never reduce readability, tests, bounds checks or trust-boundary validation
   to satisfy a line-count metric. A maintained dependency can be justified
   for security with an explicit budget review.
+
+## OS-first development
+
+- Prioritize real user workflows: create/open/edit/find/organize information,
+  launch and isolate applications, configure devices and system resources,
+  share information safely, recover and shut down.
+- Financial, project and PLM examples are semantic test fixtures only. Do not
+  implement business-domain applications or domain-specific kernel primitives.
+- Keep a mouse-first desktop with keyboard accessibility and common widgets.
+- New functionality must satisfy a concrete OS scenario in docs/OS_SCENARIOS.md,
+  with positive, negative and recovery tests and unchanged footprint guard.

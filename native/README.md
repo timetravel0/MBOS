@@ -123,3 +123,10 @@ creates and updates project progress and engineering test result, verifies
 stale/type/authority denial and reopens the exact persisted values after reboot.
 The workspace still edits only Budget via review; extra objects have no GUI or
 general user-facing write API yet. No persisted ontology or relation creation.
+
+## Product direction
+
+See ../docs/OS_SCENARIOS.md for the OS-first acceptance contract. Budget,
+project progress and engineering pass/fail are fixtures for the model engine,
+not intended desktop applications. The next user-facing slice is a persistent
+note/object explorer and editor with shared authorized object access.

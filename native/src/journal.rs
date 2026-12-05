@@ -16,10 +16,15 @@ fn encode(s:State,actor:u64,id:u64,kind:u64,previous:u64)->[u8;512]{
     for (i,n) in [(8,s.revision),(16,s.value),(24,s.initial),(32,actor),(40,id),(48,kind),(56,previous)]{b[i..i+8].copy_from_slice(&n.to_le_bytes());}
     let c=crc(&b[..508]);b[508..].copy_from_slice(&c.to_le_bytes());b
 }
-fn decode(b:&[u8;512],revision:u64,initial:u64)->Result<State,()>{
+#[inline(never)]
+fn validate(b:&[u8;512],revision:u64,initial:u64)->Result<(),()>{
     if &b[..8]!=MAGIC||num(b,8)!=revision||num(b,24)!=initial||
        crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap())||
        b[64..508].iter().any(|&x|x!=0){return Err(());}
+    Ok(())
+}
+fn decode(b:&[u8;512],revision:u64,initial:u64)->Result<State,()>{
+    validate(b,revision,initial)?;
     let value=num(b,16);
     if num(b,40)!=0{return Err(());}
     if num(b,48)!=0||num(b,56)!=0{return Err(());}
@@ -70,9 +75,8 @@ pub fn historical(state:State,revision:u64)->Result<u64,()>{
 // Additional scalar objects share the same global append-only journal.
 // Their revision is the global sequence number of their latest event.
 fn extra(b:&[u8;512],s:State)->Result<(u64,u64,u64,u64),()>{
-    if s.revision==0||&b[..8]!=MAGIC||num(b,8)!=s.revision+1||num(b,24)!=s.initial||
-       num(b,32)!=1||crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap())||
-       b[64..508].iter().any(|&x|x!=0){return Err(());}
+    if s.revision==0||num(b,32)!=1{return Err(());}
+    validate(b,s.revision+1,s.initial)?;
     Ok((num(b,40),num(b,48),num(b,56),num(b,16)))
 }
 pub fn get_extra(s:State,id:u64)->Result<Option<(u64,u64,u64)>,()>{
