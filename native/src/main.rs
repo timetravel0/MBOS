@@ -6,6 +6,7 @@ global_asm!(include_str!("boot.S"));
 #[path="../../src/capability.rs"]
 mod capability;
 mod model;
+mod isolation;
 use capability::{Grant,Operation,Request,permits};
 
 struct Serial;
@@ -43,8 +44,5 @@ extern "C" fn rust_main()->!{
     assert!(!permits(grant,Request{operation:Operation::Propose,..request},1));
     line(format_args!("LIVE budget={} PINNED contract={} revision={}",m.live(),m.pinned(),m.revision()));
     line(format_args!("MBOS NATIVE MODEL DEMO PASS"));
-    line(format_args!("NOTE: RAM-only model, simulated principals, no user mode"));
-    // QEMU debug exit for repeatable automated acceptance; otherwise halt.
-    unsafe{out(0xf4,0x10);}
-    halt()
+    isolation::run()
 }

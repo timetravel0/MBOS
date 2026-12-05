@@ -6,5 +6,12 @@ SECTIONS {
   .rodata ALIGN(4K) : { *(.rodata .rodata.*) }
   .data ALIGN(4K) : { *(.data .data.*) *(.got .got.*) }
   .bss ALIGN(4K) (NOLOAD) : { *(.bss .bss.*) *(COMMON) }
+  ASSERT(. < 0x200000, "kernel exceeds bootstrap supervisor region")
+  . = 0x200000;
+  .user_text ALIGN(4K) : { KEEP(*(.user_text)) }
+  ASSERT(SIZEOF(.user_text) <= 4096, "user code exceeds page")
+  . = 0x400000;
+  .user_stack (NOLOAD) : { KEEP(*(.user_stack)) }
+  ASSERT(SIZEOF(.user_stack) == 4096, "user stack must be one page")
   /DISCARD/ : { *(.eh_frame*) *(.comment*) }
 }
