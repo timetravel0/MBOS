@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -m) == x86_64 ]] || { echo "x86-64 Linux build host required"; exit 1; }
 KERNEL=${MBOS_KERNEL:-$(find /boot -maxdepth 1 -name 'vmlinuz-*' -type f | sort -V | tail -1)}
 [[ -r "$KERNEL" ]] || { echo "Set MBOS_KERNEL to a readable Linux kernel"; exit 1; }
-cargo build --locked --release --target x86_64-unknown-linux-musl
+cargo build --locked --release --bin mbos --target x86_64-unknown-linux-musl
 ROOT=$(mktemp -d)
 chmod 755 "$ROOT" # becomes / in the guest; mktemp makes it 0700, unusable by non-root
 trap 'rm -rf "$ROOT"' EXIT

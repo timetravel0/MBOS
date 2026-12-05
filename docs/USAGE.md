@@ -658,3 +658,7 @@ Known limitations: [Security](SECURITY.md); missing work: [ROADMAP](ROADMAP.md).
 ## Identity (ADR-0018)
 
 Every journal record names its real author in `actor`. In the secure profile this is the Linux UID authenticated by the broker (`uid:N`, root = `runtime-admin`). Writes by non-owners require a `write` grant in `runtime-policy`, and `verify`/`replay` re-check them against the policy in force at that point. Check with `cargo test --test thread policy_` and, on Linux as root, `sudo python3 tools/runtime_acceptance.py` (expects the history of `project` to show actor `uid:61001`). The development profile (CLI, web, ModelFS) uses declared identities and is not a security boundary.
+
+## Common development tasks
+
+`cargo xtask help` lists tasks. `cargo xtask build` builds the existing Linux boot bundle; `cargo xtask run` boots the secure offline profile after build. `cargo xtask check` runs Rust tests and Clippy; `cargo xtask boot-test` runs the three existing guest smoke suites. These shortcuts do not replace the complete CI acceptance matrix. See prerequisites above.

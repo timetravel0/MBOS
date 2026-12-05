@@ -106,3 +106,7 @@ or independent kernel claim. The dedicated kernel remains a parallel research tr
 portable resource/capability contracts exist; Linux support continues until runtime and security
 parity is proven. Compare against plain files plus Git and an equivalently configured Linux stack
 before claiming benefits.
+
+## Simplification direction
+
+See [upstream study](adr/0020-simplicity-and-upstream-study.md). Preserve current milestone evidence. Evaluate a narrow independent-kernel experiment in parallel with v0.5 rather than adding further Linux UI layers; architecture choice and code reuse require explicit evidence before changing the v0.6 target. No milestone status change.
