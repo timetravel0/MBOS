@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
+use crate::store::Field;
 use crate::{Error, MAX_NAME, MAX_TEXT};
 
 /// Most entries in one listing or history reply (the newest are kept).
@@ -39,6 +40,17 @@ pub enum Request {
     /// A new client channel for the same principal and grants, to hand to a program this
     /// client starts (the editor it opens a document in). Answered by [`Reply::Session`].
     Delegate,
+    /// Renames, moves to a collection, trashes or puts back: answered by `Committed` with
+    /// the (unchanged) current revision.
+    Set {
+        id: u64,
+        field: Field,
+    },
+    /// The readable objects whose name or current text contains `query` (any case),
+    /// answered by a `Listing`.
+    Search {
+        query: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +58,8 @@ pub struct Entry {
     pub id: u64,
     pub rev: u64,
     pub name: String,
+    pub collection: String,
+    pub trashed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +119,12 @@ impl Request {
             Request::Write { id, base, text } => w.u8(5).u64(*id).u64(*base).str(text),
             Request::Restore { id, base, rev } => w.u8(6).u64(*id).u64(*base).u64(*rev),
             Request::Delegate => w.u8(7),
+            Request::Set { id, field } => {
+                w.u8(8).u64(*id);
+                field.encode(&mut w);
+                &mut w
+            }
+            Request::Search { query } => w.u8(9).str(query),
         };
         w.0
     }
@@ -134,6 +154,13 @@ impl Request {
                 rev: r.u64()?,
             },
             7 => Request::Delegate,
+            8 => Request::Set {
+                id: r.u64()?,
+                field: Field::decode(&mut r)?,
+            },
+            9 => Request::Search {
+                query: r.str(MAX_NAME)?,
+            },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -152,7 +179,11 @@ impl Reply {
             Reply::Listing(v) => {
                 w.u8(1).u32(v.len() as u32);
                 for e in v {
-                    w.u64(e.id).u64(e.rev).str(&e.name);
+                    w.u64(e.id)
+                        .u64(e.rev)
+                        .str(&e.name)
+                        .str(&e.collection)
+                        .u8(e.trashed as u8);
                 }
             }
             Reply::Document {
@@ -210,6 +241,12 @@ impl Reply {
                         id: r.u64()?,
                         rev: r.u64()?,
                         name: r.str(MAX_NAME)?,
+                        collection: r.str(MAX_NAME)?,
+                        trashed: match r.u8()? {
+                            0 => false,
+                            1 => true,
+                            _ => return Err(Error::Malformed),
+                        },
                     });
                 }
                 Reply::Listing(v)
@@ -356,6 +393,21 @@ mod tests {
                 rev: 1,
             },
             Request::Delegate,
+            Request::Set {
+                id: 3,
+                field: Field::Name("Renamed".into()),
+            },
+            Request::Set {
+                id: 3,
+                field: Field::Collection(String::new()),
+            },
+            Request::Set {
+                id: 3,
+                field: Field::Trashed(true),
+            },
+            Request::Search {
+                query: "caffè".into(),
+            },
         ];
         for q in all {
             let b = q.encode(7);
@@ -384,6 +436,11 @@ mod tests {
         .encode(1);
         assert_eq!(Request::decode(&huge), Err(Error::Malformed));
         assert_eq!(Request::decode(&[1, 0, 0, 0, 99]), Err(Error::Malformed));
+        let long = Request::Search {
+            query: "q".repeat(MAX_NAME + 1),
+        }
+        .encode(1);
+        assert_eq!(Request::decode(&long), Err(Error::Malformed));
     }
 
     #[test]
@@ -392,7 +449,9 @@ mod tests {
             Reply::Listing(alloc::vec![Entry {
                 id: 1,
                 rev: 2,
-                name: "a".into()
+                name: "a".into(),
+                collection: "Work".into(),
+                trashed: true,
             }]),
             Reply::Document {
                 id: 1,

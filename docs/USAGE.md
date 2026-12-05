@@ -78,6 +78,14 @@ Create a verified backup with `mbos backup first`. Expected: MBOS BACKUP OK and 
 
 Render and verify now use a single SQLite read snapshot. The rendered manifest head identifies the snapshot of the journal (not necessarily the baseline creation event). Files are static projections, not a live filesystem. Test with `cargo test --locked --all-targets` and `python3 boot/smoke.py`.
 
+## ARM64 desktop (arm64-native)
+
+`stage=$(bash arm64/stage.sh); cd "$stage"; cargo xtask run` (add `--tcg` without Apple
+Silicon; QEMU from Homebrew or MacPorts). Open **Documents** from the launcher: it starts
+on the built-in guide, which explains creating, editing, organizing (rename, collections,
+Trash, search), history and restore, import/export and shortcuts. Details and tests:
+[arm64/README.md](../arm64/README.md).
+
 ## Model-native documents
 
 Use a fresh guest database or unique object IDs:

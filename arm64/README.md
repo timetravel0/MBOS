@@ -74,6 +74,15 @@ keeps PNG screenshots and serial logs in `target/e2e/`:
 5. After a reboot the document and its history are there. Click an older revision in the
    history list to see it; "Restore this revision" (Ctrl+R) asks first, then adds it as a
    new revision. Nothing is deleted.
+6. Organize: F2 renames, the Collection field (Ctrl+M) files a document under a label, the
+   place menu (Ctrl+L) shows All documents, each collection or the Trash; Ctrl+D moves to
+   the Trash and back. Search (Ctrl+F) matches names and current text. Import (Ctrl+I) makes
+   a document of a UTF-8 text file (titled by its first line); Export (Ctrl+E) writes the
+   current text to a file. None of this changes a document's identity or history.
+
+On the first start the service adds the built-in guide (collection "Guida",
+`arm64/mbos/assets/share/mbos/guide/`): seven documents that teach the desktop and
+Documents, opened first by Documents.
 
 The upstream editor and files pure tests run via `bash arm64/host-app-tests.sh`,
 avoiding ARM-only syscalls on x86 Linux while retaining the actual library sources.

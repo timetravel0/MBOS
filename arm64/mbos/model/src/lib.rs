@@ -23,6 +23,9 @@ use capability::{Grant, Operation, Request, permits};
 pub const MAX_TEXT: usize = 32 * 1024;
 /// Largest document name (bytes of UTF-8).
 pub const MAX_NAME: usize = 128;
+/// The principal of the documents the system ships (the built-in guide); no app is bound
+/// to it.
+pub const SYSTEM: u32 = 1;
 
 /// Canonical resource name, scoped to one object, not the document type.
 pub fn resource(id: u64) -> [u8; 16] {

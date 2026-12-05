@@ -64,11 +64,16 @@ def phase(name):
     return text
 
 
+# The built-in guide: two records (create, collection) per file, added on the first start.
+guide = len(os.listdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mbos/assets/share/mbos/guide")))
 text = phase("first")
 check("modeld: ready, 0 records" in text, "first boot: empty journal")
+check(f"modeld: first start: added {guide} guide documents" in text, f"first boot: {guide} guide documents added")
 check("fs: model store opened by pid" in text, "the kernel logged the store's only opener")
 text = phase("second")
-check("modeld: ready, 5 records" in text, "second boot: 5 records replayed")
+want = 2 * guide + 10
+check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 5 revisions, 5 attribute changes)")
+check("guide documents" not in text, "second boot: the guide is not added again")
 
 journal = os.path.join(out, "journal.orig")
 check(xtask("disk", "--image", img, "get", "/.model/journal", journal).returncode == 0, "host copy of the journal")

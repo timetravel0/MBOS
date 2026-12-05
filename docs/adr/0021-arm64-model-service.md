@@ -53,6 +53,18 @@ Status: accepted (arm64-native). Context: [ARM64_INTEGRATION](../ARM64_INTEGRATI
    applied by `arm64/stage.sh` to a disposable worktree of the pinned submodule; MBOS
    crates are copied in (`arm64/mbos/`). The submodule itself stays clean and verified.
 
+7. **Organizing is attributes, not new objects.** Rename, collection (one label per
+   object) and Trash are `Change::Set` records: they keep identity and text history, the
+   last one wins, and a trashed object is only hidden from ordinary views (nothing is
+   deleted). Search is a derived answer of the service (name or current text, any case)
+   over the objects the caller may read; it scans linearly, no index is kept.
+
+8. **The built-in guide is ordinary journal content.** On the first start (empty
+   journal) modeld commits the files of `/share/mbos/guide` (system image, from
+   `arm64/mbos/assets/`) as documents of `mbos_model::SYSTEM` in the collection "Guida".
+   The files are never read again: the journal stays the only source of truth, and the
+   user may edit, trash or restore guide documents like any other.
+
 ## Consequences and limits
 
 Independent review of the first increment (findings fixed): the service serves at most
@@ -69,6 +81,9 @@ Open findings, accepted for this slice and tracked for the next:
   without reading the replies can exhaust it, and replies to other clients then fail
   (their channels are closed). Per-connection flow control needs a queue-depth signal or a
   per-reply credit in the protocol.
+- Documents hold at most 32 KiB of text (one channel message carries one text); larger
+  files are refused at import. Real-world trial: a 40 KB thesis chapter did not fit.
+- Plain UTF-8 text only: no formatting, images or attachments.
 - No byte or revision quota: a granted app can grow the journal until memory or disk runs
   out (replay at start needs the whole journal in memory).
 - Authorization is principal-wide: any `model` app (and any process it moves its channel

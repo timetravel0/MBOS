@@ -1,0 +1,21 @@
+Organizzare: nomi, collection, cestino e ricerca
+
+Rinominare
+- Seleziona il documento, premi F2 (o clicca il campo "Name"), scrivi il nuovo nome, Invio.
+- Il documento resta lo stesso: stessa identità, stessa storia.
+
+Collection
+- Una collection raggruppa documenti affini, per esempio "Lavoro", "Casa", "Viaggi".
+- Scrivi il nome della collection nel campo "Collection" (Ctrl+M) e premi Invio.
+- Il menu sotto la ricerca (Ctrl+L) mostra "All documents", ogni collection e "Trash".
+- Per togliere un documento da una collection, svuota il campo e premi Invio.
+
+Cestino
+- "Move to Trash" (Ctrl+D) nasconde il documento dalle viste normali.
+- Nella vista "Trash" lo stesso pulsante diventa "Put Back" e lo riporta indietro.
+- Nulla viene cancellato davvero: storia e contenuto restano intatti.
+
+Ricerca
+- Scrivi nel campo "Search names and text" (Ctrl+F).
+- Trova i documenti il cui nome o testo attuale contiene le parole cercate,
+  senza distinguere maiuscole e minuscole. Prova a cercare "revisione".

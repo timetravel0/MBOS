@@ -1,0 +1,18 @@
+Primi passi con Documents
+
+Creare un documento
+1. Scrivi un nome nel campo "New document name" in basso a sinistra (Ctrl+N).
+2. Premi Invio: il documento viene creato e si apre subito nell'Editor.
+
+Scrivere e salvare
+- Nell'Editor scrivi normalmente e salva con Ctrl+S.
+- Ogni salvataggio crea una nuova revisione: "Revision 2", "Revision 3" e così via.
+- Documents si aggiorna da solo mentre salvi: non serve ricaricare nulla.
+
+Riaprire un documento
+- Selezionalo nella lista a sinistra e premi "Open in Editor" (oppure Invio o Ctrl+O).
+- A destra vedi il nome, la collection, la storia delle revisioni e il contenuto.
+
+Spegnere e riaccendere
+- Ciò che hai salvato resta dopo il riavvio, con tutta la sua storia.
+- Il pulsante di spegnimento è in basso a destra sulla barra.

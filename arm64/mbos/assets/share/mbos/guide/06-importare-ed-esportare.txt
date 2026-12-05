@@ -1,0 +1,17 @@
+Importare ed esportare file
+
+MBOS conserva i documenti nel proprio archivio con storia. Per scambiarli con il
+mondo esterno ci sono due operazioni.
+
+Importare un file di testo
+- Premi il pulsante con la freccia in su accanto al titolo "Documents" (Ctrl+I).
+- Scegli un file .txt o .md: diventa un nuovo documento con il nome del file.
+- Se stai guardando una collection, il documento importato ci finisce dentro.
+- Limiti attuali: solo testo UTF-8, al massimo 32 KiB per documento.
+
+Esportare un documento
+- Seleziona il documento e premi il pulsante con la freccia in giù (Ctrl+E).
+- Scegli dove salvare: viene scritto il testo attuale come file .txt.
+- Il file esportato è una copia: le modifiche fatte al file non cambiano il documento.
+
+I file normali si gestiscono con l'app Files; la cartella personale è /data/home.

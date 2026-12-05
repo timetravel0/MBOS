@@ -7,8 +7,15 @@
 //! authoritative object, never a copy. Changes committed elsewhere arrive as notices and
 //! refresh the view. It holds no document state of its own besides what it shows.
 //!
+//! Organizing never changes a document's identity or history: rename, move to a collection
+//! (a label; the place list offers every collection in use), move to the Trash and put back
+//! are attribute changes the service journals (`Request::Set`). Search asks the service
+//! (`Request::Search`: name or current text, any case). Import makes a new document from a
+//! UTF-8 text file; Export writes the current text to a file.
+//!
 //! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+R restore
-//! the revision shown (Tab and the arrows move through the lists).
+//! the revision shown, Ctrl+F search, Ctrl+L places, F2 rename, Ctrl+M collection, Ctrl+D
+//! Trash / Put Back, Ctrl+I import, Ctrl+E export (Tab and the arrows move through lists).
 
 #![no_std]
 #![no_main]
@@ -19,14 +26,15 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use mbos_client::model::Error as ModelError;
 use mbos_client::model::proto::{Entry, Reply, Request as Req, RevInfo};
+use mbos_client::model::store::Field;
+use mbos_client::model::{Error as ModelError, MAX_NAME, MAX_TEXT};
 use mbos_client::{Client, Failure};
-use vibe_app::dialogs::{DialogMsg, Dialogs, MessageBox};
+use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
 use vibe_app::{Context, WindowOptions};
 use vibe_rt::abi::signals;
-use vibe_rt::println;
 use vibe_rt::process::Command;
+use vibe_rt::{fs, println};
 use vibe_ui::*;
 
 vibe_rt::entry!(main);
@@ -44,6 +52,44 @@ enum Msg {
     Service(u32),
     Dialog(DialogMsg),
     FocusName,
+    Search,
+    FocusSearch,
+    Place(usize),
+    FocusPlaces,
+    Rename,
+    FocusRename,
+    Move,
+    FocusMove,
+    Trash,
+    Import,
+    Imported(Option<String>),
+    Export,
+    Exported(Option<String>),
+}
+
+/// Which documents the list shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Place {
+    All,
+    In(String),
+    Trash,
+}
+
+impl Place {
+    fn holds(&self, e: &Entry) -> bool {
+        match self {
+            Place::All => !e.trashed,
+            Place::In(c) => !e.trashed && e.collection == *c,
+            Place::Trash => e.trashed,
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Place::All => "All documents".into(),
+            Place::In(c) => c.clone(),
+            Place::Trash => "Trash".into(),
+        }
+    }
 }
 
 impl From<DialogMsg> for Msg {
@@ -59,9 +105,13 @@ impl ListModel for Docs {
         self.0.len()
     }
     fn row<'a>(&'a self, i: usize, row: &mut Row<'a>) {
-        row.icon(Icon::FileText, Tone::Accent)
-            .cell(&self.0[i].0.name)
-            .cell(&self.0[i].1);
+        let (e, rev) = &self.0[i];
+        let icon = if e.trashed {
+            Icon::Trash
+        } else {
+            Icon::FileText
+        };
+        row.icon(icon, Tone::Accent).cell(&e.name).cell(rev);
     }
 }
 
@@ -74,6 +124,22 @@ impl ListModel for Revs {
     fn row<'a>(&'a self, i: usize, row: &mut Row<'a>) {
         row.cell(&self.0[i].1);
     }
+}
+
+/// A short first line is the document's title ("# " of Markdown dropped), else the file name
+/// without its extension.
+fn import_name(path: &str, text: &str) -> String {
+    let first = text
+        .lines()
+        .map(|l| l.trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if !first.is_empty() && first.chars().count() <= 80 {
+        return first.into();
+    }
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s).trim();
+    String::from(if stem.is_empty() { "Imported" } else { stem })
 }
 
 fn describe(f: Failure) -> String {
@@ -102,10 +168,21 @@ struct Explorer {
     status: WidgetId,
     open_btn: WidgetId,
     restore_btn: WidgetId,
+    search: WidgetId,
+    places: WidgetId,
+    rename: WidgetId,
+    collection: WidgetId,
+    trash_btn: WidgetId,
+    export_btn: WidgetId,
     /// Selected document and revision shown.
     id: Option<u64>,
     rev: u64,
     latest: u64,
+    /// The places offered (All, every collection in use, Trash) and the one shown.
+    place_list: Vec<Place>,
+    place: Place,
+    /// Whether the selected document is in the Trash.
+    trashed: bool,
 }
 
 impl Explorer {
@@ -123,9 +200,18 @@ impl Explorer {
             status: WidgetId::NONE,
             open_btn: WidgetId::NONE,
             restore_btn: WidgetId::NONE,
+            search: WidgetId::NONE,
+            places: WidgetId::NONE,
+            rename: WidgetId::NONE,
+            collection: WidgetId::NONE,
+            trash_btn: WidgetId::NONE,
+            export_btn: WidgetId::NONE,
             id: None,
             rev: 0,
             latest: 0,
+            place_list: alloc::vec![Place::All, Place::Trash],
+            place: Place::All,
+            trashed: false,
         };
         ui.build(|b| {
             b.column().fill().children(|b| {
@@ -134,11 +220,37 @@ impl Explorer {
                         .width(280)
                         .style(PanelStyle::Sidebar)
                         .children(|b| {
-                            b.row().insets(Insets::new(16, 12, 10, 8)).children(|b| {
-                                b.heading("Documents").fill();
-                            });
                             b.row()
+                                .insets(Insets::new(16, 12, 10, 8))
+                                .align_items(Align::Center)
+                                .children(|b| {
+                                    b.heading("Documents").fill();
+                                    b.icon_button(Icon::Upload)
+                                        .on_click(Msg::Import)
+                                        .tooltip("Import a text file (Ctrl+I)");
+                                });
+                            b.column()
                                 .insets(Insets::new(12, 0, 12, 8))
+                                .spacing(6)
+                                .children(|b| {
+                                    b.text_field("")
+                                        .placeholder("Search names and text")
+                                        .on_change(Msg::Search)
+                                        .bind(&mut e.search);
+                                    b.dropdown(&["All documents", "Trash"], 0)
+                                        .on_select(Msg::Place)
+                                        .bind(&mut e.places);
+                                });
+                            b.separator();
+                            b.list(Docs(Vec::new()))
+                                .fill()
+                                .transparent()
+                                .on_select(Msg::Pick)
+                                .on_activate(Msg::Open)
+                                .bind(&mut e.list);
+                            b.separator();
+                            b.row()
+                                .insets(Insets::new(12, 8, 12, 10))
                                 .spacing(6)
                                 .children(|b| {
                                     b.text_field("")
@@ -151,13 +263,6 @@ impl Explorer {
                                         .on_click(Msg::Create)
                                         .tooltip("Create document");
                                 });
-                            b.separator();
-                            b.list(Docs(Vec::new()))
-                                .fill()
-                                .transparent()
-                                .on_select(Msg::Pick)
-                                .on_activate(Msg::Open)
-                                .bind(&mut e.list);
                         });
                     b.column()
                         .fill()
@@ -170,11 +275,34 @@ impl Explorer {
                                     b.caption("Create a document or pick one on the left.")
                                         .bind(&mut e.meta);
                                 });
+                                b.icon_button(Icon::Download)
+                                    .on_click(Msg::Export)
+                                    .tooltip("Export to a text file (Ctrl+E)")
+                                    .bind(&mut e.export_btn);
+                                b.button("Move to Trash")
+                                    .icon(Icon::Trash)
+                                    .on_click(Msg::Trash)
+                                    .bind(&mut e.trash_btn);
                                 b.button("Open in Editor")
                                     .icon(Icon::Edit)
                                     .primary()
                                     .on_click(Msg::OpenSelected)
                                     .bind(&mut e.open_btn);
+                            });
+                            b.row().spacing(8).align_items(Align::Center).children(|b| {
+                                b.label("Name").small().dim();
+                                b.text_field("")
+                                    .fill()
+                                    .on_change(Msg::NewName)
+                                    .on_submit(Msg::Rename)
+                                    .bind(&mut e.rename);
+                                b.label("Collection").small().dim();
+                                b.text_field("")
+                                    .placeholder("None")
+                                    .width(180)
+                                    .on_change(Msg::NewName)
+                                    .on_submit(Msg::Move)
+                                    .bind(&mut e.collection);
                             });
                             b.row()
                                 .fill()
@@ -211,6 +339,13 @@ impl Explorer {
             Key::Char('n') if m.ctrl => Some(Msg::FocusName),
             Key::Char('o') if m.ctrl => Some(Msg::OpenSelected),
             Key::Char('r') if m.ctrl => Some(Msg::Restore),
+            Key::Char('f') if m.ctrl => Some(Msg::FocusSearch),
+            Key::Char('l') if m.ctrl => Some(Msg::FocusPlaces),
+            Key::Char('m') if m.ctrl => Some(Msg::FocusMove),
+            Key::Char('d') if m.ctrl => Some(Msg::Trash),
+            Key::Char('i') if m.ctrl => Some(Msg::Import),
+            Key::Char('e') if m.ctrl => Some(Msg::Export),
+            Key::F(2) => Some(Msg::FocusRename),
             _ => None,
         });
         ui.focus(e.name_field);
@@ -246,14 +381,32 @@ impl Explorer {
         }
     }
 
-    /// Re-reads the list, keeping (or moving to) `select`.
+    /// Re-reads the list (the place shown, filtered by the search), keeping (or moving to)
+    /// `select`.
     fn reload(&mut self, ui: &mut Ui<Msg>, select: Option<u64>) {
-        let Some(Reply::Listing(v)) = self.call(ui, &Req::List) else {
+        let Some(Reply::Listing(all)) = self.call(ui, &Req::List) else {
             return;
         };
+        self.update_places(ui, &all);
+        let query = String::from(ui.text(self.search).trim());
+        let found = if query.is_empty() {
+            all
+        } else {
+            let Some(Reply::Listing(v)) = self.call(
+                ui,
+                &Req::Search {
+                    query: query.clone(),
+                },
+            ) else {
+                return;
+            };
+            println!("objects: search \"{}\": {} matches", query, v.len());
+            v
+        };
         let want = select.or(self.id);
-        let rows: Vec<(Entry, String)> = v
+        let rows: Vec<(Entry, String)> = found
             .into_iter()
+            .filter(|e| self.place.holds(e))
             .map(|e| {
                 let r = format!("rev {}", e.rev);
                 (e, r)
@@ -280,13 +433,173 @@ impl Explorer {
         }
     }
 
+    /// Offers every collection in use; a place that no longer exists falls back to All.
+    fn update_places(&mut self, ui: &mut Ui<Msg>, all: &[Entry]) {
+        let mut names: Vec<&str> = all
+            .iter()
+            .filter(|e| !e.trashed && !e.collection.is_empty())
+            .map(|e| e.collection.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut places = alloc::vec![Place::All];
+        places.extend(names.iter().map(|c| Place::In(String::from(*c))));
+        places.push(Place::Trash);
+        if !places.contains(&self.place) {
+            self.place = Place::All;
+        }
+        if places != self.place_list {
+            let labels: Vec<String> = places.iter().map(Place::label).collect();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            ui.set_items(self.places, &refs);
+            self.place_list = places;
+        }
+        let at = self.place_list.iter().position(|p| *p == self.place);
+        ui.set_selected(self.places, at);
+    }
+
+    fn pick_place(&mut self, ui: &mut Ui<Msg>, i: usize) {
+        let Some(p) = self.place_list.get(i).cloned() else {
+            return;
+        };
+        println!("objects: showing {}", p.label());
+        self.place = p;
+        self.reload(ui, None);
+    }
+
+    /// Commits one attribute of the selected document.
+    fn set(&mut self, ui: &mut Ui<Msg>, field: Field) -> bool {
+        let Some(id) = self.id else { return false };
+        let done = matches!(
+            self.call(
+                ui,
+                &Req::Set {
+                    id,
+                    field: field.clone()
+                }
+            ),
+            Some(Reply::Committed { .. })
+        );
+        if done {
+            let (log, said) = match &field {
+                Field::Name(n) => (
+                    format!("renamed object {id} to \"{n}\""),
+                    format!("Renamed to \u{201c}{n}\u{201d}"),
+                ),
+                Field::Collection(c) if c.is_empty() => (
+                    format!("moved object {id} out of its collection"),
+                    "Removed from its collection".into(),
+                ),
+                Field::Collection(c) => (
+                    format!("moved object {id} to collection \"{c}\""),
+                    format!("Moved to \u{201c}{c}\u{201d}"),
+                ),
+                Field::Trashed(true) => (
+                    format!("object {id} moved to the trash"),
+                    "Moved to the Trash: Put Back restores it".into(),
+                ),
+                Field::Trashed(false) => (format!("object {id} put back"), "Put back".into()),
+            };
+            println!("objects: {}", log);
+            self.say(ui, &said);
+            self.reload(ui, Some(id));
+        }
+        done
+    }
+
+    fn rename(&mut self, ui: &mut Ui<Msg>) {
+        let name = String::from(ui.text(self.rename).trim());
+        if name.is_empty() {
+            self.say(ui, "A document needs a name.");
+            return;
+        }
+        self.set(ui, Field::Name(name));
+    }
+
+    fn move_to(&mut self, ui: &mut Ui<Msg>) {
+        let c = String::from(ui.text(self.collection).trim());
+        self.set(ui, Field::Collection(c));
+    }
+
+    fn import(&mut self, ui: &mut Ui<Msg>, path: &str) {
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => return self.say(ui, &format!("Cannot read {path} ({e:?})")),
+        };
+        let refused = if bytes.len() > MAX_TEXT {
+            Some("Too large to import: documents hold up to 32 KiB of text.")
+        } else if core::str::from_utf8(&bytes).is_err() {
+            Some("Not a text file: only UTF-8 text can be imported.")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            println!(
+                "objects: import of {} refused ({} bytes): {}",
+                path,
+                bytes.len(),
+                why
+            );
+            return self.say(ui, why);
+        }
+        let text = String::from_utf8(bytes).unwrap_or_default();
+        let mut name = import_name(path, &text);
+        while name.len() > MAX_NAME {
+            name.pop();
+        }
+        let Some(Reply::Committed { id, .. }) = self.call(
+            ui,
+            &Req::Create {
+                name: name.clone(),
+                text,
+            },
+        ) else {
+            return;
+        };
+        println!("objects: imported {} as object {}", path, id);
+        // The new document must be visible: no search hides it.
+        ui.set_text(self.search, "");
+        self.say(ui, &format!("Imported \u{201c}{name}\u{201d}"));
+        if self.place == Place::Trash {
+            self.place = Place::All;
+        }
+        if let Place::In(c) = self.place.clone() {
+            self.id = Some(id);
+            self.set(ui, Field::Collection(c));
+        }
+        self.reload(ui, Some(id));
+    }
+
+    fn export(&mut self, ui: &mut Ui<Msg>, path: &str) {
+        let Some(id) = self.id else { return };
+        let Some(Reply::Document { text, .. }) = self.call(ui, &Req::Read { id, rev: 0 }) else {
+            return;
+        };
+        match fs::write(path, text.as_bytes()) {
+            Ok(()) => {
+                println!(
+                    "objects: exported object {} to {} ({} bytes)",
+                    id,
+                    path,
+                    text.len()
+                );
+                self.say(ui, &format!("Exported to {path}"));
+            }
+            Err(e) => self.say(ui, &format!("Cannot write {path} ({e:?})")),
+        }
+    }
+
     fn clear(&mut self, ui: &mut Ui<Msg>, n: usize) {
         self.id = None;
         ui.set_text(self.title, "No document selected");
         ui.set_text(
             self.meta,
-            &if n == 0 {
-                "No documents yet: type a name on the left and press Enter.".into()
+            &if self.place == Place::Trash {
+                "The Trash is empty.".into()
+            } else if n == 0 && ui.text(self.search).trim().is_empty() {
+                "No documents here yet: type a name on the left and press Enter.".into()
+            } else if n == 0 {
+                "Nothing matches the search.".into()
             } else {
                 format!("{n} documents")
             },
@@ -296,19 +609,36 @@ impl Explorer {
             l.0.clear();
         }
         ui.list_rows_changed(self.revs, 0..0);
-        ui.set_enabled(self.open_btn, false);
-        ui.set_enabled(self.restore_btn, false);
+        ui.set_text(self.rename, "");
+        ui.set_text(self.collection, "");
+        for w in [
+            self.open_btn,
+            self.restore_btn,
+            self.trash_btn,
+            self.export_btn,
+            self.rename,
+            self.collection,
+        ] {
+            ui.set_enabled(w, false);
+        }
     }
 
     /// Shows document row `i`; `latest` jumps to its newest revision.
     fn show(&mut self, ui: &mut Ui<Msg>, i: usize, latest: bool) {
-        let Some((id, name)) = ui
+        let Some((id, name, collection, trashed)) = ui
             .list_model::<Docs>(self.list)
             .and_then(|l| l.0.get(i))
-            .map(|(e, _)| (e.id, e.name.clone()))
+            .map(|(e, _)| (e.id, e.name.clone(), e.collection.clone(), e.trashed))
         else {
             return;
         };
+        self.trashed = trashed;
+        ui.set_text(self.rename, &name);
+        ui.set_text(self.collection, &collection);
+        ui.set_text(
+            self.trash_btn,
+            if trashed { "Put Back" } else { "Move to Trash" },
+        );
         let same = self.id == Some(id);
         self.id = Some(id);
         let Some(Reply::History { revisions, .. }) = self.call(ui, &Req::History { id }) else {
@@ -337,15 +667,29 @@ impl Explorer {
         ui.list_rows_changed(self.revs, 0..n);
         ui.set_selected(self.revs, sel);
         ui.set_text(self.title, &name);
-        ui.set_text(
-            self.meta,
-            &format!(
-                "Object {id} \u{b7} {} revisions \u{b7} current revision {}",
-                self.latest, self.latest
-            ),
+        let mut meta = format!(
+            "Object {id} \u{b7} {} revision{} \u{b7} current revision {}",
+            self.latest,
+            if self.latest == 1 { "" } else { "s" },
+            self.latest
         );
+        if !collection.is_empty() {
+            meta.push_str(&format!(" \u{b7} in {collection}"));
+        }
+        if trashed {
+            meta.push_str(" \u{b7} in the Trash");
+        }
+        ui.set_text(self.meta, &meta);
         self.show_rev(ui);
-        ui.set_enabled(self.open_btn, true);
+        for w in [
+            self.open_btn,
+            self.trash_btn,
+            self.export_btn,
+            self.rename,
+            self.collection,
+        ] {
+            ui.set_enabled(w, true);
+        }
     }
 
     fn show_rev(&mut self, ui: &mut Ui<Msg>) {
@@ -492,14 +836,50 @@ impl App for Explorer {
             Msg::Answer(_) => {}
             Msg::Service(o) => self.service(ui, o),
             Msg::FocusName => ui.focus(self.name_field),
+            Msg::Search => self.reload(ui, None),
+            Msg::FocusSearch => ui.focus(self.search),
+            Msg::Place(i) => self.pick_place(ui, i),
+            Msg::FocusPlaces => ui.focus(self.places),
+            Msg::Rename => self.rename(ui),
+            Msg::FocusRename if self.id.is_some() => ui.focus(self.rename),
+            Msg::Move => self.move_to(ui),
+            Msg::FocusMove if self.id.is_some() => ui.focus(self.collection),
+            Msg::FocusRename | Msg::FocusMove => {}
+            Msg::Trash => {
+                if self.id.is_some() {
+                    self.set(ui, Field::Trashed(!self.trashed));
+                }
+            }
+            Msg::Import => self.dialogs.file(
+                ui,
+                FileDialog::open()
+                    .title("Import a Text File")
+                    .filter("Text", &["txt", "md"]),
+                Msg::Imported,
+            ),
+            Msg::Imported(Some(p)) => self.import(ui, &p),
+            Msg::Export => {
+                if self.id.is_some() {
+                    let name = String::from(ui.text(self.rename).trim());
+                    self.dialogs.file(
+                        ui,
+                        FileDialog::save(&format!("{name}.txt"))
+                            .title("Export Document")
+                            .filter("Text", &["txt"]),
+                        Msg::Exported,
+                    );
+                }
+            }
+            Msg::Exported(Some(p)) => self.export(ui, &p),
+            Msg::Imported(None) | Msg::Exported(None) => {}
         }
     }
 }
 
 fn main() -> i32 {
     vibe_app::run(
-        WindowOptions::new("Documents", 860, 560)
-            .min_size(560, 360)
+        WindowOptions::new("Documents", 940, 600)
+            .min_size(640, 420)
             .app("Documents", Icon::FileText),
         Explorer::new,
     )

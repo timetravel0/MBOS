@@ -8,6 +8,11 @@
 //! acknowledged only after the journal append is synced, and the in-memory store is
 //! changed only after that.
 //!
+//! On the first start (an empty journal) it adds the built-in guide: every file of
+//! [`GUIDE`] in name order becomes a document (name: its first line) in the collection
+//! "Guida", committed as ordinary records by [`SYSTEM`]. From then on the journal alone is
+//! the truth: the files are never read again.
+//!
 //! The journal is replayed at start (`mbos_model::journal::replay`). A torn last append is
 //! truncated and reported; any other damage makes the service refuse every request
 //! (`Unavailable`) rather than serve or repair a silently altered history.
@@ -23,11 +28,13 @@ use alloc::vec::Vec;
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
 use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo};
-use mbos_model::store::{Change, Record, Store};
-use mbos_model::{Edit, Error, Session, authorized, next_revision, resource};
+use mbos_model::store::{Change, Field, Record, Store};
+use mbos_model::{
+    Edit, Error, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, next_revision, resource,
+};
 use vibe_rt::abi::{limits, obj, rights, signals};
 use vibe_rt::channel::Channel;
-use vibe_rt::fs::File;
+use vibe_rt::fs::{self, File};
 use vibe_rt::handle::{wait_item, wait_many};
 use vibe_rt::process::take_startup_handle_of_type;
 use vibe_rt::{Handle, println};
@@ -42,6 +49,9 @@ const MAX_PER_PRINCIPAL: usize = 16;
 /// Rights a bound channel needs to be served (a channel without `WAIT` would make every
 /// `wait_many` fail).
 const SERVED: u32 = rights::READ | rights::WRITE | rights::WAIT;
+
+/// The built-in guide, in the read-only system image.
+const GUIDE: &str = "/share/mbos/guide";
 
 /// A principal's grant state: live until revoked; revocation bumps the generation.
 struct Grants {
@@ -114,6 +124,9 @@ impl Service {
                     hex8(&r.head)
                 );
                 (s.store, s.head, s.end, s.failed) = (r.store, r.head, r.valid, false);
+                if r.records == 0 {
+                    s.add_guide();
+                }
             }
             Err(c) => println!(
                 "modeld: journal damaged at byte {} ({:?}); refusing requests",
@@ -121,6 +134,45 @@ impl Service {
             ),
         }
         s
+    }
+
+    /// Commits the guide's documents into an empty journal.
+    fn add_guide(&mut self) {
+        let mut names: Vec<alloc::string::String> = match fs::read_dir(GUIDE) {
+            Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.name).collect(),
+            Err(_) => return,
+        };
+        names.sort();
+        let mut added = 0;
+        for f in names {
+            let Ok(text) = fs::read_to_string(&alloc::format!("{GUIDE}/{f}")) else {
+                continue;
+            };
+            let name: alloc::string::String = text.lines().next().unwrap_or("").trim().into();
+            if text.len() > MAX_TEXT || name.is_empty() || name.len() > MAX_NAME {
+                println!("modeld: guide file {} skipped", f);
+                continue;
+            }
+            let id = self.store.next_id();
+            let made = self.commit(Record {
+                principal: SYSTEM,
+                change: Change::Create { id, name, text },
+            });
+            let filed = made.and_then(|_| {
+                self.commit(Record {
+                    principal: SYSTEM,
+                    change: Change::Set {
+                        id,
+                        field: Field::Collection("Guida".into()),
+                    },
+                })
+            });
+            if filed.is_err() {
+                break;
+            }
+            added += 1;
+        }
+        println!("modeld: first start: added {} guide documents", added);
     }
 
     fn may(&self, who: Who, id: u64, op: Operation) -> bool {
@@ -208,21 +260,17 @@ impl Service {
         match req {
             // Answered by the loop, which owns the channels.
             Request::Delegate => Err(Error::Malformed),
-            Request::List => {
-                let mut v: Vec<Entry> = self
-                    .store
-                    .objects
-                    .iter()
-                    .filter(|(id, _)| self.may(s, **id, Operation::Read))
-                    .map(|(id, o)| Entry {
-                        id: *id,
-                        rev: o.revision(),
-                        name: o.name.clone(),
-                    })
-                    .collect();
-                let skip = v.len().saturating_sub(MAX_ENTRIES);
-                v.drain(..skip);
-                Ok(Reply::Listing(v))
+            Request::List => Ok(self.listing(s, "")),
+            // ponytail: a linear scan of every current text per query; an index (derived,
+            // rebuilt from the journal) when stores outgrow it.
+            Request::Search { query } => Ok(self.listing(s, &query)),
+            Request::Set { id, field } => {
+                let rev = self.current(s, id)?;
+                self.commit(Record {
+                    principal: s.session.principal,
+                    change: Change::Set { id, field },
+                })?;
+                Ok(Reply::Committed { id, rev })
             }
             Request::Read { id, rev } => {
                 if !self.may(s, id, Operation::Read) {
@@ -328,6 +376,26 @@ impl Service {
                 Ok(Reply::Committed { id, rev })
             }
         }
+    }
+
+    /// The objects `s` may read that match `query` (all for ""), the newest last.
+    fn listing(&self, s: Who, query: &str) -> Reply {
+        let mut v: Vec<Entry> = self
+            .store
+            .objects
+            .iter()
+            .filter(|(id, o)| self.may(s, **id, Operation::Read) && o.matches(query))
+            .map(|(id, o)| Entry {
+                id: *id,
+                rev: o.revision(),
+                name: o.name.clone(),
+                collection: o.collection.clone(),
+                trashed: o.trashed,
+            })
+            .collect();
+        let skip = v.len().saturating_sub(MAX_ENTRIES);
+        v.drain(..skip);
+        Reply::Listing(v)
     }
 
     /// The current revision of `id`, after checking `s` may write it (so a refusal does not

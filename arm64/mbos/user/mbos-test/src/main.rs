@@ -5,8 +5,11 @@
 //! * `first`: authorized create/read/edit/history/restore from two client channels, change
 //!   notices, stale write refused, read-only principal refused, concurrent writers from
 //!   separate processes (exactly one wins per revision), journal unreachable by path,
-//!   client handles not copyable, malformed and handle-carrying requests, revocation.
-//! * `second` (after a reboot on the same disk): the same object, revisions and history.
+//!   client handles not copyable, malformed and handle-carrying requests, revocation;
+//!   rename, collection and trash keep identity and history, search sees name and text,
+//!   a read-only principal can search but not organize.
+//! * `second` (after a reboot on the same disk): the same object, revisions, history,
+//!   collection and trash state.
 //! * `damaged` (the host flipped a byte inside the journal): every request is refused as
 //!   `Unavailable`; nothing is served from, or repaired in, a damaged history.
 //! * `hammer`: commits revisions forever, printing each acknowledged one; the host kills
@@ -23,7 +26,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use mbos_client::model::proto::{Reply, Request};
+use mbos_client::model::proto::{Entry, Reply, Request};
+use mbos_client::model::store::Field;
 use mbos_client::model::{Error as E, MAX_TEXT};
 use mbos_client::{Client, Control, Failure};
 use vibe_rt::abi::rights;
@@ -76,6 +80,70 @@ fn find(c: &mut Client, name: &str) -> Option<(u64, u64)> {
         Ok(Reply::Listing(v)) => v.iter().find(|e| e.name == name).map(|e| (e.id, e.rev)),
         _ => None,
     }
+}
+
+fn entry(c: &mut Client, id: u64) -> Option<Entry> {
+    match c.call(&Request::List) {
+        Ok(Reply::Listing(v)) => v.into_iter().find(|e| e.id == id),
+        _ => None,
+    }
+}
+
+fn search(c: &mut Client, query: &str) -> Option<Vec<u64>> {
+    match c.call(&Request::Search {
+        query: query.into(),
+    }) {
+        Ok(Reply::Listing(v)) => Some(v.iter().map(|e| e.id).collect()),
+        _ => None,
+    }
+}
+
+fn set(c: &mut Client, id: u64, field: Field) -> Result<Reply, Failure> {
+    c.call(&Request::Set { id, field })
+}
+
+/// Rename, move, trash and put back on `id` (at revision 2); search.
+fn organize(t: &mut T, a: &mut Client, b: &mut Client, id: u64) {
+    t.check(
+        set(a, id, Field::Name("Renamed notes".into())) == Ok(Reply::Committed { id, rev: 2 }),
+        "rename commits without a new revision",
+    );
+    let _ = doc(b, id, 0);
+    t.check(b.take_changes().contains(&(id, 2)), "rename notified");
+    t.check(
+        set(a, id, Field::Collection("Work".into())).is_ok()
+            && set(a, id, Field::Trashed(true)).is_ok(),
+        "moved to a collection and to the trash",
+    );
+    t.check(
+        entry(b, id).is_some_and(|e| {
+            e.name == "Renamed notes" && e.collection == "Work" && e.trashed && e.rev == 2
+        }),
+        "other client sees name, collection and trash; same identity and revision",
+    );
+    t.check(
+        doc(b, id, 1) == Some((1, "Agenda: one".into())),
+        "history intact after organizing",
+    );
+    t.check(
+        search(b, "renamed") == Some(alloc::vec![id])
+            && search(b, "ONE, TWO") == Some(alloc::vec![id])
+            && search(b, "absent words") == Some(Vec::new()),
+        "search by name and current text, any case",
+    );
+    t.check(
+        set(a, id, Field::Name("  ".into())) == Err(Failure::Service(E::Malformed))
+            && set(a, id, Field::Collection("a\nb".into())) == Err(Failure::Service(E::Malformed)),
+        "invalid name or collection refused",
+    );
+    t.check(
+        set(a, id + 99, Field::Trashed(true)) == Err(Failure::Service(E::NotFound)),
+        "organizing a missing object",
+    );
+    t.check(
+        set(a, id, Field::Trashed(false)).is_ok() && set(a, id, Field::Name(NAME.into())).is_ok(),
+        "put back and renamed again",
+    );
 }
 
 fn history(c: &mut Client, id: u64) -> Vec<(u64, u32, u64)> {
@@ -298,6 +366,7 @@ fn first(t: &mut T, ctl: &Control) {
         }) == Err(Failure::Service(E::Malformed)),
         "invalid name refused",
     );
+    organize(t, &mut a, &mut b, id);
 
     let mut r = Client::from_handle(ctl.bind(READER, false).unwrap());
     t.check(doc(&mut r, id, 0).is_some(), "read-only principal reads");
@@ -323,6 +392,16 @@ fn first(t: &mut T, ctl: &Control) {
             rev: 1,
         })),
         "read-only principal cannot restore",
+    );
+    t.check(
+        denied(&set(&mut r, id, Field::Name("no".into())))
+            && denied(&set(&mut r, id, Field::Trashed(true)))
+            && denied(&set(&mut r, id, Field::Collection("no".into()))),
+        "read-only principal cannot rename, move or trash",
+    );
+    t.check(
+        search(&mut r, "agenda") == Some(alloc::vec![id]),
+        "read-only principal can search",
     );
 
     let mut d = r.delegate().map(Client::from_handle);
@@ -453,6 +532,10 @@ fn second(t: &mut T, ctl: &Control) {
     );
     let h = history(&mut a, id);
     t.check(h.len() == 5 && h[4].2 == 1, "history after reboot");
+    t.check(
+        entry(&mut a, id).is_some_and(|e| e.collection == "Work" && !e.trashed),
+        "collection and trash state after reboot",
+    );
     t.check(
         a.call(&Request::Write {
             id,

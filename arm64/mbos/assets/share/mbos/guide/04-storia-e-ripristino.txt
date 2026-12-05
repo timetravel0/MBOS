@@ -1,0 +1,19 @@
+Storia e ripristino delle revisioni
+
+Ogni documento conserva tutte le sue revisioni. Nella colonna "History" di Documents
+la più recente è in alto; accanto vedi quanti byte contiene e chi l'ha ripristinata.
+
+Vedere una versione precedente
+- Clicca una riga della storia: il contenuto a destra mostra quella revisione,
+  in sola lettura.
+
+Ripristinare
+- Con una revisione precedente selezionata, premi "Restore this revision" (Ctrl+R).
+- MBOS chiede conferma, poi aggiunge una NUOVA revisione con quel testo.
+- Le revisioni intermedie non spariscono: puoi sempre tornare indietro di nuovo.
+
+Esercizio
+1. Apri questo documento nell'Editor, aggiungi una riga in fondo e salva.
+2. Torna in Documents: vedrai una revisione in più.
+3. Seleziona la revisione 1 e ripristinala. Il testo originale torna, la tua modifica
+   resta nella storia.

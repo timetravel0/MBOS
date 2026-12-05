@@ -1,6 +1,10 @@
 //! Documents with stable identity and immutable revisions. The store is a projection: it is
 //! rebuilt only by applying journal records in order, and [`Store::check`] decides whether a
 //! record may be applied (the same rule for a new commit and for replay).
+//!
+//! Besides its text revisions an object has a name, a collection (one label; "" for none)
+//! and a trash flag. Changing them ([`Change::Set`]) keeps the identity and the text
+//! history; a trashed object is only hidden from ordinary views and can be put back.
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -27,10 +31,54 @@ pub enum Change {
         text: String,
         restored_from: u64,
     },
+    /// One attribute of an existing object; the last such record wins.
+    Set { id: u64, field: Field },
+}
+
+/// An object attribute other than its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name(String),
+    /// A collection label, or "" for none.
+    Collection(String),
+    Trashed(bool),
+}
+
+impl Field {
+    pub fn encode(&self, w: &mut Writer) {
+        match self {
+            Field::Name(n) => w.u8(1).str(n),
+            Field::Collection(c) => w.u8(2).str(c),
+            Field::Trashed(t) => w.u8(3).u8(*t as u8),
+        };
+    }
+
+    pub fn decode(r: &mut Reader) -> Result<Field, Error> {
+        Ok(match r.u8()? {
+            1 => Field::Name(r.str(MAX_NAME)?),
+            2 => Field::Collection(r.str(MAX_NAME)?),
+            3 => match r.u8()? {
+                0 => Field::Trashed(false),
+                1 => Field::Trashed(true),
+                _ => return Err(Error::Malformed),
+            },
+            _ => return Err(Error::Malformed),
+        })
+    }
+
+    /// Whether the value may be stored.
+    pub fn valid(&self) -> bool {
+        match self {
+            Field::Name(n) => valid_name(n),
+            Field::Collection(c) => c.is_empty() || valid_name(c),
+            Field::Trashed(_) => true,
+        }
+    }
 }
 
 const CREATE: u8 = 1;
 const REVISE: u8 = 2;
+const SET: u8 = 3;
 
 impl Record {
     pub fn encode(&self) -> Vec<u8> {
@@ -49,6 +97,11 @@ impl Record {
                 .u64(*base)
                 .u64(*restored_from)
                 .str(text),
+            Change::Set { id, field } => {
+                w.u8(SET).u64(*id);
+                field.encode(&mut w);
+                &mut w
+            }
         };
         w.0
     }
@@ -71,6 +124,10 @@ impl Record {
                     text: r.str(MAX_TEXT)?,
                 }
             }
+            SET => Change::Set {
+                id: r.u64()?,
+                field: Field::decode(&mut r)?,
+            },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -88,6 +145,8 @@ pub struct Revision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
     pub name: String,
+    pub collection: String,
+    pub trashed: bool,
     /// Revision `n` is `revisions[n - 1]`; never empty, never rewritten.
     pub revisions: Vec<Revision>,
 }
@@ -102,6 +161,12 @@ impl Object {
     }
     pub fn latest(&self) -> &Revision {
         &self.revisions[self.revisions.len() - 1]
+    }
+
+    /// Whether the name or the current text contains `query`, ignoring case.
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.to_lowercase();
+        self.name.to_lowercase().contains(&q) || self.latest().text.to_lowercase().contains(&q)
     }
 }
 
@@ -153,6 +218,12 @@ impl Store {
                     return Err(Error::Malformed);
                 }
             }
+            Change::Set { id, field } => {
+                self.get(*id).ok_or(Error::NotFound)?;
+                if !field.valid() {
+                    return Err(Error::Malformed);
+                }
+            }
         }
         Ok(())
     }
@@ -168,7 +239,15 @@ impl Store {
                     restored_from: 0,
                     text
                 }];
-                self.objects.insert(id, Object { name, revisions });
+                self.objects.insert(
+                    id,
+                    Object {
+                        name,
+                        collection: String::new(),
+                        trashed: false,
+                        revisions,
+                    },
+                );
                 (id, 1)
             }
             Change::Revise {
@@ -183,6 +262,15 @@ impl Store {
                     restored_from,
                     text,
                 });
+                (id, o.revision())
+            }
+            Change::Set { id, field } => {
+                let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
+                match field {
+                    Field::Name(n) => o.name = n,
+                    Field::Collection(c) => o.collection = c,
+                    Field::Trashed(t) => o.trashed = t,
+                }
                 (id, o.revision())
             }
         })
@@ -249,6 +337,62 @@ mod tests {
         assert_eq!(o.latest().restored_from, 1);
         assert_eq!(o.at(2).unwrap().principal, 2);
         assert_eq!(s.next_id(), 2);
+    }
+
+    fn set(id: u64, field: Field) -> Record {
+        Record {
+            principal: 3,
+            change: Change::Set { id, field },
+        }
+    }
+
+    #[test]
+    fn attributes_change_without_touching_identity_or_history() {
+        let mut s = Store::default();
+        s.apply(create(1, "Note", "Caffè list")).unwrap();
+        s.apply(revise(1, 1, "Caffè and tea", 0)).unwrap();
+        for f in [
+            Field::Name("Shopping".into()),
+            Field::Collection("Home".into()),
+            Field::Trashed(true),
+        ] {
+            let r = set(1, f);
+            assert_eq!(Record::decode(&r.encode()), Ok(r.clone()));
+            assert_eq!(s.apply(r), Ok((1, 2)));
+        }
+        let o = s.get(1).unwrap();
+        assert_eq!(
+            (o.name.as_str(), o.collection.as_str(), o.trashed),
+            ("Shopping", "Home", true)
+        );
+        assert_eq!(o.revisions.len(), 2);
+        assert_eq!(s.apply(set(1, Field::Trashed(false))), Ok((1, 2)));
+        assert_eq!(
+            s.apply(set(1, Field::Collection(String::new()))),
+            Ok((1, 2))
+        );
+        assert!(!s.get(1).unwrap().trashed);
+        for bad in [Field::Name(String::new()), Field::Collection(" ".into())] {
+            assert_eq!(s.apply(set(1, bad)), Err(Error::Malformed));
+        }
+        assert_eq!(
+            s.apply(set(2, Field::Name("x".into()))),
+            Err(Error::NotFound)
+        );
+        assert_eq!(s.next_id(), 2);
+        let mut b = set(1, Field::Trashed(true)).encode();
+        *b.last_mut().unwrap() = 2;
+        assert_eq!(Record::decode(&b), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn search_ignores_case_and_sees_name_and_current_text() {
+        let mut s = Store::default();
+        s.apply(create(1, "Meeting", "Budget CAFFÈ")).unwrap();
+        s.apply(revise(1, 1, "minutes", 0)).unwrap();
+        let o = s.get(1).unwrap();
+        assert!(o.matches("meet") && o.matches("MINUTES") && o.matches(""));
+        assert!(!o.matches("caffè"), "only the current revision is searched");
     }
 
     #[test]

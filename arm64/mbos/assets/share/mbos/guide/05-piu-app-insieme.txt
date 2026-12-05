@@ -1,0 +1,19 @@
+Lavorare con più app sullo stesso documento
+
+In MBOS due app non lavorano mai su copie diverse dello stesso documento:
+leggono e scrivono lo stesso oggetto attraverso il servizio dei documenti.
+
+Aggiornamenti in tempo reale
+- Apri un documento due volte (Ctrl+O due volte in Documents).
+- Salva nel primo Editor: il secondo, se non hai modifiche in corso, si aggiorna da solo.
+
+Conflitti
+- Se entrambi gli Editor hanno modifiche e uno salva per primo, il secondo salvataggio
+  viene rifiutato con "Changed by another app".
+- Scegli "Reload" per caricare il testo attuale, oppure "Cancel" per tenere il tuo testo
+  e copiarlo altrove. Nessuna modifica viene persa in silenzio.
+
+Chi può accedere
+- Solo le app a cui il sistema ha concesso l'accesso ai documenti (Documents ed Editor
+  avviati dal launcher) possono leggerli o scriverli.
+- Un programma avviato dal Terminal non riceve questo permesso: il documento resta protetto.

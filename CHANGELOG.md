@@ -238,3 +238,5 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Documents (Object Explorer) and Editor object mode: create, edit, save with revision precondition, live change notices, stale-save refusal, history and confirmed restore.
 - Acceptance: `arm64/model-test.py` and `cargo xtask e2e --only mbos` with real screenshots.
 - The desktop identifies as MBOS (launcher, About, Settings, shell banner, `uname`; "on vibeOS" credited); Documents is the first launcher entry.
+- Documents organizes without changing identity or history: rename, collections, Trash and put back, search of names and current text, import from and export to UTF-8 text files (`Change::Set`, `Request::Search`).
+- Built-in guide: seven Italian documents about using MBOS, added to the journal on the first start (collection "Guida").

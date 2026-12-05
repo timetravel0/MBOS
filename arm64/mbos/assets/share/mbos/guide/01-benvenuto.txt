@@ -1,0 +1,18 @@
+Benvenuto in MBOS
+
+MBOS è un sistema operativo in cui le informazioni sono modelli, non file sparsi.
+Ogni documento ha un'identità stabile e una storia completa: niente viene sovrascritto,
+ogni salvataggio aggiunge una revisione e le versioni precedenti restano leggibili.
+
+Cosa trovi sul desktop
+- Il pulsante a griglia in basso a sinistra apre il launcher (anche con Alt+F1).
+  Digita le prime lettere di un'app e premi Invio per avviarla.
+- Documents è il cuore di MBOS: qui crei, trovi, organizzi e ripristini i documenti.
+- Editor apre un documento di Documents e lo salva come nuova revisione.
+- Files, Terminal, Settings e System Monitor sono gli strumenti di sistema.
+
+Questa guida è fatta di documenti veri, nella collection "Guida".
+Puoi modificarli, cercarli e ripristinarli come qualunque altro documento:
+è il modo più rapido per imparare.
+
+Prossimo passo: apri "Primi passi con Documents".

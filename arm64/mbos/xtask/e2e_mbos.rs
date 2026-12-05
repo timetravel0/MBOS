@@ -9,10 +9,15 @@
 //! delegated channel → both edit; B saves (revision 3); A had unsaved changes, so it is
 //! told, and its save is refused as stale → an editor started from a terminal (no model
 //! capability) cannot open the object.
-//! Boot 2: the explorer lists the document at revision 3 with its history; revision 2 is
-//! shown and restored (confirmation) as revision 4, which the Editor opens.
+//! The service adds the built-in guide ([`GUIDE`] documents) on the first start, so the
+//! explorer opens on it and the new document is object [`ID`].
+//! Boot 2: search finds the document at revision 3 with its history; revision 2 is shown
+//! and restored (confirmation) as revision 4, which the Editor opens. Then it is renamed,
+//! moved to a collection and exported to a file, the file is imported as a new document,
+//! which goes to the Trash (shown in the Trash view) and is put back; a search for absent
+//! words finds nothing.
 //! Host: the journal on the image replays (the guest's own `mbos-model` code) to exactly
-//! those revisions, each by the desktop principal.
+//! those revisions and attributes, each by the desktop principal, after the guide.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,6 +30,12 @@ const NAME: &str = "Meeting notes";
 const A_TEXT: &str = "Agenda: review the model service";
 const B_TEXT: &str = " and decide the next slice";
 const A_LATE: &str = " (draft from A)";
+/// Files of the built-in guide (`assets/share/mbos/guide`, checked at the start).
+const GUIDE: u64 = 7;
+/// The document the test creates: the first after the guide.
+const ID: u64 = GUIDE + 1;
+const RENAMED: &str = "Team meeting notes";
+const COLLECTION: &str = "Work";
 
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
@@ -304,21 +315,27 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     let ready = s.position();
     s.rewind(0);
     wait(s, r, "modeld: ready, 0 records");
-    s.rewind(ready);
-    evidence(s, r, "mbos-01-desktop", out)?;
-    // 2. Object Explorer from the launcher.
-    launch(s, "docu")?;
-    wait(s, r, "objects: window shown");
-    let ex = new_window(s, "Documents", &[])?;
-    evidence(s, r, "mbos-02-explorer-empty", out)?;
-    // 3-4. Create a document by name: it opens in the Editor.
-    s.type_text(NAME)?;
-    s.chord(&["ret"])?;
-    wait(s, r, &format!("objects: created object 1 \"{NAME}\""));
     wait(
         s,
         r,
-        &format!("editor: opened object 1 \"{NAME}\" at revision 1"),
+        &format!("modeld: first start: added {GUIDE} guide documents"),
+    );
+    s.rewind(ready);
+    evidence(s, r, "mbos-01-desktop", out)?;
+    // 2. Object Explorer from the launcher: it opens on the guide's first document.
+    launch(s, "docu")?;
+    wait(s, r, "objects: showing object 1 revision 1 of 1");
+    wait(s, r, "objects: window shown");
+    let ex = new_window(s, "Documents", &[])?;
+    evidence(s, r, "mbos-02-explorer-guide", out)?;
+    // 3-4. Create a document by name: it opens in the Editor.
+    s.type_text(NAME)?;
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: created object {ID} \"{NAME}\""));
+    wait(
+        s,
+        r,
+        &format!("editor: opened object {ID} \"{NAME}\" at revision 1"),
     );
     let a = new_window(s, "Editor", &[&ex.id])?;
     // Side by side with the second editor later: each keeps an uncovered part to click.
@@ -333,9 +350,9 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
         r,
         mark,
         &[
-            "editor: saved object 1 as revision 2",
-            "objects: object 1 now at revision 2",
-            "objects: showing object 1 revision 2 of 2",
+            &format!("editor: saved object {ID} as revision 2"),
+            &format!("objects: object {ID} now at revision 2"),
+            &format!("objects: showing object {ID} revision 2 of 2"),
         ],
     );
     evidence(s, r, "mbos-03-saved-rev2", out)?;
@@ -345,16 +362,20 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     wait(
         s,
         r,
-        &format!("editor: opened object 1 \"{NAME}\" at revision 2"),
+        &format!("editor: opened object {ID} \"{NAME}\" at revision 2"),
     );
     let b = new_window(s, "Editor", &[&ex.id, &a.id])?;
     let b = drag_to(s, &b.id, 1280 - b.frame.w - 10, 60)?;
     s.chord(&["ctrl", "end"])?;
     s.type_text(B_TEXT)?;
+    sleep(1000);
     // A starts its own change, then B saves first.
     focus(s, &a.id)?;
     s.chord(&["ctrl", "end"])?;
     s.type_text(A_LATE)?;
+    // Keyboard and tablet are separate devices: let the last keys land before the click
+    // that moves focus.
+    sleep(1000);
     focus(s, &b.id)?;
     let mark = s.position();
     s.chord(&["ctrl", "s"])?;
@@ -363,8 +384,8 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
         r,
         mark,
         &[
-            "editor: saved object 1 as revision 3",
-            "objects: object 1 now at revision 3",
+            &format!("editor: saved object {ID} as revision 3"),
+            &format!("objects: object {ID} now at revision 3"),
         ],
     );
     sleep(800);
@@ -372,7 +393,11 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     // 10. A's save is stale: refused, nothing overwritten.
     focus(s, &a.id)?;
     s.chord(&["ctrl", "s"])?;
-    wait(s, r, "editor: save of object 1 refused: stale revision 2");
+    wait(
+        s,
+        r,
+        &format!("editor: save of object {ID} refused: stale revision 2"),
+    );
     evidence(s, r, "mbos-05-stale-refused", out)?;
     s.chord(&["esc"])?;
     sleep(400);
@@ -380,18 +405,18 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     launch(s, "term")?;
     wait(s, r, "terminal: window shown");
     sleep(1500);
-    s.type_text("editor --object 1")?;
+    s.type_text(&format!("editor --object {ID}"))?;
     s.chord(&["ret"])?;
     wait(
         s,
         r,
-        "editor: object 1 refused: no access to the document store",
+        &format!("editor: object {ID} refused: no access to the document store"),
     );
     evidence(s, r, "mbos-06-unauthorized", out)?;
     let log = s.serial_lines();
     r.check(
         !log.iter()
-            .any(|l| l.contains("saved object 1 as revision 4")),
+            .any(|l| l.contains(&format!("saved object {ID} as revision 4"))),
         || "an extra revision was saved".into(),
     );
     Ok(())
@@ -401,22 +426,35 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     // 12-13. After the reboot: the same document and history.
     let ready = s.position();
     s.rewind(0);
-    wait(s, r, "modeld: ready, 3 records, 1 objects");
+    wait(
+        s,
+        r,
+        &format!("modeld: ready, {} records, {ID} objects", 2 * GUIDE + 3),
+    );
     s.rewind(ready);
     launch(s, "docu")?;
-    wait(s, r, &format!("objects: 1 documents: {NAME} (rev 3)"));
-    wait(s, r, "objects: showing object 1 revision 3 of 3");
+    wait(s, r, "objects: window shown");
     let ex = new_window(s, "Documents", &[])?;
+    // Found by search among the guide's documents.
+    s.chord(&["ctrl", "f"])?;
+    s.type_text("meeting")?;
+    wait(s, r, "objects: search \"meeting\": 1 matches");
+    wait(s, r, &format!("objects: 1 documents: {NAME} (rev 3)"));
+    wait(
+        s,
+        r,
+        &format!("objects: showing object {ID} revision 3 of 3"),
+    );
     evidence(s, r, "mbos-07-after-reboot", out)?;
     // 14. Pick revision 2 in the history list (newest first: its second row) with the mouse,
     // then restore it from the keyboard (with a confirmation).
     let (cx, cy) = (ex.content.x, ex.content.y);
-    click(s, cx + 400, cy + 93 + 48)?;
+    click(s, cx + 400, cy + 135 + 48)?;
     wait(
         s,
         r,
         &format!(
-            "objects: showing object 1 revision 2 of 3 ({} bytes)",
+            "objects: showing object {ID} revision 2 of 3 ({} bytes)",
             A_TEXT.len()
         ),
     );
@@ -424,15 +462,108 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     sleep(800);
     evidence(s, r, "mbos-08-restore-confirm", out)?;
     s.chord(&["ret"])?;
-    wait(s, r, "objects: restored object 1 revision 2 as 4");
+    wait(
+        s,
+        r,
+        &format!("objects: restored object {ID} revision 2 as 4"),
+    );
     s.chord(&["ctrl", "o"])?;
     wait(
         s,
         r,
-        &format!("editor: opened object 1 \"{NAME}\" at revision 4"),
+        &format!("editor: opened object {ID} \"{NAME}\" at revision 4"),
     );
     sleep(1000);
     evidence(s, r, "mbos-09-restored", out)?;
+    organize(s, r, out, &ex.id)
+}
+
+/// Rename, collection, export, import, Trash and back, search: identity and history kept.
+fn organize(s: &mut Session, r: &mut Report, out: &Path, ex: &str) -> Result<(), String> {
+    focus(s, ex)?;
+    s.chord(&["f2"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.type_text(RENAMED)?;
+    s.chord(&["ret"])?;
+    wait(
+        s,
+        r,
+        &format!("objects: renamed object {ID} to \"{RENAMED}\""),
+    );
+    s.chord(&["ctrl", "m"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.type_text(COLLECTION)?;
+    s.chord(&["ret"])?;
+    wait(
+        s,
+        r,
+        &format!("objects: moved object {ID} to collection \"{COLLECTION}\""),
+    );
+    // The open Editor follows the rename (an attribute notice, same revision).
+    sleep(1000);
+    focus(s, ex)?;
+    r.check(
+        windows(s)
+            .iter()
+            .any(|w| w.title.starts_with(RENAMED) && w.title.contains("Editor")),
+        || {
+            let t: Vec<String> = windows(s).into_iter().map(|w| w.title).collect();
+            format!("no Editor titled {RENAMED:?}: {t:?}")
+        },
+    );
+    evidence(s, r, "mbos-10-renamed-moved", out)?;
+    // Export the current text (revision 4, A_TEXT) to a file in Home.
+    s.chord(&["ctrl", "e"])?;
+    sleep(1500);
+    evidence(s, r, "mbos-11-export-dialog", out)?;
+    s.chord(&["ret"])?;
+    wait(
+        s,
+        r,
+        &format!(
+            "objects: exported object {ID} to /data/home/{RENAMED}.txt ({} bytes)",
+            A_TEXT.len()
+        ),
+    );
+    // Import that file: a new document named after its first line (the import clears the
+    // search, so it is listed and selected).
+    s.chord(&["ctrl", "i"])?;
+    sleep(1500);
+    s.type_text("team")?;
+    sleep(300);
+    s.chord(&["ret"])?;
+    wait(
+        s,
+        r,
+        &format!(
+            "objects: imported /data/home/{RENAMED}.txt as object {}",
+            ID + 1
+        ),
+    );
+    // To the Trash, seen in the Trash view, put back.
+    s.chord(&["ctrl", "d"])?;
+    wait(
+        s,
+        r,
+        &format!("objects: object {} moved to the trash", ID + 1),
+    );
+    s.chord(&["ctrl", "l"])?;
+    for _ in 0..3 {
+        s.chord(&["down"])?;
+        sleep(300);
+    }
+    wait(s, r, "objects: showing Trash");
+    sleep(800);
+    evidence(s, r, "mbos-12-trash", out)?;
+    s.chord(&["ctrl", "d"])?;
+    wait(s, r, &format!("objects: object {} put back", ID + 1));
+    // Nothing matches absent words.
+    s.chord(&["ctrl", "f"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.type_text("zebra quartz")?;
+    wait(s, r, "objects: search \"zebra quartz\": 0 matches");
+    sleep(800);
+    evidence(s, r, "mbos-13-no-match", out)?;
     Ok(())
 }
 
@@ -444,16 +575,42 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
         .map_err(|e| format!("host read of the journal: {e:?}"))?;
     let rp = mbos_model::journal::replay(&bytes)
         .map_err(|c| format!("journal corrupt at {}", c.offset))?;
-    r.check(rp.torn == 0 && rp.records == 4, || {
+    // The guide, 4 revisions, rename, collection, the import, Trash and back.
+    let want_records = 2 * GUIDE + 9;
+    r.check(rp.torn == 0 && rp.records == want_records, || {
         format!("journal: {} records, {} torn bytes", rp.records, rp.torn)
     });
-    let Some(o) = rp.store.get(1) else {
-        r.check(false, || "journal: no object 1".into());
+    for g in 1..=GUIDE {
+        r.check(
+            rp.store.get(g).is_some_and(|o| {
+                o.collection == "Guida" && o.revisions[0].principal == mbos_model::SYSTEM
+            }),
+            || format!("journal: guide document {g}"),
+        );
+    }
+    r.check(
+        rp.store.get(ID + 1).is_some_and(|o| {
+            o.name == A_TEXT
+                && !o.trashed
+                && o.revisions.len() == 1
+                && o.latest().text == A_TEXT
+                && o.latest().principal == 1000
+        }),
+        || "journal: the imported copy".into(),
+    );
+    let Some(o) = rp.store.get(ID) else {
+        r.check(false, || format!("journal: no object {ID}"));
         return Ok(());
     };
+    r.check(o.collection == COLLECTION && !o.trashed, || {
+        format!(
+            "journal: collection {:?}, trashed {}",
+            o.collection, o.trashed
+        )
+    });
     let b = format!("{A_TEXT}{B_TEXT}");
     let want: [(&str, u64); 4] = [("", 0), (A_TEXT, 0), (&b, 0), (A_TEXT, 2)];
-    r.check(o.name == NAME && o.revisions.len() == want.len(), || {
+    r.check(o.name == RENAMED && o.revisions.len() == want.len(), || {
         format!("journal: {:?} with {} revisions", o.name, o.revisions.len())
     });
     for (i, (rev, (text, from))) in o.revisions.iter().zip(want).enumerate() {
@@ -474,6 +631,14 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
 }
 
 pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), String> {
+    let files = std::fs::read_dir("assets/share/mbos/guide")
+        .map_err(|e| format!("the built-in guide: {e}"))?
+        .count() as u64;
+    if files != GUIDE {
+        return Err(format!(
+            "the guide has {files} files; this test expects {GUIDE}"
+        ));
+    }
     let img = disk(out);
     let _ = std::fs::remove_file(&img);
     let fs = vibe_fs::host::create_image(&img, 32 << 20)?;
