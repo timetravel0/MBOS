@@ -10,7 +10,10 @@ extern "C"{
     static user_other_stack:u8;
     static user_b_after_fault:u8;
     static mut user_stack_pt:u64;
+    #[cfg(not(feature="workspace"))]
     fn enter_user()->!;
+    #[cfg(feature="workspace")]
+    fn enter_workspace()->!;
     fn syscall_entry();
     fn page_fault_entry();
     fn general_fault_entry();
@@ -28,6 +31,12 @@ const EMPTY:Gate=Gate{low:0,selector:0,ist:0,flags:0,mid:0,high:0,zero:0};
 static mut IDT:[Gate;256]=[EMPTY;256];
 static mut STATE:crate::journal::State=crate::journal::State{revision:0,value:0,initial:0};
 static mut FAULT:bool=false;
+#[cfg(feature="workspace")]
+static mut DRAFT:u64=0;
+#[cfg(feature="workspace")]
+static mut PREVIEW:Option<(u64,u64)>=None;
+#[cfg(feature="workspace")]
+static mut STATUS:u64=0;
 
 static mut TASK:u32=1;
 static mut GENERATION:u64=1;
@@ -70,6 +79,9 @@ pub fn run()->!{
         let ptr=Idtr{limit:(core::mem::size_of::<[Gate;256]>()-1) as u16,base:idt as u64};
         asm!("lidt [{}]",in(reg)&ptr,options(readonly,nostack,preserves_flags));
         core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
+        #[cfg(feature="workspace")]
+        {addr_of_mut!(DRAFT).write(state.value);enter_workspace()}
+        #[cfg(not(feature="workspace"))]
         enter_user()
     }
 }
@@ -80,6 +92,11 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         let task=addr_of!(TASK).read();
         let generation=addr_of!(GENERATION).read();
         let state=addr_of!(STATE).read();
+        #[cfg(feature="workspace")]
+        if (16..=18).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
+        // In the workspace profile, old test-only mutation/switch calls are denied.
+        #[cfg(feature="workspace")]
+        if matches!(op,2..=6){return u64::MAX;}
         match op{
             1 if allowed(task,handle,op,generation)=>state.value,
             2 if allowed(task,handle,op,generation)&&state.revision==1&&arg==60000=>{
@@ -130,3 +147,52 @@ extern "C" fn rust_page_fault(frame:*mut u64,address:u64){
 }
 #[no_mangle]
 extern "C" fn rust_bad_fault()->!{line(format_args!("MBOS GENERAL PROTECTION FAULT"));halt()}
+
+#[cfg(feature="workspace")]
+fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State,generation:u64)->u64{
+    if task!=1||!allowed(task,1,1,generation){return u64::MAX;}
+    unsafe{
+        if op==17{return crate::workspace::key();}
+        if op==18{
+            if !allowed(task,handle,2,generation){return u64::MAX;}
+            let draft=addr_of!(DRAFT).read();
+            match arg{
+                1|2=>{
+                    let next=if arg==1{draft.saturating_add(1000).min(999_999_000)}else{draft.saturating_sub(1000)};
+                    addr_of_mut!(DRAFT).write(next);
+                    addr_of_mut!(PREVIEW).write(None);addr_of_mut!(STATUS).write(0);
+                }
+                3=>{
+                    if draft==state.value{addr_of_mut!(STATUS).write(2);}
+                    else{
+                        addr_of_mut!(PREVIEW).write(Some((state.revision,draft)));
+                        addr_of_mut!(STATUS).write(0);
+                        line(format_args!("MBOS WORKSPACE PREVIEW base={} draft={}",state.revision,draft));
+                    }
+                }
+                4=>{
+                    if addr_of!(PREVIEW).read()==Some((state.revision,draft))&&draft!=state.value{
+                        match crate::journal::append(state,state.revision,draft,task as u64){
+                            Ok(next)=>{
+                                addr_of_mut!(STATE).write(next);addr_of_mut!(PREVIEW).write(None);
+                                addr_of_mut!(STATUS).write(1);
+                                line(format_args!("MBOS WORKSPACE COMMITTED revision={} live={} pinned={}",next.revision,next.value,next.initial));
+                            }
+                            Err(())=>{line(format_args!("MBOS WORKSPACE JOURNAL FAILURE"));out(0xf4,0x11);halt()}
+                        }
+                    }else{
+                        addr_of_mut!(STATUS).write(2);
+                        line(format_args!("MBOS WORKSPACE COMMIT DENIED"));
+                    }
+                }
+                5=>{addr_of_mut!(DRAFT).write(state.value);addr_of_mut!(PREVIEW).write(None);addr_of_mut!(STATUS).write(3);}
+                6=>{line(format_args!("MBOS WORKSPACE EXIT"));out(0xf4,0x10);halt()}
+                _=>return u64::MAX
+            }
+        }
+        let current=addr_of!(STATE).read();
+        crate::workspace::draw(current,addr_of!(DRAFT).read(),addr_of!(PREVIEW).read(),addr_of!(STATUS).read());
+        if op==16{line(format_args!("MBOS WORKSPACE READY revision={} live={} pinned={}",current.revision,current.value,current.initial));}
+        0
+    }
+}

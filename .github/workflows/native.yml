@@ -15,7 +15,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y grub-pc-bin grub-common mtools xorriso qemu-system-x86
       - run: bash native/build.sh
       - run: python3 native/acceptance.py
+      - run: bash native/build.sh workspace
+      - run: python3 native/workspace_acceptance.py
       - uses: actions/upload-artifact@v4
         with:
           name: mbos-native-iso
-          path: native/target/mbos-native.iso
+          path: |
+            native/target/mbos-native.iso
+            native/target/mbos-workspace.iso

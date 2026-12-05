@@ -8,6 +8,8 @@ mod capability;
 mod disk;
 mod journal;
 mod isolation;
+#[cfg(feature="workspace")]
+mod workspace;
 
 struct Serial;
 impl Serial{

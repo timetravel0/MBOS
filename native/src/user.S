@@ -158,3 +158,27 @@ user_fail:
 .skip 4096
 .section .second_stack,"aw",@nobits
 .skip 4096
+
+.section .user_text,"ax"
+.global workspace_entry
+workspace_entry:
+    mov eax,16
+    int 0x80
+workspace_loop:
+    mov eax,17
+    int 0x80
+    mov rsi,rax
+    mov eax,18
+    mov edi,1
+    int 0x80
+    jmp workspace_loop
+.section .text
+.global enter_workspace
+enter_workspace:
+    push 0x1b
+    push 0x401000
+    push 2
+    push 0x23
+    lea rax,[rip+workspace_entry]
+    push rax
+    jmp clear_context

@@ -12,3 +12,6 @@ opt-level = "s"
 lto = true
 
 [workspace]
+
+[features]
+workspace = []

@@ -1,0 +1,60 @@
+"""Interactive workspace acceptance through QEMU keyboard, serial, and screen."""
+import json,os,pathlib,socket,subprocess,tempfile,time
+root=pathlib.Path(__file__).resolve().parent
+def session(base,disk,rev,value,edit):
+    serial=base/"serial.log";qmp=base/"qmp.sock";qmp.unlink(missing_ok=True)
+    with serial.open("wb") as log:
+        p=subprocess.Popen(["bash",str(root/"run.sh"),"workspace"],stdout=log,stderr=subprocess.STDOUT,env={**os.environ,"MBOS_NATIVE_DISK":str(disk),"MBOS_NATIVE_DISPLAY":"none","MBOS_NATIVE_QMP":str(qmp)})
+        def wait(marker):
+            end=time.monotonic()+30
+            while time.monotonic()<end:
+                s=serial.read_text(errors="replace")
+                if marker in s:return
+                if p.poll() is not None:break
+                time.sleep(.05)
+            raise AssertionError(marker+"\n"+serial.read_text(errors="replace"))
+        try:
+            wait(f"MBOS WORKSPACE READY revision={rev} live={value} pinned=50000")
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(5);sock.connect(str(qmp));io=sock.makefile("rwb")
+                json.loads(io.readline())
+                def cmd(name,args=None):
+                    msg={"execute":name}
+                    if args is not None:msg["arguments"]=args
+                    io.write(json.dumps(msg).encode()+b"\n");io.flush()
+                    while True:
+                        res=json.loads(io.readline())
+                        if "error" in res:raise AssertionError(res)
+                        if "return" in res:return res["return"]
+                cmd("qmp_capabilities")
+                def key(k):
+                    cmd("human-monitor-command",{"command-line":"sendkey "+k})
+                    time.sleep(.2)
+                shot=base/f"workspace-{rev}.ppm"
+                cmd("screendump",{"filename":str(shot)})
+                raw=shot.read_bytes()
+                assert raw.startswith(b"P6") and len(raw)>10000
+                # Nonblank framebuffer; serial/keyboard assertions verify behavior.
+                assert len(set(raw[100:]))>2
+                if edit:
+                    key("equal");key("ret");wait("MBOS WORKSPACE COMMIT DENIED")
+                    key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
+                    # Change invalidates the reviewed value.
+                    key("equal");key("ret")
+                    end=time.monotonic()+5
+                    while serial.read_text(errors="replace").count("MBOS WORKSPACE COMMIT DENIED")<2 and time.monotonic()<end:time.sleep(.05)
+                    assert serial.read_text(errors="replace").count("MBOS WORKSPACE COMMIT DENIED")==2
+                    key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=52000")
+                    key("esc");key("equal");key("p")
+                    wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
+                    key("ret");wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000")
+                key("q");wait("MBOS WORKSPACE EXIT")
+            assert p.wait(timeout=10)==33
+        finally:
+            if p.poll() is None:p.kill();p.wait()
+            print(serial.read_text(errors="replace"))
+with tempfile.TemporaryDirectory() as d:
+    base=pathlib.Path(d);disk=base/"workspace.img"
+    session(base,disk,1,50000,True)
+    session(base,disk,2,51000,False)
+print("MBOS NATIVE WORKSPACE KEYBOARD + REVIEW + PERSISTENCE PASS")

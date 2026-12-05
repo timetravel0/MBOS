@@ -21,3 +21,25 @@ Do not load untrusted programs. QEMU exit 33 means fixture success; 35 means
 journal failure. Manual run uses target/native-data.img (1 MiB); only use
 a dedicated image. No Linux kernel or copied upstream source.
 The roadmap is authoritative.
+
+## Model Workspace
+
+Build and start the separate interactive profile:
+
+```sh
+bash native/build.sh workspace
+bash native/run.sh workspace
+```
+
+VGA 80x25 native text-mode panels, PS/2 keyboard, no Linux or web UI. The
+fixed Ring-3 client requests keyboard events and commands; kernel-owned
+renderer and transaction logic draw model projections. +/- changes the
+transient draft by 1000; P reviews impact; Enter commits only the exact
+reviewed value and revision; Esc cancels; Q exits. The probe's automatic
+write syscalls are disabled in this profile. Separate default workspace disk.
+The report/contract are fixed projections of one budget, not general model
+objects or a dynamic graph. This is not a pixel GUI, general userspace
+compositor, independent desktop applications or semantic parity. No mouse,
+scheduler, user-controlled arbitrary text, authentication or network.
+The GUI fixture uses QMP keyboard events, screenshot nonblank check and
+reboot persistence, with no credentials.
