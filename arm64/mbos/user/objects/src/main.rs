@@ -27,7 +27,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use mbos_client::model::proto::{Entry, Reply, Request as Req, RevInfo};
-use mbos_client::model::store::Field;
+use mbos_client::model::store::{Field, valid_name};
 use mbos_client::model::{Error as ModelError, MAX_NAME, MAX_TEXT};
 use mbos_client::{Client, Failure};
 use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
@@ -134,12 +134,12 @@ fn import_name(path: &str, text: &str) -> String {
         .map(|l| l.trim_start_matches('#').trim())
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    if !first.is_empty() && first.chars().count() <= 80 {
+    if first.chars().count() <= 80 && valid_name(first) {
         return first.into();
     }
     let file = path.rsplit('/').next().unwrap_or(path);
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s).trim();
-    String::from(if stem.is_empty() { "Imported" } else { stem })
+    String::from(if valid_name(stem) { stem } else { "Imported" })
 }
 
 fn describe(f: Failure) -> String {
@@ -522,11 +522,14 @@ impl Explorer {
     }
 
     fn import(&mut self, ui: &mut Ui<Msg>, path: &str) {
+        // Checked before reading, so a huge file is never loaded.
+        let big = fs::metadata(path).is_ok_and(|m| m.len() > MAX_TEXT as u64);
         let bytes = match fs::read(path) {
+            Ok(_) if big => Vec::new(),
             Ok(b) => b,
             Err(e) => return self.say(ui, &format!("Cannot read {path} ({e:?})")),
         };
-        let refused = if bytes.len() > MAX_TEXT {
+        let refused = if big || bytes.len() > MAX_TEXT {
             Some("Too large to import: documents hold up to 32 KiB of text.")
         } else if core::str::from_utf8(&bytes).is_err() {
             Some("Not a text file: only UTF-8 text can be imported.")

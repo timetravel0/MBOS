@@ -482,6 +482,16 @@ fn first(t: &mut T, ctl: &Control) {
         "revoked channel stays refused",
     );
     t.check(
+        cut(&set(&mut x, id, Field::Name("no".into())))
+            && cut(&x.call(&Request::Search { query: "a".into() })),
+        "revoked channel cannot organize or search",
+    );
+    t.check(
+        ctl.bind(mbos_client::model::SYSTEM, true)
+            .is_ok_and(|h| cut(&Client::from_handle(h).call(&Request::List))),
+        "no channel is served as the system principal",
+    );
+    t.check(
         matches!(
             x.delegate(),
             Err(Failure::Service(E::Denied) | Failure::Transport(_))

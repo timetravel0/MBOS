@@ -11,7 +11,8 @@
 //! On the first start (an empty journal) it adds the built-in guide: every file of
 //! [`GUIDE`] in name order becomes a document (name: its first line) in the collection
 //! "Guida", committed as ordinary records by [`SYSTEM`]. From then on the journal alone is
-//! the truth: the files are never read again.
+//! the truth: the files are never read again. A crash during that first start leaves the
+//! guide partial (it is not resumed: the journal is no longer empty).
 //!
 //! The journal is replayed at start (`mbos_model::journal::replay`). A torn last append is
 //! truncated and reported; any other damage makes the service refuse every request
@@ -27,7 +28,7 @@ use alloc::vec::Vec;
 
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
-use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo};
+use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit};
 use mbos_model::store::{Change, Field, Record, Store};
 use mbos_model::{
     Edit, Error, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, next_revision, resource,
@@ -393,8 +394,7 @@ impl Service {
                 trashed: o.trashed,
             })
             .collect();
-        let skip = v.len().saturating_sub(MAX_ENTRIES);
-        v.drain(..skip);
+        fit(&mut v);
         Reply::Listing(v)
     }
 
@@ -516,14 +516,6 @@ fn main() {
             println!("modeld: wait failed ({:?}); stopping", e);
             return;
         }
-        let mut buf = Vec::new();
-        let mut hs = Vec::new();
-        if items[0].observed & signals::READABLE != 0 && control.read(&mut buf, &mut hs).is_ok() {
-            match Control::decode(&buf) {
-                Ok(c) => svc.control(c, &mut hs, &mut conns),
-                Err(_) => println!("modeld: malformed control message"),
-            }
-        }
         let mut closed = Vec::new();
         for (i, it) in items[1..].iter().enumerate() {
             if it.observed & signals::READABLE != 0 {
@@ -577,6 +569,15 @@ fn main() {
         }
         for i in closed.into_iter().rev() {
             conns.remove(i);
+        }
+        // Last: a bind or revocation changes `conns`, which `items[1..]` indexes above.
+        let mut buf = Vec::new();
+        let mut hs = Vec::new();
+        if items[0].observed & signals::READABLE != 0 && control.read(&mut buf, &mut hs).is_ok() {
+            match Control::decode(&buf) {
+                Ok(c) => svc.control(c, &mut hs, &mut conns),
+                Err(_) => println!("modeld: malformed control message"),
+            }
         }
     }
 }

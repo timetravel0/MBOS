@@ -10,6 +10,26 @@ use crate::{Error, MAX_NAME, MAX_TEXT};
 
 /// Most entries in one listing or history reply (the newest are kept).
 pub const MAX_ENTRIES: usize = 256;
+/// Most bytes of one encoded reply: below the kernel's 64 KiB message limit, which a reply
+/// that does not fit would turn into a lost channel.
+pub const MAX_REPLY: usize = 60 * 1024;
+
+/// Drops the oldest entries until the listing fits in one reply ([`MAX_ENTRIES`] and
+/// [`MAX_REPLY`]).
+pub fn fit(v: &mut Vec<Entry>) {
+    // seq, tag, count; each entry: id, rev, two length-prefixed strings, trashed.
+    let size = |e: &Entry| 8 + 8 + 4 + e.name.len() + 4 + e.collection.len() + 1;
+    let (mut n, mut bytes) = (0, 9);
+    for e in v.iter().rev() {
+        if n == MAX_ENTRIES || bytes + size(e) > MAX_REPLY {
+            break;
+        }
+        n += 1;
+        bytes += size(e);
+    }
+    let skip = v.len() - n;
+    v.drain(..skip);
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -333,9 +353,12 @@ impl Control {
         };
         r.end()?;
         match c {
-            Control::Bind { principal: 0, .. } | Control::Revoke { principal: 0 } => {
-                Err(Error::Malformed)
+            // 0 is nobody; SYSTEM is reserved for what the system ships.
+            Control::Bind {
+                principal: 0 | crate::SYSTEM,
+                ..
             }
+            | Control::Revoke { principal: 0 } => Err(Error::Malformed),
             c => Ok(c),
         }
     }
@@ -365,6 +388,7 @@ mod tests {
             &[1, 1, 0, 0, 0, 2],
             &[2, 0, 0, 0, 0],
             &[2, 1, 0, 0, 0, 0],
+            &[1, 1, 0, 0, 0, 1],
             &[3],
             &[],
         ] {
@@ -441,6 +465,31 @@ mod tests {
         }
         .encode(1);
         assert_eq!(Request::decode(&long), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn a_fitted_listing_always_fits_in_one_message() {
+        let long = |c: char| core::iter::repeat_n(c, MAX_NAME).collect::<String>();
+        let mut v: Vec<Entry> = (1..=MAX_ENTRIES as u64 + 10)
+            .map(|id| Entry {
+                id,
+                rev: u64::MAX,
+                name: long('n'),
+                collection: long('c'),
+                trashed: true,
+            })
+            .collect();
+        fit(&mut v);
+        let bytes = Reply::Listing(v.clone()).encode(u32::MAX).len();
+        assert!(bytes <= MAX_REPLY && bytes > MAX_REPLY - 300, "{bytes}");
+        assert_eq!(
+            v.last().map(|e| e.id),
+            Some(MAX_ENTRIES as u64 + 10),
+            "newest kept"
+        );
+        let mut small: Vec<Entry> = v.iter().take(3).cloned().collect();
+        fit(&mut small);
+        assert_eq!(small.len(), 3);
     }
 
     #[test]

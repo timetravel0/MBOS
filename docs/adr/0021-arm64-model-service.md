@@ -63,7 +63,14 @@ Status: accepted (arm64-native). Context: [ARM64_INTEGRATION](../ARM64_INTEGRATI
    journal) modeld commits the files of `/share/mbos/guide` (system image, from
    `arm64/mbos/assets/`) as documents of `mbos_model::SYSTEM` in the collection "Guida".
    The files are never read again: the journal stays the only source of truth, and the
-   user may edit, trash or restore guide documents like any other.
+   user may edit, trash or restore guide documents like any other. `SYSTEM` cannot be
+   bound to a channel. A crash during that first start leaves the guide partial: it is
+   not resumed once the journal holds records.
+
+9. **Replies fit one message.** A listing keeps the newest entries that fit in
+   `proto::MAX_REPLY` (60 KiB, under the kernel's 64 KiB message limit); a reply that
+   did not fit would close the caller's channel. With very many documents the oldest
+   are not listed (filtering by place happens in the app, after that cut).
 
 ## Consequences and limits
 

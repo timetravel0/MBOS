@@ -165,6 +165,9 @@ impl Object {
 
     /// Whether the name or the current text contains `query`, ignoring case.
     pub fn matches(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
         let q = query.to_lowercase();
         self.name.to_lowercase().contains(&q) || self.latest().text.to_lowercase().contains(&q)
     }
