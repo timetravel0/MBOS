@@ -15,21 +15,21 @@ def boot(disk):
     return p.returncode,out
 with tempfile.TemporaryDirectory() as d:
     disk=pathlib.Path(d)/"model.img"
-    for i in (1,2):
+    for i in (1,5):
         code,out=boot(disk)
         assert code==33,code
-        for marker in ("MBOS NATIVE BOOT OK","MBOS METAMODEL LIVE PINNED IMPACT PASS",f"MBOS JOURNAL RECOVERED revision={i}", "MBOS SUPERVISOR MEMORY DENIED","MBOS RING3 MODEL SYSCALL PASS","MBOS UNMAPPED STACK DENIED","MBOS HANDLE + MAILBOX + PRIVATE STACK PASS","LIVE budget=60000 PINNED contract=50000 revision=2"):
+        for marker in ("MBOS NATIVE BOOT OK","MBOS METAMODEL LIVE PINNED IMPACT PASS",f"MBOS JOURNAL RECOVERED revision={i}", "MBOS SUPERVISOR MEMORY DENIED","MBOS RING3 MODEL SYSCALL PASS","MBOS UNMAPPED STACK DENIED","MBOS HANDLE + MAILBOX + PRIVATE STACK PASS","LIVE budget=60000 PINNED contract=50000 revision=5"):
             assert marker in out,marker
         assert ("MBOS JOURNAL COMMITTED revision=2" in out)==(i==1)
     original=disk.read_bytes()
-    def record(rev,value,initial=50000,actor=1):
+    def record(rev,value,initial=50000,actor=1,id=0,kind=0,previous=0):
         b=bytearray(512)
-        struct.pack_into("<8sQQQQ",b,0,b"MBOSN001",rev,value,initial,actor)
+        struct.pack_into("<8sQQQQQQQ",b,0,b"MBOSN001",rev,value,initial,actor,id,kind,previous)
         struct.pack_into("<I",b,508,zlib.crc32(b[:508]))
         return bytes(b)
-    expected=record(1,50000,actor=0)+record(2,60000)
-    assert original[:1024]==expected
-    assert not any(original[1024:])
+    expected=record(1,50000,actor=0)+record(2,60000)+record(3,25,id=4,kind=1)+record(4,1,id=5,kind=2)+record(5,75,id=4,kind=1,previous=3)
+    assert original[:len(expected)]==expected
+    assert not any(original[len(expected):])
     print("SCENARIO persisted_bytes_and_crc PASS")
     def rejected(name,offset,payload):
         trial=pathlib.Path(d)/(name+".img")
@@ -46,10 +46,13 @@ with tempfile.TemporaryDirectory() as d:
     rejected("wrong_initial_valid_crc",512,record(2,60000,initial=60000))
     rejected("out_of_range_valid_crc",512,record(2,1_000_000_000))
     rejected("gap_before_record",512,bytes(512)+record(3,60000))
-    reserved=bytearray(record(2,60000));reserved[40]=1
+    reserved=bytearray(record(2,60000));reserved[64]=1
     struct.pack_into("<I",reserved,508,zlib.crc32(reserved[:508]))
     rejected("reserved_field_valid_crc",512,reserved)
     rejected("torn_record",512,record(2,60000)[:24]+bytes(488))
+    rejected("extra_stale_revision",2048,record(5,75,id=4,kind=1,previous=2))
+    rejected("extra_kind_change",2048,record(5,1,id=4,kind=2,previous=3))
+    rejected("extra_invalid_boolean",1536,record(4,2,id=5,kind=2))
     assert disk.read_bytes()==original
     print("MBOS NATIVE PERSISTENCE + CORRUPTION DENIAL PASS")
 

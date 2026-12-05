@@ -113,3 +113,13 @@ competing writes, full journal, read/write failure, ambiguous successful write
 with failed readback, torn write, and recovery read failure. This does not prove
 physical ATA behavior or power-loss atomicity; QEMU acceptance remains required.
 No new production code or dependency is introduced by the harness.
+
+The journal now accepts additional typed scalar objects (IDs 4..63) in the
+same sequential log, preserving the legacy budget format. Kind 1 is progress
+0..100, kind 2 boolean, kind 3 bounded amount. Identity/kind is immutable,
+creation requires previous revision 0, updates require the object's exact
+previous global sequence. No second authoritative store. The probe-only ABI
+creates and updates project progress and engineering test result, verifies
+stale/type/authority denial and reopens the exact persisted values after reboot.
+The workspace still edits only Budget via review; extra objects have no GUI or
+general user-facing write API yet. No persisted ontology or relation creation.

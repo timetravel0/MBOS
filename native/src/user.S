@@ -145,6 +145,60 @@ user_entry:
     test rax,rax
     jne user_fail
 already_updated:
+    mov eax,33
+    mov edi,1
+    mov esi,4
+    int 0x80
+    cmp rax,-1
+    jne extra_present
+    # Project progress: id4 kind1, new value25.
+    mov eax,32
+    mov edi,1
+    movabs rsi,(25 | (4<<30) | (1<<36))
+    int 0x80
+    cmp rax,3
+    jne user_fail
+    # Engineering test: id5 kind2, boolean pass.
+    mov eax,32
+    mov edi,1
+    movabs rsi,(1 | (5<<30) | (2<<36))
+    int 0x80
+    cmp rax,4
+    jne user_fail
+    mov eax,32
+    mov edi,1
+    movabs rsi,(75 | (4<<30) | (1<<36) | (3<<38))
+    int 0x80
+    cmp rax,5
+    jne user_fail
+extra_present:
+    mov eax,33
+    mov edi,1
+    mov esi,4
+    int 0x80
+    movabs rdx,(75 | (1<<30) | (5<<32))
+    cmp rax,rdx
+    jne user_fail
+    mov eax,33
+    mov edi,1
+    mov esi,5
+    int 0x80
+    movabs rdx,(1 | (2<<30) | (4<<32))
+    cmp rax,rdx
+    jne user_fail
+    # Stale revision and invalid boolean must not append.
+    mov eax,32
+    mov edi,1
+    movabs rsi,(50 | (4<<30) | (1<<36) | (3<<38))
+    int 0x80
+    cmp rax,-1
+    jne user_fail
+    mov eax,32
+    mov edi,1
+    movabs rsi,(2 | (5<<30) | (2<<36) | (4<<38))
+    int 0x80
+    cmp rax,-1
+    jne user_fail
     mov eax,1
     mov edi,1
     int 0x80
@@ -166,6 +220,12 @@ user_after_fault:
     jmp user_fail
 .global user_b
 user_b:
+    mov eax,33
+    mov edi,3
+    mov esi,4
+    int 0x80
+    cmp rax,-1
+    jne user_fail
     cmp qword ptr [0x400000],0
     jne user_fail
     mov eax,1

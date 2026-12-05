@@ -103,3 +103,24 @@ fn values(s:journal::State)->[u64;3]{[1,2,3].map(|id|metamodel::resolve(s,id).un
         assert_eq!(disk::snapshot(),before);
     }
 }
+
+#[test] fn project_progress_and_engineering_result_are_independent(){
+    let mut s=fresh();
+    s=journal::put_extra(s,4,1,0,25,1).unwrap();
+    s=journal::put_extra(s,5,2,0,1,1).unwrap();
+    s=journal::put_extra(s,4,1,2,75,1).unwrap();
+    let before=disk::snapshot();
+    for (id,kind,rev,value,actor) in [(4,1,2,80,1),(4,2,4,1,1),(5,2,3,2,1),(5,2,3,0,2),(6,1,0,101,1),(2,1,0,10,1)]{
+        assert!(journal::put_extra(s,id,kind,rev,value,actor).is_err());
+        assert_eq!(disk::snapshot(),before);
+    }
+    let s=journal::recover().unwrap();
+    assert_eq!(journal::get_extra(s,4),Ok(Some((4,1,75))));
+    assert_eq!(journal::get_extra(s,5),Ok(Some((3,2,1))));
+    assert_eq!(values(s),[50000,50000,50000]);
+    sassert_noop(s);
+}
+fn sassert_noop(s:journal::State){
+    assert_eq!(journal::get_extra(s,6),Ok(None));
+    assert!(journal::historical(s,2).is_err());
+}

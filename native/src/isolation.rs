@@ -113,6 +113,21 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         #[cfg(feature="workspace")]
         if matches!(op,2..=6){return u64::MAX;}
         match op{
+            #[cfg(not(feature="workspace"))]
+            32 if allowed(task,handle,2,generation)&&arg>>44==0=>{
+                let id=(arg>>30)&63;let kind=(arg>>36)&3;let previous=(arg>>38)&63;
+                match crate::journal::put_extra(state,id,kind,previous,arg&0x3fffffff,u64::from(task)){
+                    Ok(next)=>{addr_of_mut!(STATE).write(next);next.revision}
+                    Err(())=>u64::MAX
+                }
+            }
+            #[cfg(not(feature="workspace"))]
+            33 if task==1&&allowed(task,handle,1,generation)=>{
+                match crate::journal::get_extra(state,arg){
+                    Ok(Some((rev,kind,value)))=>value|(kind<<30)|(rev<<32),
+                    _=>u64::MAX
+                }
+            }
             1 if allowed(task,handle,op,generation)=>crate::metamodel::resolve(state,if handle==3{2}else{1}).unwrap_or(u64::MAX),
             2 if allowed(task,handle,op,generation)&&state.revision==1&&arg==60000=>{
                 match crate::journal::append(state,1,arg,task as u64){
@@ -126,7 +141,7 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
             5 if allowed(task,handle,op,generation)=>{
                 let value=addr_of!(MAILBOX).read();addr_of_mut!(MAILBOX).write(None);value.unwrap_or(u64::MAX)
             }
-            3 if task==1&&addr_of!(FAULT).read()&&state.revision==2&&state.value==60000=>{
+            3 if task==1&&addr_of!(FAULT).read()&&state.revision==5&&state.value==60000=>{
                 addr_of_mut!(user_stack_pt).write_volatile(0x8000000000401007);
                 asm!("invlpg [{}]",in(reg)0x400000usize,options(nostack,preserves_flags));
                 core::ptr::write_bytes(0x400000 as *mut u8,0,4096);

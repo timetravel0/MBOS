@@ -32,3 +32,7 @@ pub fn verify(state:State)->Result<(),()>{
     crate::line(format_args!("MBOS METAMODEL LIVE PINNED IMPACT PASS"));
     Ok(())
 }
+
+pub fn scalar_valid(kind:u64,value:u64)->bool{
+    match kind{1=>value<=100,2=>value<=1,3=>value<=999_999_999,_=>false}
+}
