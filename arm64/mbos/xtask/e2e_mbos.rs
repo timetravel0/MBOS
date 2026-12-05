@@ -129,22 +129,58 @@ fn click(s: &mut Session, x: i32, y: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// Clicks a point of window `id`'s content that no other window covers (focus it).
+/// Points of window `w` no other window covers: its title bar first (clicking there only
+/// focuses and raises), then its content.
+fn uncovered(all: &[Win], w: &Win) -> Vec<(i32, i32)> {
+    let (f, c) = (w.frame, w.content);
+    let title = (f.y + 6..c.y - 6)
+        .step_by(6)
+        .flat_map(|y| (f.x + 48..f.x + f.w - 150).step_by(12).map(move |x| (x, y)));
+    let body = (c.y + 40..c.y + c.h - 8)
+        .step_by(8)
+        .flat_map(|y| (c.x + 4..c.x + c.w - 4).step_by(8).map(move |x| (x, y)));
+    title
+        .chain(body)
+        .filter(|&(x, y)| !all.iter().any(|o| o.id != w.id && o.frame.contains(x, y)))
+        .collect()
+}
+
+/// Focuses window `id` with a click where nothing covers it; checks the compositor says so.
 fn focus(s: &mut Session, id: &str) -> Result<(), String> {
-    let all = windows(s);
-    let w = all.iter().find(|w| w.id == id).ok_or("window gone")?;
-    let c = w.content;
-    for y in (c.y + 40..c.y + c.h - 8).step_by(8) {
-        for x in (c.x + 4..c.x + c.w - 4).step_by(8) {
-            if !all.iter().any(|o| o.id != id && o.frame.contains(x, y)) {
-                click(s, x, y)?;
-                // The raise is logged once the window list settles.
-                sleep(700);
+    for _ in 0..3 {
+        let all = windows(s);
+        let w = all.iter().find(|w| w.id == id).ok_or("window gone")?;
+        let &(x, y) = uncovered(&all, w)
+            .first()
+            .ok_or_else(|| format!("window {id} is covered"))?;
+        click(s, x, y)?;
+        for _ in 0..10 {
+            sleep(300);
+            if focused(s).as_deref() == Some(id) {
                 return Ok(());
             }
         }
     }
-    Err(format!("window {id} is covered"))
+    Err(format!("window {id} did not take the focus"))
+}
+
+/// The focused window of the newest `wmlog` report.
+fn focused(s: &Session) -> Option<String> {
+    let log = s.serial_lines();
+    let start = log
+        .iter()
+        .rposition(|l| l.contains("compositor: windows "))?;
+    log[start + 1..]
+        .iter()
+        .filter(|l| l.contains("compositor: window "))
+        .find(|l| l.contains(" focused"))
+        .and_then(|l| {
+            l.split("compositor: window ")
+                .nth(1)?
+                .split(' ')
+                .next()
+                .map(String::from)
+        })
 }
 
 fn launch(s: &mut Session, query: &str) -> Result<(), String> {
