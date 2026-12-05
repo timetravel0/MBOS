@@ -263,7 +263,10 @@ impl Explorer {
                 (e, r)
             })
             .collect();
-        let pos = want.and_then(|id| rows.iter().position(|(e, _)| e.id == id));
+        // The document asked for, else the first one (nothing selected only when empty).
+        let pos = want
+            .and_then(|id| rows.iter().position(|(e, _)| e.id == id))
+            .or((!rows.is_empty()).then_some(0));
         let n = rows.len();
         let names: Vec<String> = rows
             .iter()
