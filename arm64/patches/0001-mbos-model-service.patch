@@ -178,6 +178,58 @@ index 7f989bb..d11672f 100644
              ents[k] = ents[i];
              k += 1;
          }
+diff --git a/kernel/src/fs/model_store.rs b/kernel/src/fs/model_store.rs
+new file mode 100644
+index 0000000..df8bc67
+--- /dev/null
++++ b/kernel/src/fs/model_store.rs
+@@ -0,0 +1,46 @@
++//! MBOS patch: the model store, one journal file in [`vfs::MODEL_DIR`] at the root of the
++//! data volume. Path-taking calls never reach it ([`super::UserPath`] refuses the directory
++//! and everything below it, listings leave it out), exactly as for the secret store. The only
++//! way in is `MODEL_STORE_OPEN` with a resource carrying `rights::MODEL_STORE`, which returns
++//! a file handle that cannot be duplicated or transferred. The kernel knows nothing of the
++//! journal's format: the model service owns it (append, sync, recovery).
++
++use alloc::sync::Arc;
++
++use vibe_abi::{fs as vfs, rights};
++
++use super::{File, FileSystem, Resolved};
++use crate::object::{Error, KResult};
++use crate::sync::Mutex;
++
++pub const JOURNAL: &str = "journal";
++/// Rights of the returned handle: no `DUPLICATE`, `TRANSFER` or `MAP`.
++pub const RIGHTS: u32 = rights::READ | rights::WRITE | rights::WAIT;
++
++static LOCK: Mutex<()> = Mutex::new(());
++
++/// Opens the journal on `fs` (mount `fs_id`), creating it and its directory if missing.
++pub fn open(fs: Arc<dyn FileSystem>, fs_id: u64) -> KResult<Arc<File>> {
++    let _g = LOCK.lock();
++    if fs.read_only() {
++        return Err(Error::READ_ONLY);
++    }
++    let root = fs.root();
++    let dir = match root.lookup(vfs::MODEL_DIR) {
++        Ok(d) => d,
++        Err(Error::NOT_FOUND) => fs.create(&*root, vfs::MODEL_DIR, vfs::KIND_DIR, false)?,
++        Err(e) => return Err(e),
++    };
++    if dir.kind() != vfs::KIND_DIR {
++        return Err(Error::NOT_DIR);
++    }
++    // `create` returns an existing entry as is; only a regular file comes back registered
++    // as open, which the `File` pairs with its close.
++    let node = fs.create(&*dir, JOURNAL, vfs::KIND_FILE, false)?;
++    if node.kind() != vfs::KIND_FILE {
++        return Err(Error::IS_DIR);
++    }
++    let file = File::open(Resolved { node, fs: fs.clone(), fs_id }, &[], false);
++    fs.sync()?;
++    Ok(file)
++}
 diff --git a/kernel/src/proc/mod.rs b/kernel/src/proc/mod.rs
 index 072aa44..a2b52b4 100644
 --- a/kernel/src/proc/mod.rs
