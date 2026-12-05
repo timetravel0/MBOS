@@ -123,3 +123,19 @@ the test proves MBOS does not weaken them. It runs on the CI Linux host, not yet
 Root and host are trusted. Same-UID programs are indistinguishable. The disk is not encrypted
 and history can be rolled back by anyone with the disk. Denial of service is only partly bounded (per-UID connection limits). None of these may be claimed as solved without a control and a negative test
 listed in this file.
+
+## ARM64 profile (arm64-native, experimental)
+
+On the pinned vibeOS foundation the boundaries differ; decision and controls in
+[ADR-0021](adr/0021-arm64-model-service.md), evidence in the ROADMAP.
+
+| ID | Boundary | Crossing | Control | Negative test |
+|---|---|---|---|---|
+| TA-1 | Any process ↔ journal file | path syscalls under `/data` | kernel refuses every path into `/data/.model` (normalised), listings hide it; only `MODEL_STORE_OPEN` with `rights::MODEL_STORE` opens it, handle not duplicable/transferable/mappable | `mbos-test first`: open/stat/create/mkdir/unlink/rename/rmdir variants refused, `MODEL_STORE_OPEN` without the right refused |
+| TA-2 | Session, apps ↔ store authority | handle inheritance | only `/bin/modeld` gets `MODEL_STORE`; session root and console lack it (compile-time assertions) | upstream suite + `mbos-test` |
+| TA-3 | App ↔ modeld | client channel bound by the launcher | identity from the channel, never the message; no handles accepted; principal 0 refused; generation-based revocation closes channels; per-principal and global channel quotas | forged control on a client channel, revoked channel, quota, read-only principal, unauthorized editor (`e2e --only mbos`) |
+| TA-4 | modeld ↔ disk | append + sync | hash-chained frames; only an interrupted last append is dropped; damage fails closed | damaged-journal boot, three power cuts |
+
+Open on ARM64 (ADR-0021): reply-budget exhaustion by a granted app, no quotas, principal-wide
+authorization, modeld killable by a `process` app, planted journal from an unpatched kernel,
+no encryption at rest.

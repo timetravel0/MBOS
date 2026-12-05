@@ -229,3 +229,11 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `mbos SOCKET gateway ADDR UID TLS_DIR PUBLIC_HOST`: a public host requires TLS, is added to the generated certificate and to the accepted `Host` names; the console token is disabled (`MBOS WEB READY ... LAN NAME SESSIONS ONLY`).
 - Tests: `lan_gateway_requires_tls_and_accepts_only_sessions` (host), `MBOS SECURE LAN GATE PASS` in `secure_smoke.py` (guest reached through the runner's non-loopback address).
 - Guest: in LAN mode a default route via 10.0.2.2, because QEMU shows non-loopback clients with their real address; `restrict=on` still blocks guest-initiated traffic.
+
+## ARM64: authoritative model service and first vertical slice (arm64-native)
+- vibeOS changes as a versioned patch (`arm64/patches/`) applied by `arm64/stage.sh`; MBOS sources in `arm64/mbos/`.
+- Kernel: protected `/data/.model`, `MODEL_STORE` right and `MODEL_STORE_OPEN` (86) ([ADR-0021](docs/adr/0021-arm64-model-service.md)).
+- `modeld`: single authoritative service, hash-chained journal, torn-tail recovery, fail-closed on damage, channel-bound identities and revocation.
+- `mbos-model`: portable engine shared by host tests and guest; replaces `model-core.rs`. The ephemeral IPC probe (`arm64/guest`) is removed.
+- Documents (Object Explorer) and Editor object mode: create, edit, save with revision precondition, live change notices, stale-save refusal, history and confirmed restore.
+- Acceptance: `arm64/model-test.py` and `cargo xtask e2e --only mbos` with real screenshots.
