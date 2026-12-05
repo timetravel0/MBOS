@@ -1,0 +1,3 @@
+[submodule "arm64/vibeos"]
+	path = arm64/vibeos
+	url = https://github.com/DimitriFourny/vibeOS.git

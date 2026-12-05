@@ -1,0 +1,29 @@
+# MBOS ARM64 foundation experiment
+
+The original MBOS Linux and x86-64 native profiles remain intact. This directory
+pins the complete upstream vibeOS source as a git submodule, not a fork of the
+MBOS data model. See upstream LICENSE (MIT) and assets/fonts for OFL notices.
+No upstream functionality is yet claimed as MBOS semantic or security parity.
+
+```sh
+git submodule update --init arm64/vibeos
+bash arm64/verify-upstream.sh
+cd arm64/vibeos
+cargo xtask run --release --tcg --no-net --res 1280x800
+cargo xtask test --release --tcg
+cargo xtask e2e --release --tcg --no-net
+cargo xtask fstest --release --tcg --no-net --iterations 3
+```
+
+Install QEMU aarch64 and Rust via rustup first; the upstream toolchain file
+pins the version and targets. Use disposable VM disks only. Never supply
+real API keys or SSH credentials. The baseline tests may use hermetic network
+fixtures; no production networking or secret storage is approved.
+
+Architecture: reuse the upstream kernel, scheduler, memory, drivers, COW
+filesystem, compositor, widget toolkit, app framework, terminal, editor and
+file manager where suitable. MBOS-specific code belongs outside the upstream
+submodule. Changes to upstream are reviewed, maintained patches or a dedicated
+fork, not ad hoc edits in a detached checkout. The first MBOS vertical slice
+is an authorized model object edited and read through separate GUI processes,
+with durable revisions and recovery. See docs/ARM64_INTEGRATION.md.

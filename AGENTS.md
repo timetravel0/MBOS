@@ -53,3 +53,11 @@ application or a feature-for-feature clone of an existing OS.
   and serial logs as CI artifacts, including failure evidence when available.
   Never substitute mockups for screenshots or claim visual inspection without
   actually inspecting the captured image.
+
+## ARM64 foundation experiment
+
+On arm64-native, read docs/ARM64_INTEGRATION.md before changing the imported
+platform. Reuse upstream kernel/runtime/graphics rather than duplicate them.
+Keep upstream revision pinned and license notices intact. Never put real
+secrets in the experimental OS. Upstream test success is not MBOS acceptance;
+protect the authoritative journal from direct VFS access before exposing it.

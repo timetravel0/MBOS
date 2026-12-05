@@ -1,0 +1,60 @@
+name: MBOS ARM64 foundation
+on:
+  push:
+    branches: [arm64-native]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: bash arm64/verify-upstream.sh
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-efi-aarch64
+      - name: Pinned toolchain
+        working-directory: arm64/vibeos
+        run: rustc --version && cargo --version && qemu-system-aarch64 --version
+      - name: Pure library and app logic tests
+        working-directory: arm64/vibeos
+        run: cargo test --locked -p vibe-gfx -p vibe-ui -p vibe-wm -p vibe-fs -p vibe-proto -p vibe-abi -p vibe-text -p editor -p files --lib
+      - name: Kernel and userspace self-tests
+        working-directory: arm64/vibeos
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          cargo xtask test --release --tcg --timeout 360 2>&1 | tee target/mbos-evidence/selftest.log
+      - name: Desktop input and pixel acceptance
+        if: success() || failure()
+        working-directory: arm64/vibeos
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          cargo xtask e2e --release --tcg --no-net --timeout 360 2>&1 | tee target/mbos-evidence/e2e.log
+      - name: Actual light and dark desktop screenshots
+        if: success() || failure()
+        working-directory: arm64/vibeos
+        run: |
+          mkdir -p target/mbos-evidence
+          for theme in light dark; do
+            cargo xtask screenshot "target/mbos-evidence/desktop-$theme.png" --release --tcg --no-net --res 1280x800 --theme "$theme" --timeout 120 --serial "target/mbos-evidence/desktop-$theme.log"
+          done
+      - name: Filesystem persistence and power cut tests
+        if: success() || failure()
+        working-directory: arm64/vibeos
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          cargo xtask fstest --release --tcg --no-net --iterations 3 --timeout 360 2>&1 | tee target/mbos-evidence/fstest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mbos-arm64-baseline-ui-and-logs
+          path: |
+            arm64/vibeos/target/e2e/
+            arm64/vibeos/target/mbos-evidence/
+          if-no-files-found: warn
