@@ -25,10 +25,13 @@ jobs:
           mkdir -p target/mbos-evidence
           set -o pipefail
           failed=0
-          for package in vibe-gfx vibe-ui vibe-wm vibe-fs vibe-proto vibe-abi vibe-text editor files; do
+          for package in vibe-gfx vibe-ui vibe-wm vibe-fs vibe-proto vibe-abi vibe-text; do
             cargo test --locked -p "$package" --lib 2>&1 | tee "target/mbos-evidence/host-$package.log" || failed=1
           done
           exit "$failed"
+      - name: Architecture-independent upstream editor and files tests
+        if: success() || failure()
+        run: bash arm64/host-app-tests.sh
       - name: MBOS portable document contract
         if: success() || failure()
         working-directory: arm64/vibeos
@@ -68,6 +71,9 @@ jobs:
           mkdir -p target/mbos-evidence
           set -o pipefail
           cargo xtask fstest --release --tcg --no-net --iterations 3 --timeout 360 2>&1 | tee target/mbos-evidence/fstest.log
+      - name: MBOS guest IPC acceptance
+        if: success() || failure()
+        run: bash arm64/guest-test.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

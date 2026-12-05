@@ -34,3 +34,12 @@ object-specific grant, principal, generation and revision precondition. Host
 unit tests and ARM64 no_std compilation are in CI. It is not yet a guest
 service, storage engine or authenticated transport. The trusted caller must
 bind grants to handles and serialize validation with durable commit.
+
+The guest IPC acceptance stages the pinned upstream in a disposable Git
+worktree, adds only a local MBOS probe program and builds it using upstream
+xtask. Two separate processes exchange bounded edit messages over inherited
+channel handles. No named-service discovery, persistent model store or
+production identity is implied. This is an ephemeral transition test, not
+an authoritative editor. Run `bash arm64/guest-test.sh`. The upstream editor
+and files pure tests run via `bash arm64/host-app-tests.sh`, avoiding ARM-only
+syscalls on x86 Linux while retaining the actual library sources.
