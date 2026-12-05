@@ -26,7 +26,7 @@ _start:
     or eax, 7
     mov dword ptr [pml4], eax
     lea eax, [pd]
-    or eax, 3
+    or eax, 7
     mov dword ptr [pdpt], eax
     lea edi, [pd]
     mov eax, 0x83
@@ -103,6 +103,7 @@ pml4: .skip 4096
 pdpt: .skip 4096
 pd: .skip 4096
 user_code_pt: .skip 4096
+.global user_stack_pt
 user_stack_pt: .skip 4096
 .align 16
 stack: .skip 65536

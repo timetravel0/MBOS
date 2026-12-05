@@ -19,3 +19,5 @@ durable journal, handle table, real IPC or general exception recovery.
 Kernel identity mapping is not W^X; other vectors are not fully handled.
 Do not run arbitrary code. QEMU exit 33 is expected on successful fixture.
 No copied upstream source. The roadmap is authoritative.
+
+The fixed probe now switches between two sequential ring-3 contexts, with a remapped private stack, kernel-owned static handles, generation change and one-message mailbox. It checks wrong-owner/read-only denial and an unmapped stack address. This is not a scheduler, full independent address spaces, arbitrary-code sandbox or general IPC. FPU context switching and durable storage are not implemented.

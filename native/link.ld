@@ -13,5 +13,7 @@ SECTIONS {
   . = 0x400000;
   .user_stack (NOLOAD) : { KEEP(*(.user_stack)) }
   ASSERT(SIZEOF(.user_stack) == 4096, "user stack must be one page")
+  .second_stack (NOLOAD) : { KEEP(*(.second_stack)) }
+  ASSERT(SIZEOF(.second_stack) == 4096, "second stack must be one page")
   /DISCARD/ : { *(.eh_frame*) *(.comment*) }
 }

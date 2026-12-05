@@ -6,6 +6,10 @@ extern "C"{
     static mut gdt:u64;
     static user_forbidden:u8;
     static user_after_fault:u8;
+    static user_b:u8;
+    static user_other_stack:u8;
+    static user_b_after_fault:u8;
+    static mut user_stack_pt:u64;
     fn enter_user()->!;
     fn syscall_entry();
     fn page_fault_entry();
@@ -25,6 +29,23 @@ static mut IDT:[Gate;256]=[EMPTY;256];
 static mut VALUE:u64=50000;
 static mut FAULT:bool=false;
 static mut UPDATED:bool=false;
+static mut TASK:u32=1;
+static mut GENERATION:u64=1;
+static mut MAILBOX:Option<u64>=None;
+static mut SECOND_FAULT:bool=false;
+fn allowed(task:u32,handle:u64,op:u64,generation:u64)->bool{
+    use crate::capability::{Grant,Request,Operation,permits};
+    let (owner,resource,right,epoch)=match (handle,op){
+        (1,1)=>(1,"budget",Operation::Read,1),
+        (1,2)=>(1,"budget",Operation::Write,1),
+        (2,4)=>(1,"mailbox",Operation::Write,1),
+        (3,1)=>(2,"budget",Operation::Read,2),
+        (4,5)=>(2,"mailbox",Operation::Read,2),
+        _=>return false
+    };
+    permits(Grant{principal:owner,resource,operation:right,generation:epoch},
+        Request{principal:task,resource,operation:right,generation},generation)
+}
 fn gate(handler:usize,flags:u8)->Gate{
     Gate{low:handler as u16,selector:8,ist:0,flags,mid:(handler>>16) as u16,high:(handler>>32) as u32,zero:0}
 }
@@ -45,23 +66,41 @@ pub fn run()->!{
         idt.add(128).write(gate(syscall_entry as *const () as usize,0xee));
         let ptr=Idtr{limit:(core::mem::size_of::<[Gate;256]>()-1) as u16,base:idt as u64};
         asm!("lidt [{}]",in(reg)&ptr,options(readonly,nostack,preserves_flags));
+        core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
         enter_user()
     }
 }
 #[no_mangle]
-extern "C" fn rust_syscall(op:u64,arg:u64,frame:*const u64)->u64{
+extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
     unsafe{
         if frame.add(1).read()&3!=3{halt();}
+        let task=addr_of!(TASK).read();
+        let generation=addr_of!(GENERATION).read();
         match op{
-            1=>addr_of!(VALUE).read(),
-            2 if !addr_of!(UPDATED).read()&&arg==60000=>{
+            1 if allowed(task,handle,op,generation)=>addr_of!(VALUE).read(),
+            2 if allowed(task,handle,op,generation)&&!addr_of!(UPDATED).read()&&arg==60000=>{
                 addr_of_mut!(VALUE).write(arg);addr_of_mut!(UPDATED).write(true);0
             }
-            3 if addr_of!(FAULT).read()&&addr_of!(UPDATED).read()=>{
-                line(format_args!("MBOS RING3 MODEL SYSCALL PASS"));
+            4 if allowed(task,handle,op,generation)&&addr_of!(MAILBOX).read().is_none()=>{
+                addr_of_mut!(MAILBOX).write(Some(arg));0
+            }
+            5 if allowed(task,handle,op,generation)=>{
+                let value=addr_of!(MAILBOX).read();addr_of_mut!(MAILBOX).write(None);value.unwrap_or(u64::MAX)
+            }
+            3 if task==1&&addr_of!(FAULT).read()&&addr_of!(UPDATED).read()=>{
+                addr_of_mut!(user_stack_pt).write_volatile(0x8000000000401007);
+                asm!("invlpg [{}]",in(reg)0x400000usize,options(nostack,preserves_flags));
+                core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
+                addr_of_mut!(TASK).write(2);addr_of_mut!(GENERATION).write(2);
+                frame.write(addr_of!(user_b) as u64);
+                frame.add(2).write(2);frame.add(3).write(0x401000);
+                line(format_args!("MBOS RING3 MODEL SYSCALL PASS"));u64::MAX-1
+            }
+            6 if task==2&&addr_of!(SECOND_FAULT).read()&&addr_of!(MAILBOX).read().is_none()&&addr_of!(VALUE).read()==60000=>{
+                line(format_args!("MBOS HANDLE + MAILBOX + PRIVATE STACK PASS"));
                 out(0xf4,0x10);halt()
             }
-            255=>{line(format_args!("MBOS USER PROBE FAIL"));halt()}
+            255=>{line(format_args!("MBOS USER PROBE FAIL task={task}"));halt()}
             _=>u64::MAX
         }
     }
@@ -69,15 +108,16 @@ extern "C" fn rust_syscall(op:u64,arg:u64,frame:*const u64)->u64{
 #[no_mangle]
 extern "C" fn rust_page_fault(frame:*mut u64,address:u64){
     unsafe{
-        let error=frame.read();
-        let rip=frame.add(1).read();
-        let cs=frame.add(2).read();
-        if cs&3!=3||error&7!=5||address!=0x100000||rip!=addr_of!(user_forbidden) as u64||addr_of!(FAULT).read(){
-            line(format_args!("UNEXPECTED PAGE FAULT addr={address:x} error={error:x}"));halt();
+        let error=frame.read();let rip=frame.add(1).read();let cs=frame.add(2).read();
+        if cs&3==3&&addr_of!(TASK).read()==1&&error&7==5&&address==0x100000&&rip==addr_of!(user_forbidden) as u64&&!addr_of!(FAULT).read(){
+            addr_of_mut!(FAULT).write(true);frame.add(1).write(addr_of!(user_after_fault) as u64);
+            line(format_args!("MBOS SUPERVISOR MEMORY DENIED"));return;
         }
-        addr_of_mut!(FAULT).write(true);
-        frame.add(1).write(addr_of!(user_after_fault) as u64);
-        line(format_args!("MBOS SUPERVISOR MEMORY DENIED"));
+        if cs&3==3&&addr_of!(TASK).read()==2&&error&7==4&&address==0x401000&&rip==addr_of!(user_other_stack) as u64&&!addr_of!(SECOND_FAULT).read(){
+            addr_of_mut!(SECOND_FAULT).write(true);frame.add(1).write(addr_of!(user_b_after_fault) as u64);
+            line(format_args!("MBOS UNMAPPED STACK DENIED"));return;
+        }
+        line(format_args!("UNEXPECTED PAGE FAULT addr={address:x} error={error:x} rip={rip:x}"));halt();
     }
 }
 #[no_mangle]
