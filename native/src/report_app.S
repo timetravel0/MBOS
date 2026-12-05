@@ -15,6 +15,14 @@ report_entry:
     int 0x80
     cmp rax,-1
     jne report_fail
+    mov qword ptr [0x400000],0x524550
+    mov r12d,0x1234
+    mov eax,30
+    int 0x80
+    cmp r12d,0x1234
+    jne report_fail
+    cmp qword ptr [0x400000],0x524550
+    jne report_fail
     mov eax,1
     mov edi,3
     int 0x80

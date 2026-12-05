@@ -30,7 +30,8 @@ Manual runs use dedicated 1 MiB images under native/target; do not use a real di
 - Kernel mediates device access and static scoped capability handles.
 - The Ring-3 desktop uses shared assembly widget primitives and bounded graphics
   calls. Report selection launches a separate built-in read-only worker with
-  private stack and RX mapping, then returns to the desktop.
+  private stack and RX mapping. It yields cooperatively, the desktop renders,
+  and the worker resumes with its saved integer registers and stack.
 - The budget journal is authoritative: 64 fixed append-only sectors, CRC,
   explicit ATA cache flush and readback. Live report and pinned contract are
   fixed projections. Review is bound to the exact value/revision and a one-use
@@ -41,7 +42,7 @@ Manual runs use dedicated 1 MiB images under native/target; do not use a real di
   separate report worker and recovery. QEMU exits 33 on success, 35 for
   journal failure. Disposable disks are created automatically by tests.
 
-No generalized metamodel, scheduler, dynamic ELF loader, independent app
+No generalized metamodel, preemptive/general scheduler, dynamic ELF loader, independent app
 compositor, arbitrary-code sandbox, authenticated journal or power-loss
 atomicity guarantee. CRC detects accidental corruption, not tampering.
 A malformed nonempty journal refuses recovery instead of silently repairing.
@@ -66,3 +67,9 @@ input/polling overhead, not isolated kernel latency. No timing thresholds
 beyond existing timeouts, because shared CI runners vary. Actual guest
 resident memory and internal operation latency remain future instrumentation.
 The roadmap is authoritative for milestone evidence.
+
+The cooperative runtime has exactly two built-in contexts; it saves six
+callee-saved integer registers and the IRET frame at syscall boundaries.
+Caller-saved registers are clobbered by the syscall ABI. No FPU/SIMD state,
+timer preemption or arbitrary program execution is supported. It is not a
+security boundary against untrusted programs or denial of service.

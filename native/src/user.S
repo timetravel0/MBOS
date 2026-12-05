@@ -13,13 +13,25 @@ enter_user:
 .global syscall_entry
 syscall_entry:
     cld
-    mov rcx,rsp
+    push r15
+    push r14
+    push r13
+    push r12
+    push rbp
+    push rbx
+    lea rcx,[rsp+48]
     mov rdx,rsi
     mov rsi,rdi
     mov rdi,rax
     sub rsp,8
     call rust_syscall
     add rsp,8
+    pop rbx
+    pop rbp
+    pop r12
+    pop r13
+    pop r14
+    pop r15
     cmp rax,-2
     je clear_context
     xor edi,edi

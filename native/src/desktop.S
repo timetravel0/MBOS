@@ -47,12 +47,10 @@ select_view:
     jne redraw
     mov eax,28
     int 0x80
-    jmp redraw
-.global desktop_report_resume
-desktop_report_resume:
-    mov r12d,1
-    mov r13d,1
-    jmp redraw
+    call render
+    mov eax,30
+    int 0x80
+    jmp workspace_loop
 history_view:
     mov r12d,3
     jmp redraw

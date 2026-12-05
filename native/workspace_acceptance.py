@@ -41,7 +41,11 @@ def session(base,disk,rev,value,edit):
                 assert len(raw)==len(b"P6\n640 480\n255\n")+640*480*3
                 # Nonblank framebuffer; serial/keyboard assertions verify behavior.
                 assert len(set(raw[100:]))>2
-                key("tab");wait(f"MBOS APP EXIT report live={value} write_denied");cmd("screendump",{"filename":str(shot)})
+                key("tab");wait(f"MBOS APP EXIT report live={value} write_denied")
+                log_text=serial.read_text(errors="replace")
+                markers=["MBOS APP START report principal=2","MBOS APP YIELD report","MBOS APP RESUME report",f"MBOS APP EXIT report live={value} write_denied"]
+                assert [log_text.index(m) for m in markers]==sorted(log_text.index(m) for m in markers)
+                cmd("screendump",{"filename":str(shot)})
                 assert shot.read_bytes()!=raw
                 key("tab");key("h");key("equal");key("tab")
                 if edit:

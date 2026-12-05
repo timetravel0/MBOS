@@ -14,8 +14,6 @@ extern "C"{
     static mut user_code_pt:u64;
     #[cfg(feature="workspace")]
     static report_entry:u8;
-    #[cfg(feature="workspace")]
-    static desktop_report_resume:u8;
     #[cfg(not(feature="workspace"))]
     fn enter_user()->!;
     #[cfg(feature="workspace")]
@@ -101,7 +99,7 @@ extern "C" fn rust_syscall(op:u64,handle:u64,arg:u64,frame:*mut u64)->u64{
         let generation=addr_of!(GENERATION).read();
         let state=addr_of!(STATE).read();
         #[cfg(feature="workspace")]
-        if op==28||op==29{return switch_app(task,op,arg,frame,state);}
+        if (28..=30).contains(&op){return switch_app(task,op,arg,frame,state);}
         #[cfg(feature="workspace")]
         if (16..=27).contains(&op){return workspace_call(task,handle,op,arg,state,generation);}
         // In the workspace profile, old test-only mutation/switch calls are denied.
@@ -244,37 +242,46 @@ fn workspace_call(task:u32,handle:u64,op:u64,arg:u64,state:crate::journal::State
     }
 }
 
+// Six callee-saved registers followed by the five-word IRET frame.
+// Syscall caller-saved registers are always clobbered except the return value.
+#[cfg(feature="workspace")]
+static mut CONTEXTS:[[u64;11];2]=[[0;11];2];
+#[cfg(feature="workspace")]
+static mut REPORT_ACTIVE:bool=false;
 #[cfg(feature="workspace")]
 unsafe fn switch_app(task:u32,op:u64,arg:u64,frame:*mut u64,state:crate::journal::State)->u64{
-    let pt=addr_of_mut!(user_code_pt);
-    if task==1&&op==28{
-        // Desktop code becomes non-present, worker gets only its RX page.
-        pt.write_volatile(0);pt.add(1).write_volatile(0);
-        pt.add(2).write_volatile(0x202005);
-        addr_of_mut!(user_stack_pt).write_volatile(0x8000000000401007);
-        for va in [0x200000usize,0x201000,0x202000,0x400000]{
-            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
-        }
-        core::ptr::write_bytes(0x400000 as *mut u8,0,4096);
-        addr_of_mut!(TASK).write(2);addr_of_mut!(GENERATION).write(2);
-        addr_of_mut!(PENDING_KEY).write(None);
-        frame.write(addr_of!(report_entry) as u64);
-        frame.add(2).write(2);frame.add(3).write(0x401000);
+    let active=addr_of!(REPORT_ACTIVE).read();
+    let start=task==1&&op==28&&!active;
+    let resume=task==1&&op==30&&active;
+    let yield_report=task==2&&op==30&&active;
+    let exit=task==2&&op==29&&active&&arg==state.value;
+    if !(start||resume||yield_report||exit){return u64::MAX;}
+    let saved=frame.sub(6);
+    let contexts=addr_of_mut!(CONTEXTS).cast::<[u64;11]>();
+    contexts.add((task-1) as usize).write(core::ptr::read(saved.cast::<[u64;11]>()));
+    if start{
+        contexts.add(1).write([0,0,0,0,0,0,addr_of!(report_entry) as u64,0x23,2,0x401000,0x1b]);
+        addr_of_mut!(REPORT_ACTIVE).write(true);
         line(format_args!("MBOS APP START report principal=2"));
-        return u64::MAX-1;
     }
-    if task==2&&op==29&&arg==state.value{
-        // Restore desktop mapping, revoke worker mapping and identity.
-        pt.add(2).write_volatile(0);pt.write_volatile(0x200005);pt.add(1).write_volatile(0x201005);
-        addr_of_mut!(user_stack_pt).write_volatile(0x8000000000400007);
-        for va in [0x200000usize,0x201000,0x202000,0x400000]{
-            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
-        }
-        addr_of_mut!(TASK).write(1);addr_of_mut!(GENERATION).write(1);
-        frame.write(addr_of!(desktop_report_resume) as u64);
-        frame.add(2).write(2);frame.add(3).write(0x401000);
+    let next=3-task;
+    let pt=addr_of_mut!(user_code_pt);
+    pt.write_volatile(if next==1{0x200005}else{0});
+    pt.add(1).write_volatile(if next==1{0x201005}else{0});
+    pt.add(2).write_volatile(if next==2{0x202005}else{0});
+    addr_of_mut!(user_stack_pt).write_volatile(if next==1{0x8000000000400007}else{0x8000000000401007});
+    for va in [0x200000usize,0x201000,0x202000,0x400000]{
+        asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+    }
+    if start{core::ptr::write_bytes(0x400000 as *mut u8,0,4096);}
+    addr_of_mut!(TASK).write(next);addr_of_mut!(GENERATION).write(u64::from(next));
+    addr_of_mut!(PENDING_KEY).write(None);
+    core::ptr::write(saved.cast::<[u64;11]>(),contexts.add((next-1) as usize).read());
+    if exit{
+        addr_of_mut!(REPORT_ACTIVE).write(false);
+        contexts.add(1).write([0;11]);
         line(format_args!("MBOS APP EXIT report live={} write_denied",arg));
-        return u64::MAX-1;
-    }
-    u64::MAX
+    }else if yield_report{line(format_args!("MBOS APP YIELD report"));}
+    else if resume{line(format_args!("MBOS APP RESUME report"));}
+    0
 }
