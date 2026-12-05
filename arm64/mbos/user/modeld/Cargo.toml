@@ -1,0 +1,15 @@
+[package]
+name = "modeld"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "modeld"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+vibe-rt = { workspace = true }
+mbos-model = { workspace = true }
+mbos-client = { workspace = true }

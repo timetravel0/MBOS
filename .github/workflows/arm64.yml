@@ -32,16 +32,6 @@ jobs:
       - name: Architecture-independent upstream editor and files tests
         if: success() || failure()
         run: bash arm64/host-app-tests.sh
-      - name: MBOS portable document contract
-        if: success() || failure()
-        working-directory: arm64/vibeos
-        run: |
-          mkdir -p target/mbos-evidence
-          set -o pipefail
-          rustc --edition=2021 --test ../model-core.rs -o target/mbos-evidence/model-core-test
-          target/mbos-evidence/model-core-test --nocapture 2>&1 | tee target/mbos-evidence/mbos-core.log
-          rustc --edition=2021 --crate-type lib --target aarch64-unknown-none ../model-core.rs -o target/libmbos_model_core.rlib
-          rm target/mbos-evidence/model-core-test
       - name: Kernel and userspace self-tests
         if: success() || failure()
         working-directory: arm64/vibeos
@@ -71,9 +61,6 @@ jobs:
           mkdir -p target/mbos-evidence
           set -o pipefail
           cargo xtask fstest --release --tcg --no-net --iterations 3 --timeout 360 2>&1 | tee target/mbos-evidence/fstest.log
-      - name: MBOS guest IPC acceptance
-        if: success() || failure()
-        run: bash arm64/guest-test.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -81,4 +68,47 @@ jobs:
           path: |
             arm64/vibeos/target/e2e/
             arm64/vibeos/target/mbos-evidence/
+          if-no-files-found: warn
+  mbos:
+    # The MBOS tree: pinned vibeOS + arm64/patches + arm64/mbos (arm64/stage.sh).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+      - name: Stage the MBOS tree
+        run: echo "STAGE=$(bash arm64/stage.sh)" >> "$GITHUB_ENV"
+      - name: Model, launcher grant and editor host tests
+        working-directory: arm64/.stage
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          cargo test --locked -p mbos-model -p vibe-wm -p vibe-abi --lib 2>&1 | tee target/mbos-evidence/host-tests.log
+      - name: Upstream self-tests on the patched kernel and userspace
+        if: success() || failure()
+        working-directory: arm64/.stage
+        run: |
+          set -o pipefail
+          cargo xtask test --release --tcg --timeout 360 2>&1 | tee target/mbos-evidence/selftest.log
+      - name: Model service acceptance (isolation, identity, races, malformed input, damage, power cuts)
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python3 arm64/model-test.py "$STAGE" 2>&1 | tee "$STAGE/target/mbos-evidence/model-acceptance.log"
+      - name: Desktop e2e on the patched tree, including the MBOS vertical slice
+        if: success() || failure()
+        working-directory: arm64/.stage
+        run: |
+          set -o pipefail
+          cargo xtask e2e --release --tcg --no-net --timeout 600 2>&1 | tee target/mbos-evidence/e2e.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mbos-arm64-model-service-ui-and-logs
+          path: |
+            arm64/.stage/target/e2e/
+            arm64/.stage/target/mbos-evidence/
           if-no-files-found: warn

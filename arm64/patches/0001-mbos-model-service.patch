@@ -1,0 +1,987 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6cc3c71..fe0395a 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -43,6 +43,7 @@ dependencies = [
+ name = "compositor"
+ version = "0.1.0"
+ dependencies = [
++ "mbos-client",
+  "vibe-gfx",
+  "vibe-proto",
+  "vibe-rt",
+@@ -78,6 +79,7 @@ dependencies = [
+ name = "editor"
+ version = "0.1.0"
+ dependencies = [
++ "mbos-client",
+  "vibe-app",
+  "vibe-rt",
+  "vibe-ui",
+@@ -171,6 +173,39 @@ dependencies = [
+ name = "init"
+ version = "0.1.0"
+ dependencies = [
++ "mbos-client",
++ "vibe-rt",
++]
++
++[[package]]
++name = "mbos-client"
++version = "0.1.0"
++dependencies = [
++ "mbos-model",
++ "vibe-rt",
++]
++
++[[package]]
++name = "mbos-model"
++version = "0.1.0"
++dependencies = [
++ "vibe-crypto",
++]
++
++[[package]]
++name = "mbos-test"
++version = "0.1.0"
++dependencies = [
++ "mbos-client",
++ "vibe-rt",
++]
++
++[[package]]
++name = "modeld"
++version = "0.1.0"
++dependencies = [
++ "mbos-client",
++ "mbos-model",
+  "vibe-rt",
+ ]
+ 
+@@ -191,6 +226,16 @@ dependencies = [
+  "vibe-rt",
+ ]
+ 
++[[package]]
++name = "objects"
++version = "0.1.0"
++dependencies = [
++ "mbos-client",
++ "vibe-app",
++ "vibe-rt",
++ "vibe-ui",
++]
++
+ [[package]]
+ name = "patch"
+ version = "0.1.0"
+@@ -517,6 +562,7 @@ dependencies = [
+ name = "xtask"
+ version = "0.1.0"
+ dependencies = [
++ "mbos-model",
+  "vibe-abi",
+  "vibe-agent",
+  "vibe-crypto",
+diff --git a/Cargo.toml b/Cargo.toml
+index b476b39..9b76679 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [workspace]
+ resolver = "3"
+-members = ["kernel", "boot/efi", "xtask", "libs/abi", "libs/gfx", "libs/ui", "libs/proto", "libs/wm", "libs/term", "libs/fs", "libs/fdt", "libs/http", "libs/html", "libs/json", "libs/agent", "libs/net", "libs/crypto", "libs/ssh", "libs/tls", "libs/flate", "libs/archive", "libs/text", "libs/rt", "libs/app", "user/*"]
++members = ["kernel", "boot/efi", "xtask", "libs/abi", "libs/gfx", "libs/ui", "libs/proto", "libs/wm", "libs/term", "libs/fs", "libs/fdt", "libs/http", "libs/html", "libs/json", "libs/agent", "libs/net", "libs/crypto", "libs/ssh", "libs/tls", "libs/flate", "libs/archive", "libs/text", "libs/rt", "libs/app", "mbos/model", "mbos/client", "user/*"]
+ default-members = ["xtask"]
+ 
+ [workspace.package]
+@@ -22,6 +22,8 @@ vibe-json = { path = "libs/json" }
+ vibe-agent = { path = "libs/agent" }
+ vibe-net = { path = "libs/net" }
+ vibe-crypto = { path = "libs/crypto" }
++mbos-model = { path = "mbos/model" }
++mbos-client = { path = "mbos/client" }
+ vibe-ssh = { path = "libs/ssh" }
+ vibe-tls = { path = "libs/tls" }
+ vibe-flate = { path = "libs/flate" }
+diff --git a/assets/etc/apps.conf b/assets/etc/apps.conf
+index b13d5bc..5a995a4 100644
+--- a/assets/etc/apps.conf
++++ b/assets/etc/apps.conf
+@@ -7,13 +7,16 @@
+ # settings now and watch their state (a write-only duplicate of init's service-control
+ # channel: Settings -> Remote Login); secrets = may use the protected secret store (the
+ # Agent's stored API key: a resource handle with that one right, which the terminal moves
+-# into the program it runs and nothing else gets).
++# into the program it runs and nothing else gets); model = may read and write MBOS model
++# documents as the desktop user (a client channel to the model service, bound by the
++# compositor; MBOS patch).
+ About vibeOS, info, /bin/about
+ Widgets, grid, /bin/widgets
+ Terminal, terminal, /bin/terminal
+ Agent, star, /bin/terminal /bin/agent, secrets
+ Files, folder, /bin/files
+-Editor, edit, /bin/editor
++Editor, edit, /bin/editor, model
+ Calculator, calculator, /bin/calc
+ System Monitor, cpu, /bin/monitor, process
+ Settings, settings, /bin/settings, network services
++Documents, file-text, /bin/objects, model
+diff --git a/kernel/src/fs/mod.rs b/kernel/src/fs/mod.rs
+index 7f989bb..d11672f 100644
+--- a/kernel/src/fs/mod.rs
++++ b/kernel/src/fs/mod.rs
+@@ -16,6 +16,7 @@ pub mod disk;
+ pub mod fairlock;
+ pub mod initrd;
+ pub mod ops;
++pub mod model_store;
+ pub mod secrets;
+ pub mod writeback;
+ 
+@@ -302,17 +303,25 @@ fn in_secret_store(comps: &[&str]) -> bool {
+     let m = MOUNTS.lock();
+     covering(&m, comps).is_some_and(|i| {
+         let mnt = &m[i];
+-        mnt.protect && comps.get(mnt.comps.len()) == Some(&vfs::SECRETS_DIR)
++        mnt.protect
++            && comps
++                .get(mnt.comps.len())
++                .is_some_and(|c| vfs::PROTECTED_DIRS.contains(c))
+     })
+ }
+ 
+ /// The volume holding the secret store (the first protected mount), if any.
+ pub fn secret_volume() -> Option<Arc<dyn FileSystem>> {
++    protected_volume().map(|(fs, _)| fs)
++}
++
++/// The first protected mount's filesystem and mount id.
++pub fn protected_volume() -> Option<(Arc<dyn FileSystem>, u64)> {
+     MOUNTS
+         .lock()
+         .iter()
+         .find(|m| m.protect)
+-        .map(|m| m.fs.clone())
++        .map(|m| (m.fs.clone(), m.id))
+ }
+ 
+ /// A resolved path: the node, its filesystem and the mount's id.
+@@ -629,7 +638,7 @@ impl KernelObject for File {
+ fn remove_secret_store(ents: &mut [DirEntry]) -> usize {
+     let mut k = 0;
+     for i in 0..ents.len() {
+-        if ents[i].name() != vfs::SECRETS_DIR.as_bytes() {
++        if !vfs::PROTECTED_DIRS.iter().any(|d| ents[i].name() == d.as_bytes()) {
+             ents[k] = ents[i];
+             k += 1;
+         }
+diff --git a/kernel/src/fs/model_store.rs b/kernel/src/fs/model_store.rs
+new file mode 100644
+index 0000000..df8bc67
+--- /dev/null
++++ b/kernel/src/fs/model_store.rs
+@@ -0,0 +1,46 @@
++//! MBOS patch: the model store, one journal file in [`vfs::MODEL_DIR`] at the root of the
++//! data volume. Path-taking calls never reach it ([`super::UserPath`] refuses the directory
++//! and everything below it, listings leave it out), exactly as for the secret store. The only
++//! way in is `MODEL_STORE_OPEN` with a resource carrying `rights::MODEL_STORE`, which returns
++//! a file handle that cannot be duplicated or transferred. The kernel knows nothing of the
++//! journal's format: the model service owns it (append, sync, recovery).
++
++use alloc::sync::Arc;
++
++use vibe_abi::{fs as vfs, rights};
++
++use super::{File, FileSystem, Resolved};
++use crate::object::{Error, KResult};
++use crate::sync::Mutex;
++
++pub const JOURNAL: &str = "journal";
++/// Rights of the returned handle: no `DUPLICATE`, `TRANSFER` or `MAP`.
++pub const RIGHTS: u32 = rights::READ | rights::WRITE | rights::WAIT;
++
++static LOCK: Mutex<()> = Mutex::new(());
++
++/// Opens the journal on `fs` (mount `fs_id`), creating it and its directory if missing.
++pub fn open(fs: Arc<dyn FileSystem>, fs_id: u64) -> KResult<Arc<File>> {
++    let _g = LOCK.lock();
++    if fs.read_only() {
++        return Err(Error::READ_ONLY);
++    }
++    let root = fs.root();
++    let dir = match root.lookup(vfs::MODEL_DIR) {
++        Ok(d) => d,
++        Err(Error::NOT_FOUND) => fs.create(&*root, vfs::MODEL_DIR, vfs::KIND_DIR, false)?,
++        Err(e) => return Err(e),
++    };
++    if dir.kind() != vfs::KIND_DIR {
++        return Err(Error::NOT_DIR);
++    }
++    // `create` returns an existing entry as is; only a regular file comes back registered
++    // as open, which the `File` pairs with its close.
++    let node = fs.create(&*dir, JOURNAL, vfs::KIND_FILE, false)?;
++    if node.kind() != vfs::KIND_FILE {
++        return Err(Error::IS_DIR);
++    }
++    let file = File::open(Resolved { node, fs: fs.clone(), fs_id }, &[], false);
++    fs.sync()?;
++    Ok(file)
++}
+diff --git a/kernel/src/proc/mod.rs b/kernel/src/proc/mod.rs
+index 072aa44..a2b52b4 100644
+--- a/kernel/src/proc/mod.rs
++++ b/kernel/src/proc/mod.rs
+@@ -747,7 +747,12 @@ pub fn start_init() {
+     }
+     let mut handles = alloc::vec![HandleEntry::new(
+         crate::object::Resource::new_root(),
+-        rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN | rights::SECRETS
++        rights::BASIC
++            | rights::MANAGE
++            | rights::OPEN_PROCESS
++            | rights::NET_ADMIN
++            | rights::SECRETS
++            | rights::MODEL_STORE
+     )];
+     if let Some(c) = crate::fs::console::get() {
+         handles.push(HandleEntry::new(c, crate::fs::console::RIGHTS));
+diff --git a/kernel/src/syscall/fs.rs b/kernel/src/syscall/fs.rs
+index b5849df..2cc4610 100644
+--- a/kernel/src/syscall/fs.rs
++++ b/kernel/src/syscall/fs.rs
+@@ -68,6 +68,7 @@ pub fn call(nr: u64, a: &[u64; 6]) -> SysResult {
+             secrets::note("removed", &name, proc::current().pid());
+             Ok(0)
+         }
++        sys::MODEL_STORE_OPEN => model_store_open(a[0]),
+         sys::FILE_SET_TIMES => {
+             let f = file(a[0], rights::WRITE)?;
+             let now = crate::drivers::rtc::wall_ns().unwrap_or_else(crate::time::now_ns);
+@@ -200,3 +201,17 @@ fn secret_write(res: u64, name: u64, len: u64, buf: u64, n: u64) -> SysResult {
+     secrets::note("replaced", &name, proc::current().pid());
+     Ok(0)
+ }
++
++/// MBOS patch: the model journal, for a resource with `MODEL_STORE` only.
++fn model_store_open(res: u64) -> SysResult {
++    let res = u32::try_from(res).map_err(|_| Error::BAD_HANDLE)?;
++    let p = proc::current();
++    p.get::<Resource>(res, rights::MODEL_STORE)?;
++    if !p.with_handles(|t| t.has_room(1)) {
++        return Err(Error::LIMIT);
++    }
++    let (vol, id) = fs::protected_volume().ok_or(Error::NOT_FOUND)?;
++    let file = crate::fs::model_store::open(vol, id)?;
++    crate::info!("fs: model store opened by pid {}", p.pid());
++    p.add_handle(file, crate::fs::model_store::RIGHTS).map(u64::from)
++}
+diff --git a/libs/abi/src/lib.rs b/libs/abi/src/lib.rs
+index d2cb209..75247d8 100644
+--- a/libs/abi/src/lib.rs
++++ b/libs/abi/src/lib.rs
+@@ -263,6 +263,12 @@ pub mod sys {
+     /// `secret_remove(resource_h, name, name_len) -> 0`. Removes the record and commits the
+     /// volume (**blocks**). Errors: `NOT_FOUND`, `READ_ONLY`, `IO`.
+     pub const SECRET_REMOVE: u64 = 85;
++    /// `model_store_open(resource_h) -> file_h` (MBOS patch). Needs a `RESOURCE` handle with
++    /// `rights::MODEL_STORE`. Opens (creating it and its directory if missing, committed) the
++    /// model journal `/data/.model/journal`, which no path-taking call reaches. The handle has
++    /// `READ | WRITE | WAIT` only: it can be neither duplicated nor transferred. Errors as
++    /// for the secret store, plus `READ_ONLY`.
++    pub const MODEL_STORE_OPEN: u64 = 86;
+ 
+     /// First and last numbers of the filesystem range (`NOSYS` for unassigned ones).
+     pub const FS_FIRST: u64 = 70;
+@@ -585,6 +591,9 @@ pub mod rights {
+     /// (`SECRET_READ`, `SECRET_WRITE`, `SECRET_REMOVE`), nothing else. Not implied by
+     /// `MANAGE`.
+     pub const SECRETS: u32 = 1 << 10;
++    /// On a resource: open the MBOS model journal (`MODEL_STORE_OPEN`), nothing else. Not
++    /// implied by `MANAGE`; init gives it only to the model service (MBOS patch).
++    pub const MODEL_STORE: u32 = 1 << 11;
+     /// `HANDLE_DUPLICATE`: keep the same rights.
+     pub const SAME: u32 = u32::MAX;
+     pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;
+@@ -655,6 +664,11 @@ pub mod fs {
+     /// The protected secret store: a directory of this name at the root of the data volume
+     /// (`/data/.secrets`), reached only through `sys::SECRET_*`.
+     pub const SECRETS_DIR: &str = ".secrets";
++    /// The MBOS model store (`/data/.model`): protected exactly like [`SECRETS_DIR`],
++    /// reached only through `sys::MODEL_STORE_OPEN` (MBOS patch).
++    pub const MODEL_DIR: &str = ".model";
++    /// Directories at the root of the data volume that no path-taking call reaches.
++    pub const PROTECTED_DIRS: [&str; 2] = [SECRETS_DIR, MODEL_DIR];
+ 
+     /// A valid record name of the secret store: 1..=`limits::SECRET_NAME_MAX` bytes of
+     /// `[a-z0-9_-]`.
+diff --git a/libs/rt/src/fs.rs b/libs/rt/src/fs.rs
+index d7a3e6e..4958d2f 100644
+--- a/libs/rt/src/fs.rs
++++ b/libs/rt/src/fs.rs
+@@ -343,6 +343,13 @@ impl File {
+         File(h)
+     }
+ 
++    /// MBOS patch: the model journal, with a resource carrying `rights::MODEL_STORE`. The
++    /// handle can be neither duplicated nor transferred.
++    pub fn model_store(resource: &Handle) -> Result<File> {
++        // SAFETY: fresh handle owned by us.
++        sys::model_store_open(resource.raw()).map(|h| File(unsafe { Handle::from_raw(h as u32) }))
++    }
++
+     fn h(&self) -> u32 {
+         self.0.raw()
+     }
+diff --git a/libs/rt/src/sys.rs b/libs/rt/src/sys.rs
+index e058bde..1bfdc09 100644
+--- a/libs/rt/src/sys.rs
++++ b/libs/rt/src/sys.rs
+@@ -745,3 +745,8 @@ pub fn secret_remove(resource: u32, name: &[u8]) -> Result<u64> {
+         0,
+     ))
+ }
++
++/// MBOS patch: `MODEL_STORE_OPEN` (see `vibe_abi::sys`).
++pub fn model_store_open(resource: u32) -> Result<u64> {
++    ret(raw(sys::MODEL_STORE_OPEN, resource as u64, 0, 0, 0, 0, 0))
++}
+diff --git a/libs/wm/src/apps.rs b/libs/wm/src/apps.rs
+index 84846e8..a01be24 100644
+--- a/libs/wm/src/apps.rs
++++ b/libs/wm/src/apps.rs
+@@ -29,6 +29,10 @@ pub mod caps {
+     /// handle with exactly `BASIC | SECRETS`, separate from any other. The command is
+     /// expected to be `/bin/terminal PROGRAM`: the terminal moves it into that program only.
+     pub const SECRETS: u32 = 8;
++    /// `model` (MBOS patch): may read and write MBOS model documents as the desktop user:
++    /// a client channel to the model service, bound to that principal by the compositor
++    /// (`mbos_client::Control::bind`), which the app can move but not copy.
++    pub const MODEL: u32 = 16;
+ 
+     /// The flag of a capability name.
+     pub fn from_name(name: &str) -> Option<u32> {
+@@ -37,6 +41,7 @@ pub mod caps {
+             "network" => Some(NETWORK),
+             "services" => Some(SERVICES),
+             "secrets" => Some(SECRETS),
++            "model" => Some(MODEL),
+             _ => None,
+         }
+     }
+@@ -172,6 +177,19 @@ mod tests {
+         assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/sh"), 0);
+     }
+ 
++    #[test]
++    fn the_shipped_list_grants_the_model_to_documents_and_editor_only() {
++        let a = parse(include_str!("../../../assets/etc/apps.conf"));
++        let with: Vec<(&str, u32)> = a
++            .grants
++            .iter()
++            .filter(|g| g.caps & caps::MODEL != 0)
++            .map(|g| (g.command.as_str(), g.caps))
++            .collect();
++        assert_eq!(with, [("/bin/editor", caps::MODEL), ("/bin/objects", caps::MODEL)]);
++        assert_eq!(caps::from_name("model"), Some(caps::MODEL));
++    }
++
+     #[test]
+     fn bad_lines_are_reported() {
+         let a = parse("x\n, grid, /bin/a\nA, grid, bin/a\nB, nosuchicon, /bin/b\n");
+diff --git a/user/compositor/Cargo.toml b/user/compositor/Cargo.toml
+index 9c02d02..0b3d8fa 100644
+--- a/user/compositor/Cargo.toml
++++ b/user/compositor/Cargo.toml
+@@ -14,3 +14,4 @@ vibe-gfx = { workspace = true }
+ vibe-ui = { workspace = true }
+ vibe-proto = { workspace = true }
+ vibe-wm = { workspace = true }
++mbos-client = { workspace = true }
+diff --git a/user/compositor/src/main.rs b/user/compositor/src/main.rs
+index b0e0307..9e11d06 100644
+--- a/user/compositor/src/main.rs
++++ b/user/compositor/src/main.rs
+@@ -140,6 +140,8 @@ struct Compositor {
+     root: Option<Handle>,
+     /// init's service control, as a launcher holds it (handed on to `services` apps).
+     services: Option<Handle>,
++    /// MBOS patch: the model service's control channel, to bind `model` apps.
++    model: Option<mbos_client::Control>,
+     /// Capabilities `apps.conf` grants to launched commands.
+     grants: Vec<options::Grant>,
+     clients: Vec<Client>,
+@@ -177,6 +179,7 @@ fn main() -> i32 {
+     let root = process::take_startup_handle_of_type(obj::RESOURCE);
+     // init's service control (`vibe_rt::initctl`), handed on to `services` apps only.
+     let services = vibe_rt::initctl::take_startup_for_launcher();
++    let model = mbos_client::Control::from_startup();
+     let info = match display.info() {
+         Ok(i) => i,
+         Err(e) => {
+@@ -296,6 +299,7 @@ fn main() -> i32 {
+         timer,
+         root,
+         services,
++        model,
+         grants,
+         clients: Vec::new(),
+         decoder: input::Decoder::default(),
+@@ -957,6 +961,14 @@ impl Compositor {
+         {
+             out.push(h);
+         }
++        if g.caps & options::caps::MODEL != 0
++            && let Some(h) = self
++                .model
++                .as_ref()
++                .and_then(|m| m.bind(mbos_client::DESKTOP_USER, true).ok())
++        {
++            out.push(h);
++        }
+         if g.caps & options::caps::SERVICES != 0
+             && let Some(h) = self
+                 .services
+diff --git a/user/editor/Cargo.toml b/user/editor/Cargo.toml
+index 7587252..2866803 100644
+--- a/user/editor/Cargo.toml
++++ b/user/editor/Cargo.toml
+@@ -19,3 +19,4 @@ bench = false
+ vibe-rt = { workspace = true }
+ vibe-ui = { workspace = true }
+ vibe-app = { workspace = true }
++mbos-client = { workspace = true }
+diff --git a/user/editor/src/main.rs b/user/editor/src/main.rs
+index 1ba7e3a..74af591 100644
+--- a/user/editor/src/main.rs
++++ b/user/editor/src/main.rs
+@@ -83,6 +83,8 @@ enum Msg {
+     /// Desktop time zone and 12/24-hour clock (dates in the file dialogs).
+     Clock(i32, bool),
+     Dialog(DialogMsg),
++    /// MBOS patch: the model service's channel signalled (a change notice).
++    Model(u32),
+ }
+ 
+ impl From<DialogMsg> for Msg {
+@@ -111,6 +113,19 @@ enum Ask {
+     SaveFailed,
+     Revert,
+     Info,
++    /// MBOS patch: a save was refused because another app saved a newer revision.
++    ModelConflict,
++}
++
++/// MBOS patch: the model document being edited (`editor --object ID`). The text is the
++/// authoritative object's: saves are revisions on top of `rev` through the model service,
++/// never a file, and a stale save is refused rather than overwriting.
++struct ModelDoc {
++    client: mbos_client::Client,
++    /// The object open, if any (New/Open of a file leaves model mode).
++    object: Option<(u64, String)>,
++    /// The revision the text is based on.
++    rev: u64,
+ }
+ 
+ /// The file behind the text.
+@@ -161,6 +176,7 @@ struct Editor {
+     mono: bool,
+     bench: bool,
+     last_cpu: u64,
++    model: Option<ModelDoc>,
+ }
+ 
+ fn now_us() -> u64 {
+@@ -172,9 +188,11 @@ impl Editor {
+         let mut args = vibe_rt::process::args().skip(1);
+         let mut bench = false;
+         let mut path = None;
+-        for a in args.by_ref() {
++        let mut object = None;
++        while let Some(a) = args.next() {
+             match a {
+                 "--bench" => bench = true,
++                "--object" => object = args.next().and_then(|v| v.parse::<u64>().ok()),
+                 p => path = Some(String::from(p)),
+             }
+         }
+@@ -219,14 +237,31 @@ impl Editor {
+             mono: true,
+             bench,
+             last_cpu: 0,
++            model: mbos_client::Client::from_startup().map(|client| ModelDoc {
++                client,
++                object: None,
++                rev: 0,
++            }),
+         };
+         e.build(ui);
++        if let Some(m) = &e.model {
++            let _ = cx.watch(
++                m.client.handle(),
++                vibe_rt::abi::signals::READABLE | vibe_rt::abi::signals::PEER_CLOSED,
++                Msg::Model,
++            );
++        }
+         e.doc.saved_rev = ui.text_revision(e.area);
+         ui.on_key(|key, m, _| shortcut(key, m));
+         ui.on_close_requested(Msg::Close);
+         cx.watch_settings(|s| Msg::Clock(s.tz_minutes, s.clock_24h));
+         ui.focus(e.area);
+         match path {
++            _ if object.is_some() => {
++                if !e.load_object(ui, object.unwrap_or(0)) {
++                    e.refresh(ui);
++                }
++            }
+             Some(p) => {
+                 let p = absolute(&p);
+                 if !e.load(ui, &p) {
+@@ -413,9 +448,153 @@ impl Editor {
+     }
+ 
+     fn name(&self) -> String {
++        if let Some((_, name)) = self.object() {
++            return String::from(name);
++        }
+         String::from(display_name(self.doc.path.as_deref()))
+     }
+ 
++    // ---- MBOS model documents (patch) ------------------------------------------------------
++
++    fn object(&self) -> Option<&(u64, String)> {
++        self.model.as_ref().and_then(|m| m.object.as_ref())
++    }
++
++    /// Opens model object `id` (current revision) into this window.
++    fn load_object(&mut self, ui: &mut Ui<Msg>, id: u64) -> bool {
++        use mbos_client::model::proto::{Reply, Request};
++        let Some(m) = self.model.as_mut() else {
++            println!(
++                "editor: object {} refused: no access to the document store",
++                id
++            );
++            self.info(
++                ui,
++                "Cannot open document",
++                "This window has no access to the document store.",
++            );
++            return false;
++        };
++        match m.client.call(&Request::Read { id, rev: 0 }) {
++            Ok(Reply::Document {
++                rev, name, text, ..
++            }) => {
++                m.object = Some((id, name.clone()));
++                m.rev = rev;
++                self.reset_doc(ui, None);
++                ui.load_text(self.area, text);
++                self.doc.saved_rev = ui.text_revision(self.area);
++                self.say(ui, &format!("Revision {rev}"));
++                self.refresh(ui);
++                println!(
++                    "editor: opened object {} \"{}\" at revision {}",
++                    id, name, rev
++                );
++                true
++            }
++            r => {
++                self.info(
++                    ui,
++                    "Cannot open document",
++                    &format!("Object {id}: {}.", model_error(r.err())),
++                );
++                false
++            }
++        }
++    }
++
++    /// Saves the text as a new revision of the open object.
++    fn save_object(&mut self, ui: &mut Ui<Msg>) -> bool {
++        use mbos_client::Failure;
++        use mbos_client::model::Error as ModelError;
++        use mbos_client::model::proto::{Reply, Request};
++        let text = String::from(ui.text(self.area));
++        let Some(m) = self.model.as_mut() else {
++            return false;
++        };
++        let Some((id, _)) = m.object else {
++            return false;
++        };
++        match m.client.call(&Request::Write {
++            id,
++            base: m.rev,
++            text,
++        }) {
++            Ok(Reply::Committed { rev, .. }) => {
++                m.rev = rev;
++                self.doc.saved_rev = ui.text_revision(self.area);
++                ui.text_break_undo(self.area);
++                self.notice(ui, "");
++                self.say(ui, &format!("Saved as revision {rev}"));
++                self.refresh(ui);
++                println!("editor: saved object {} as revision {}", id, rev);
++                true
++            }
++            Err(Failure::Service(ModelError::Conflict)) => {
++                println!(
++                    "editor: save of object {} refused: stale revision {}",
++                    id, m.rev
++                );
++                self.ask = Ask::ModelConflict;
++                self.dialogs.message(
++                    ui,
++                    MessageBox::new(
++                        "Changed by another app",
++                        &format!("“{}” was saved by another app after you opened it, so your version was not saved. Reload the current revision (your changes are discarded), or cancel and copy your text first.", self.name()),
++                    )
++                    .icon(Icon::Warning)
++                    .destructive("Reload")
++                    .cancel("Cancel"),
++                    Msg::Answer,
++                );
++                false
++            }
++            r => {
++                let why = model_error(r.err());
++                self.info(
++                    ui,
++                    "Could not save",
++                    &format!("“{}”: {why}. Nothing was saved.", self.name()),
++                );
++                false
++            }
++        }
++    }
++
++    /// A change notice: follow it if the text is unchanged here, else warn.
++    fn model_notice(&mut self, ui: &mut Ui<Msg>, observed: u32) {
++        let Some(m) = self.model.as_mut() else { return };
++        if observed & vibe_rt::abi::signals::PEER_CLOSED != 0 {
++            self.notice(
++                ui,
++                "The document store is no longer reachable: saving is not possible.",
++            );
++            return;
++        }
++        let Some((id, _)) = m.object else {
++            let _ = m.client.take_changes();
++            return;
++        };
++        let newer = m
++            .client
++            .take_changes()
++            .into_iter()
++            .filter(|c| c.0 == id)
++            .map(|c| c.1)
++            .max();
++        let Some(rev) = newer.filter(|r| *r > m.rev) else {
++            return;
++        };
++        if self.modified(ui) {
++            self.notice(ui, &format!("Another app saved revision {rev} of this document. Saving your version will be refused; Revert loads the current text."));
++        } else if self.load_object(ui, id) {
++            self.say(
++                ui,
++                &format!("Updated to revision {rev} (saved in another app)"),
++            );
++        }
++    }
++
+     /// Title and status bar.
+     fn refresh(&mut self, ui: &mut Ui<Msg>) {
+         let t = save::title(&self.name(), self.modified(ui), self.doc.lossy);
+@@ -677,6 +856,9 @@ impl Editor {
+     /// Saves to the current path (or asks for one). Returns true when it is saved now; false
+     /// if it failed or a dialog is asking.
+     fn save(&mut self, ui: &mut Ui<Msg>) -> bool {
++        if self.object().is_some() {
++            return self.save_object(ui);
++        }
+         let Some(path) = self.doc.path.clone().filter(|_| !self.doc.lossy) else {
+             self.save_as(ui);
+             return false;
+@@ -756,11 +938,18 @@ impl Editor {
+                 self.cx.quit(0)
+             }
+             After::New => {
++                if let Some(m) = self.model.as_mut() {
++                    m.object = None;
++                }
+                 self.reset_doc(ui, None);
+                 ui.focus(self.area);
+             }
+             After::Open(Some(p)) => {
+-                self.load(ui, &p);
++                if self.load(ui, &p)
++                    && let Some(m) = self.model.as_mut()
++                {
++                    m.object = None;
++                }
+                 ui.focus(self.area);
+             }
+             After::Open(None) => {
+@@ -776,6 +965,12 @@ impl Editor {
+                 }
+                 self.dialogs.file(ui, d, Msg::OpenChosen);
+             }
++            After::Revert if self.object().is_some() => {
++                let id = self.object().map_or(0, |o| o.0);
++                if self.load_object(ui, id) {
++                    self.say(ui, "Reverted to the current revision");
++                }
++            }
+             After::Revert => {
+                 if let Some(p) = self.doc.path.clone() {
+                     let caret = ui.text_selection(self.area).end;
+@@ -809,7 +1004,7 @@ impl Editor {
+                 }
+             }
+             (Ask::ChangedOnDisk, Some(_)) | (Ask::SaveFailed, Some(0)) => self.save_as(ui),
+-            (Ask::Revert, Some(0)) => self.run(ui, After::Revert),
++            (Ask::Revert, Some(0)) | (Ask::ModelConflict, Some(0)) => self.run(ui, After::Revert),
+             _ => self.after_save = After::Nothing,
+         }
+     }
+@@ -997,7 +1192,7 @@ impl Editor {
+                 .icon(Icon::Download),
+             MenuItem::new("Save As…", Msg::SaveAs).shortcut("Ctrl+Shift+S"),
+             MenuItem::new("Revert", Msg::Revert)
+-                .enabled(self.doc.path.is_some() && self.modified(ui)),
++                .enabled((self.doc.path.is_some() || self.object().is_some()) && self.modified(ui)),
+             MenuItem::separator(),
+             MenuItem::new("Undo", Msg::Undo)
+                 .shortcut("Ctrl+Z")
+@@ -1126,6 +1321,20 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
+ /// `path` made absolute and normalised. A relative path is taken from the working directory,
+ /// like every command-line program does (`editor home/a.txt` typed in `/data` is
+ /// `/data/home/a.txt`), not from the home folder.
++/// MBOS patch: what a failed model request means, for messages.
++fn model_error(f: Option<mbos_client::Failure>) -> String {
++    use mbos_client::Failure;
++    use mbos_client::model::Error as E;
++    match f {
++        Some(Failure::Service(E::Denied)) => "this app is not allowed to do that".into(),
++        Some(Failure::Service(E::NotFound)) => "no such document".into(),
++        Some(Failure::Service(E::Unavailable)) => "the document store is unavailable".into(),
++        Some(Failure::Service(e)) => format!("refused ({e:?})"),
++        Some(Failure::Transport(e)) => format!("the document store cannot be reached ({e:?})"),
++        Some(Failure::Protocol) | None => "unexpected answer from the document store".into(),
++    }
++}
++
+ fn absolute(p: &str) -> String {
+     fs::path::resolve("/", &vibe_rt::env::absolute(p))
+ }
+@@ -1256,7 +1465,12 @@ impl Editor {
+                     ui.focus(self.area);
+                 }
+             }
++            // A model document is saved in place; exporting a copy is a later feature.
++            Msg::SaveAs if self.object().is_some() => {
++                self.save(ui);
++            }
+             Msg::SaveAs => self.save_as(ui),
++            Msg::Model(o) => self.model_notice(ui, o),
+             Msg::SaveChosen(Some(p)) => {
+                 if self.write(ui, &p) {
+                     ui.focus(self.area);
+@@ -1269,7 +1483,7 @@ impl Editor {
+                 ui.focus(self.area);
+             }
+             Msg::Revert => {
+-                if self.doc.path.is_some() && self.modified(ui) {
++                if (self.doc.path.is_some() || self.object().is_some()) && self.modified(ui) {
+                     self.ask = Ask::Revert;
+                     self.dialogs.message(
+                         ui,
+diff --git a/user/init/Cargo.toml b/user/init/Cargo.toml
+index 09bf2ec..1225f08 100644
+--- a/user/init/Cargo.toml
++++ b/user/init/Cargo.toml
+@@ -10,3 +10,4 @@ bench = false
+ 
+ [dependencies]
+ vibe-rt = { workspace = true }
++mbos-client = { workspace = true }
+diff --git a/user/init/src/main.rs b/user/init/src/main.rs
+index 00d11ba..c73e2cc 100644
+--- a/user/init/src/main.rs
++++ b/user/init/src/main.rs
+@@ -9,7 +9,13 @@
+ //! * `utest[=filter]`: run `/bin/tests` (the userspace test suite, with display + input and
+ //!   the service-control capability, served by init's loop while it runs), print the final
+ //!   `VIBEOS-TEST: PASS/FAIL` verdict, power off. sshd is not started at boot then.
+-//! * `run=/bin/prog`: run that program (with display + input), wait for it, power off.
++//! * `run=/bin/prog [runarg=ARG]`: run that program (with display + input, the argument
++//!   if given, and a duplicate of the model control channel), wait for it, power off.
++//!
++//! MBOS patch: before any session or `run=` program, init starts the model service
++//! (`/bin/modeld`), the only process given the `MODEL_STORE` right (the session's root
++//! duplicate lacks it), and keeps the control channel through which launchers bind apps to
++//! it. `utest` boots do not start it.
+ //! * otherwise: start the graphical **session** chosen by [`SESSIONS`] (first flag present on
+ //!   the command line wins, else [`DEFAULT_SESSION`] — the desktop — unless `nogui`, or
+ //!   `gfxdemo` where the kernel owns the screen), plus `/bin/sh` on the console. A session
+@@ -84,7 +90,42 @@ static SESSIONS: &[Session] = &[
+ /// The serial console shell's resource: the root's rights except the secret store.
+ const CONSOLE_ROOT_RIGHTS: u32 =
+     rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN;
+-const _: () = assert!(CONSOLE_ROOT_RIGHTS & rights::SECRETS == 0);
++const _: () = assert!(CONSOLE_ROOT_RIGHTS & (rights::SECRETS | rights::MODEL_STORE) == 0);
++
++/// MBOS patch: the session's resource: the root's rights except the model store, which
++/// only the model service ever holds.
++const SESSION_ROOT_RIGHTS: u32 =
++    rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN | rights::SECRETS;
++const _: () = assert!(SESSION_ROOT_RIGHTS & rights::MODEL_STORE == 0);
++
++/// MBOS patch: starts `/bin/modeld` with a resource reduced to `MODEL_STORE` and the
++/// service end of a new control channel; returns init's end, which init keeps and lends
++/// (duplicates with `mbos_client::CONTROL_RIGHTS`) to the session or a `run=` program only.
++fn start_model_service(root: &Option<Handle>) -> Option<Handle> {
++    let store = root
++        .as_ref()?
++        .duplicate(rights::BASIC | rights::MODEL_STORE)
++        .ok()?;
++    let (launcher, service) = vibe_rt::channel::Channel::create().ok()?;
++    match Command::new("/bin/modeld")
++        .handle(store)
++        .handle(service.into_handle())
++        .spawn()
++    {
++        Ok(_) => Some(launcher.into_handle()),
++        Err(e) => {
++            println!("init: cannot start /bin/modeld: {:?}", e);
++            None
++        }
++    }
++}
++
++/// A duplicate of the model control channel for one launcher.
++fn lend_model(model: &Option<Handle>) -> Option<Handle> {
++    model
++        .as_ref()
++        .and_then(|m| m.duplicate(mbos_client::CONTROL_RIGHTS).ok())
++}
+ 
+ /// Session started when no flag of [`SESSIONS`] is given (`nogui` and the kernel's own
+ /// `gfxdemo` suppress it).
+@@ -110,6 +151,8 @@ struct Devices {
+     input: Option<Handle>,
+     /// The root resource (power off); lent to the session and the shell.
+     root: Option<Handle>,
++    /// MBOS patch: init's end of the model service's control channel.
++    model: Option<Handle>,
+ }
+ 
+ impl Devices {
+@@ -287,10 +330,13 @@ impl Running {
+         if let Some(r) = dev
+             .root
+             .as_ref()
+-            .and_then(|r| r.duplicate(rights::SAME).ok())
++            .and_then(|r| r.duplicate(SESSION_ROOT_RIGHTS).ok())
+         {
+             cmd = cmd.handle(r);
+         }
++        if let Some(m) = lend_model(&dev.model) {
++            cmd = cmd.handle(m);
++        }
+         // Service control, which the session may hand on (the launcher, to `services` apps).
+         if let Some(c) = mgr
+             .as_ref()
+@@ -340,10 +386,11 @@ impl Running {
+ fn main() {
+     let args: Vec<&str> = process::args().collect();
+     let console = process::take_startup_handle_of_type(obj::CONSOLE);
+-    let dev = Devices {
++    let mut dev = Devices {
+         display: process::take_startup_handle_of_type(obj::DISPLAY),
+         input: process::take_startup_handle_of_type(obj::INPUT_QUEUE),
+         root: process::take_startup_handle_of_type(obj::RESOURCE),
++        model: None,
+     };
+     let root = &dev.root;
+     println!(
+@@ -359,8 +406,13 @@ fn main() {
+         run_tests(root, &dev, filter, sshd_manager(&args));
+     }
+     apply_net_conf(&args, root);
++    dev.model = start_model_service(root);
+     if let Some(prog) = value(&args, "run").filter(|p| !p.is_empty()) {
+-        match dev.lend(Command::new(prog)).spawn().and_then(|p| p.wait()) {
++        let mut cmd = dev.lend(Command::new(prog).args(value(&args, "runarg")));
++        if let Some(m) = lend_model(&dev.model) {
++            cmd = cmd.handle(m);
++        }
++        match cmd.spawn().and_then(|p| p.wait()) {
+             Ok(code) => println!("init: {} exited with {}", prog, code),
+             Err(e) => println!("init: cannot run {}: {:?}", prog, e),
+         }
+diff --git a/xtask/Cargo.toml b/xtask/Cargo.toml
+index b9ebe2e..00b7e8a 100644
+--- a/xtask/Cargo.toml
++++ b/xtask/Cargo.toml
+@@ -12,4 +12,5 @@ vibe-agent = { workspace = true }
+ vibe-ssh = { workspace = true }
+ vibe-tls = { workspace = true }
+ vibe-crypto = { workspace = true }
++mbos-model = { workspace = true }
+ vibe-flate = { workspace = true }
+diff --git a/xtask/src/e2e.rs b/xtask/src/e2e.rs
+index 182aee2..14ec538 100644
+--- a/xtask/src/e2e.rs
++++ b/xtask/src/e2e.rs
+@@ -43,7 +43,7 @@
+ //!     session with Ctrl-C, refused keys, the host key across a reboot (see `e2e_ssh.rs`).
+ //!     Skipped with `--no-net` or without an `ssh` client.
+ //!
+-//! `--only kernel|user|desktop|terminal|apps|files|editor|settings|display|net|ssh` runs one phase. PNG
++//! `--only kernel|user|desktop|terminal|apps|files|editor|settings|display|net|ssh|mbos` runs one phase. PNG
+ //! copies of the screenshots go to `target/e2e/`, serial logs to
+ //! `target/e2e/serial-<phase>.log`.
+ 
+@@ -336,9 +336,10 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
+         && o != "display"
+         && o != "netui"
+         && o != "ssh"
++        && o != "mbos"
+     {
+         return Err(format!(
+-            "--only takes kernel, user, desktop, terminal, apps, files, editor, settings, display, net, netui, agent or ssh, not '{o}'"
++            "--only takes kernel, user, desktop, terminal, apps, files, editor, settings, display, net, netui, agent, ssh or mbos, not '{o}'"
+         ));
+     }
+     let out: PathBuf = crate::root().join("target").join("e2e");
+@@ -498,6 +499,18 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
+             bad += b;
+         }
+     }
++    // MBOS: the model service's first vertical slice (two boots, its own sessions).
++    if only.as_deref().is_none_or(|o| o == "mbos") {
++        let (r, b) = crate::e2e_mbos::run(&rest, quiet, &out)?;
++        eprintln!(
++            "xtask: e2e mbos: {} checks, {} failed, {b} warning/error log lines",
++            r.checks,
++            r.failures.len()
++        );
++        checks += r.checks;
++        failures += r.failures.len();
++        bad += b;
++    }
+     // The SSH server against the host's OpenSSH client: two boots (its own sessions).
+     if only.as_deref().is_none_or(|o| o == "ssh") {
+         if crate::parse(&rest)?.no_net {
+diff --git a/xtask/src/main.rs b/xtask/src/main.rs
+index d5ae6af..eb10f07 100644
+--- a/xtask/src/main.rs
++++ b/xtask/src/main.rs
+@@ -11,6 +11,7 @@ mod e2e_display;
+ mod e2e_display_fixed;
+ mod e2e_editor;
+ mod e2e_files;
++mod e2e_mbos;
+ mod e2e_net;
+ mod e2e_netui;
+ mod e2e_remote;

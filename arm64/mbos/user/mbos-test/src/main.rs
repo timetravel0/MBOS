@@ -1,0 +1,541 @@
+//! Guest acceptance for the MBOS model service. Runs as `run=/bin/mbos-test runarg=PHASE`
+//! (init then gives it a duplicate of the model control channel, as it gives the desktop
+//! session) against the production `/bin/modeld`, kernel and data disk:
+//!
+//! * `first`: authorized create/read/edit/history/restore from two client channels, change
+//!   notices, stale write refused, read-only principal refused, concurrent writers from
+//!   separate processes (exactly one wins per revision), journal unreachable by path,
+//!   client handles not copyable, malformed and handle-carrying requests, revocation.
+//! * `second` (after a reboot on the same disk): the same object, revisions and history.
+//! * `damaged` (the host flipped a byte inside the journal): every request is refused as
+//!   `Unavailable`; nothing is served from, or repaired in, a damaged history.
+//! * `hammer`: commits revisions forever, printing each acknowledged one; the host kills
+//!   QEMU mid-way (a power cut).
+//! * `verify`: after the cut, every acknowledged revision is present and intact.
+//! * `worker` (internal): one concurrent writer, the client channel as its only handle.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use mbos_client::model::proto::{Reply, Request};
+use mbos_client::model::{Error as E, MAX_TEXT};
+use mbos_client::{Client, Control, Failure};
+use vibe_rt::abi::rights;
+use vibe_rt::channel::Channel;
+use vibe_rt::process::{self, Command};
+use vibe_rt::time::{Duration, Instant};
+use vibe_rt::{fs, println};
+
+vibe_rt::entry!(main);
+
+const USER: u32 = 1000;
+const READER: u32 = 2000;
+const REVOKED: u32 = 3000;
+const NAME: &str = "Meeting notes";
+
+struct T {
+    failed: u32,
+}
+
+impl T {
+    fn check(&mut self, ok: bool, what: &str) {
+        if ok {
+            println!("mbos-test: ok   {}", what);
+        } else {
+            self.failed += 1;
+            println!("mbos-test: FAIL {}", what);
+        }
+    }
+}
+
+fn denied(r: &Result<Reply, Failure>) -> bool {
+    *r == Err(Failure::Service(E::Denied))
+}
+
+fn doc(c: &mut Client, id: u64, rev: u64) -> Option<(u64, String)> {
+    match c.call(&Request::Read { id, rev }) {
+        Ok(Reply::Document { rev, text, .. }) => Some((rev, text)),
+        _ => None,
+    }
+}
+
+fn find(c: &mut Client, name: &str) -> Option<(u64, u64)> {
+    match c.call(&Request::List) {
+        Ok(Reply::Listing(v)) => v.iter().find(|e| e.name == name).map(|e| (e.id, e.rev)),
+        _ => None,
+    }
+}
+
+fn history(c: &mut Client, id: u64) -> Vec<(u64, u32, u64)> {
+    match c.call(&Request::History { id }) {
+        Ok(Reply::History { revisions, .. }) => revisions
+            .iter()
+            .map(|r| (r.rev, r.principal, r.restored_from))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn journal_unreachable(t: &mut T) {
+    for p in [
+        "/data/.model",
+        "/data/.model/journal",
+        "/data/./.model/journal",
+        "/data/x/../.model/journal",
+        "//data//.model",
+    ] {
+        t.check(
+            fs::File::open(p).err() == Some(vibe_rt::Error::ACCESS),
+            &format!("open {p} refused"),
+        );
+        t.check(
+            fs::stat(p).err() == Some(vibe_rt::Error::ACCESS),
+            &format!("stat {p} refused"),
+        );
+    }
+    t.check(
+        fs::File::create("/data/.model/forged").is_err(),
+        "create inside the store refused",
+    );
+    t.check(
+        fs::create_dir("/data/.model/sub").is_err(),
+        "mkdir inside the store refused",
+    );
+    t.check(
+        fs::remove_file("/data/.model/journal").is_err(),
+        "unlink journal refused",
+    );
+    t.check(
+        fs::rename("/data/.model", "/data/stolen").is_err(),
+        "rename store away refused",
+    );
+    t.check(
+        fs::remove_dir("/data/.model").is_err(),
+        "rmdir store refused",
+    );
+    let _ = fs::write("/data/decoy", b"x");
+    t.check(
+        fs::rename("/data/decoy", "/data/.model/journal").is_err(),
+        "rename over journal refused",
+    );
+    let listed = fs::read_dir("/data").map(|d| d.flatten().any(|e| e.name == ".model"));
+    t.check(listed == Ok(false), "/data listing hides the store");
+    let fake = vibe_rt::sys::model_store_open(0);
+    t.check(fake.is_err(), "MODEL_STORE_OPEN without a resource refused");
+}
+
+fn malformed(t: &mut T, h: vibe_rt::Handle) {
+    let ch = Channel::from_handle(h);
+    let raw = |ch: &Channel, bytes: &[u8], handles: &mut Vec<vibe_rt::Handle>| -> Option<Reply> {
+        ch.write(bytes, handles).ok()?;
+        let (mut b, mut hs) = (Vec::new(), Vec::new());
+        ch.recv(
+            &mut b,
+            &mut hs,
+            Some(Instant::now() + Duration::from_secs(5)),
+        )
+        .ok()?;
+        mbos_client::model::proto::Reply::decode(&b)
+            .ok()
+            .map(|(_, r)| r)
+    };
+    let bad = Some(Reply::Failed(E::Malformed));
+    t.check(
+        raw(&ch, &[0xff; 3], &mut Vec::new()) == bad,
+        "garbage request refused",
+    );
+    t.check(
+        raw(&ch, &[1, 0, 0, 0, 77], &mut Vec::new()) == bad,
+        "unknown request refused",
+    );
+    // A control message forged on a client channel is just a malformed request.
+    let forged = mbos_client::model::proto::Control::Bind {
+        principal: 1,
+        write: true,
+    }
+    .encode();
+    t.check(
+        raw(&ch, &forged, &mut Vec::new()) == bad,
+        "control message on a client channel refused",
+    );
+    let (x, _y) = Channel::create().unwrap();
+    let list = Request::List.encode(5);
+    t.check(
+        raw(&ch, &list, &mut alloc::vec![x.into_handle()]) == bad,
+        "request carrying a handle refused",
+    );
+    let mut big = Request::Create {
+        name: "big".into(),
+        text: String::new(),
+    }
+    .encode(6);
+    big.truncate(big.len() - 4);
+    big.extend_from_slice(&((MAX_TEXT + 1) as u32).to_le_bytes());
+    big.extend(core::iter::repeat_n(b'a', MAX_TEXT + 1));
+    t.check(
+        raw(&ch, &big, &mut Vec::new()) == bad,
+        "oversized text refused",
+    );
+    t.check(
+        raw(&ch, &list, &mut Vec::new()).is_some_and(|r| matches!(r, Reply::Listing(_))),
+        "service still answers",
+    );
+}
+
+/// Spawns `n` writers racing on revision `base`; returns how many committed.
+fn race(ctl: &Control, id: u64, base: u64, n: usize) -> usize {
+    let mut kids = Vec::new();
+    for i in 0..n {
+        let Ok(h) = ctl.bind(USER, true) else {
+            continue;
+        };
+        let cmd = Command::new("/bin/mbos-test")
+            .arg("worker")
+            .arg(&format!("{id}"))
+            .arg(&format!("{base}"))
+            .arg(&format!("{i}"));
+        if let Ok(p) = cmd.handle(h).spawn() {
+            kids.push(p);
+        }
+    }
+    kids.iter().filter(|p| p.wait().ok() == Some(0)).count()
+}
+
+fn worker() -> i32 {
+    let a: Vec<&str> = process::args().collect();
+    let num = |i: usize| a.get(i).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let Some(mut c) = Client::from_startup() else {
+        return 2;
+    };
+    let r = c.call(&Request::Write {
+        id: num(2),
+        base: num(3),
+        text: format!("racer {}", num(4)),
+    });
+    match r {
+        Ok(Reply::Committed { .. }) => 0,
+        Err(Failure::Service(E::Conflict)) => 1,
+        _ => 2,
+    }
+}
+
+fn first(t: &mut T, ctl: &Control) {
+    journal_unreachable(t);
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let mut b = Client::from_handle(ctl.bind(USER, true).unwrap());
+    t.check(
+        a.handle().duplicate(rights::SAME).is_err(),
+        "client handle cannot be copied",
+    );
+    let id = match a.call(&Request::Create {
+        name: NAME.into(),
+        text: "Agenda: one".into(),
+    }) {
+        Ok(Reply::Committed { id, rev: 1 }) => id,
+        r => {
+            t.check(false, &format!("create: {r:?}"));
+            return;
+        }
+    };
+    t.check(true, "created by an authorized client");
+    t.check(
+        doc(&mut b, id, 0) == Some((1, "Agenda: one".into())),
+        "second client reads the same object",
+    );
+    t.check(
+        a.call(&Request::Write {
+            id,
+            base: 1,
+            text: "Agenda: one, two".into(),
+        }) == Ok(Reply::Committed { id, rev: 2 }),
+        "edit commits revision 2",
+    );
+    let _ = doc(&mut b, id, 0);
+    t.check(
+        b.take_changes().contains(&(id, 2)),
+        "second client notified of revision 2",
+    );
+    t.check(
+        b.call(&Request::Write {
+            id,
+            base: 1,
+            text: "stale".into(),
+        }) == Err(Failure::Service(E::Conflict)),
+        "stale edit refused",
+    );
+    t.check(
+        doc(&mut a, id, 0) == Some((2, "Agenda: one, two".into())),
+        "stale edit changed nothing",
+    );
+    t.check(
+        doc(&mut a, id, 1) == Some((1, "Agenda: one".into())),
+        "revision 1 still readable",
+    );
+    t.check(
+        a.call(&Request::Write {
+            id: id + 99,
+            base: 0,
+            text: "x".into(),
+        }) == Err(Failure::Service(E::NotFound)),
+        "missing object",
+    );
+    t.check(
+        a.call(&Request::Create {
+            name: "\n".into(),
+            text: String::new(),
+        }) == Err(Failure::Service(E::Malformed)),
+        "invalid name refused",
+    );
+
+    let mut r = Client::from_handle(ctl.bind(READER, false).unwrap());
+    t.check(doc(&mut r, id, 0).is_some(), "read-only principal reads");
+    t.check(
+        denied(&r.call(&Request::Write {
+            id,
+            base: 2,
+            text: "no".into(),
+        })),
+        "read-only principal cannot write",
+    );
+    t.check(
+        denied(&r.call(&Request::Create {
+            name: "no".into(),
+            text: String::new(),
+        })),
+        "read-only principal cannot create",
+    );
+    t.check(
+        denied(&r.call(&Request::Restore {
+            id,
+            base: 2,
+            rev: 1,
+        })),
+        "read-only principal cannot restore",
+    );
+
+    let mut d = r.delegate().map(Client::from_handle);
+    t.check(
+        d.as_mut().is_ok_and(|d| doc(d, id, 0).is_some()),
+        "delegated channel reads",
+    );
+    t.check(
+        d.as_mut().is_ok_and(|d| {
+            denied(&d.call(&Request::Write {
+                id,
+                base: 2,
+                text: "no".into(),
+            }))
+        }),
+        "delegated channel keeps read-only grant",
+    );
+
+    let wins = race(ctl, id, 2, 4);
+    t.check(
+        wins == 1,
+        &format!("4 concurrent writers on revision 2: {wins} committed"),
+    );
+    let wins = race(ctl, id, 3, 4);
+    t.check(
+        wins == 1,
+        &format!("4 concurrent writers on revision 3: {wins} committed"),
+    );
+    let lone = Command::new("/bin/mbos-test")
+        .arg("worker")
+        .arg("1")
+        .arg("4")
+        .arg("9")
+        .spawn()
+        .and_then(|p| p.wait());
+    t.check(
+        lone == Ok(2),
+        "a process without a client channel cannot reach the service",
+    );
+
+    t.check(
+        a.call(&Request::Restore {
+            id,
+            base: 4,
+            rev: 1,
+        }) == Ok(Reply::Committed { id, rev: 5 }),
+        "restore revision 1 as revision 5",
+    );
+    t.check(
+        doc(&mut a, id, 0) == Some((5, "Agenda: one".into())),
+        "restored text",
+    );
+    let h = history(&mut a, id);
+    t.check(
+        h.len() == 5 && h[4] == (5, USER, 1) && h[0] == (1, USER, 0),
+        &format!("history {h:?}"),
+    );
+
+    let mut x = Client::from_handle(ctl.bind(REVOKED, false).unwrap());
+    t.check(
+        doc(&mut x, id, 0).is_some(),
+        "principal reads before revocation",
+    );
+    ctl.revoke(REVOKED).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut gone = false;
+    while !gone && Instant::now() < end {
+        gone = denied(&x.call(&Request::Read { id, rev: 0 }));
+    }
+    t.check(gone, "revoked principal refused on its next request");
+    let mut y = Client::from_handle(ctl.bind(REVOKED, false).unwrap());
+    t.check(
+        doc(&mut y, id, 0).is_some(),
+        "re-granted principal reads on a new channel",
+    );
+    t.check(
+        denied(&x.call(&Request::Read { id, rev: 0 })),
+        "revoked channel stays refused",
+    );
+    t.check(
+        matches!(x.delegate(), Err(Failure::Service(E::Denied))),
+        "revoked channel cannot delegate",
+    );
+
+    malformed(t, ctl.bind(USER, true).unwrap());
+}
+
+fn second(t: &mut T, ctl: &Control) {
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let Some((id, rev)) = find(&mut a, NAME) else {
+        t.check(false, "object survives reboot");
+        return;
+    };
+    t.check(rev == 5, &format!("same revision after reboot ({rev})"));
+    t.check(
+        doc(&mut a, id, 0) == Some((5, "Agenda: one".into())),
+        "same text after reboot",
+    );
+    t.check(
+        doc(&mut a, id, 2) == Some((2, "Agenda: one, two".into())),
+        "old revision after reboot",
+    );
+    let h = history(&mut a, id);
+    t.check(h.len() == 5 && h[4].2 == 1, "history after reboot");
+    t.check(
+        a.call(&Request::Write {
+            id,
+            base: 5,
+            text: "after reboot".into(),
+        }) == Ok(Reply::Committed { id, rev: 6 }),
+        "edit continues after reboot",
+    );
+}
+
+fn damaged(t: &mut T, ctl: &Control) {
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let gone = Err(Failure::Service(E::Unavailable));
+    t.check(
+        a.call(&Request::List) == gone,
+        "listing refused on a damaged journal",
+    );
+    t.check(
+        a.call(&Request::Read { id: 1, rev: 0 }) == gone,
+        "read refused on a damaged journal",
+    );
+    t.check(
+        a.call(&Request::Create {
+            name: "x".into(),
+            text: String::new(),
+        }) == gone,
+        "write refused on a damaged journal",
+    );
+}
+
+fn hammer(ctl: &Control) {
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let (id, mut rev) = find(&mut a, "Power").unwrap_or_else(|| {
+        match a.call(&Request::Create {
+            name: "Power".into(),
+            text: "rev 1".into(),
+        }) {
+            Ok(Reply::Committed { id, rev }) => (id, rev),
+            r => panic!("{r:?}"),
+        }
+    });
+    // Large revisions so the cut often lands inside an append.
+    loop {
+        let text = format!(
+            "rev {}\n{}",
+            rev + 1,
+            "x".repeat(8000 + (rev as usize % 7) * 1000)
+        );
+        match a.call(&Request::Write {
+            id,
+            base: rev,
+            text,
+        }) {
+            Ok(Reply::Committed { rev: r, .. }) => {
+                rev = r;
+                println!("MBOS COMMITTED {}", rev);
+            }
+            r => {
+                println!("mbos-test: hammer stopped: {r:?}");
+                return;
+            }
+        }
+    }
+}
+
+fn verify(t: &mut T, ctl: &Control) {
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let Some((id, rev)) = find(&mut a, "Power") else {
+        t.check(false, "power-cut object present");
+        return;
+    };
+    println!("MBOS RECOVERED REVISION {}", rev);
+    let mut intact = true;
+    for r in 1..=rev {
+        intact &= doc(&mut a, id, r).is_some_and(|(_, text)| text.starts_with(&format!("rev {r}")));
+    }
+    t.check(intact, &format!("all {rev} revisions intact"));
+    t.check(
+        a.call(&Request::Write {
+            id,
+            base: rev,
+            text: format!("rev {}", rev + 1),
+        })
+        .is_ok(),
+        "writable after recovery",
+    );
+}
+
+fn main() -> i32 {
+    let phase = process::args().nth(1).unwrap_or("");
+    if phase == "worker" {
+        return worker();
+    }
+    let Some(ctl) = Control::from_startup() else {
+        println!("MBOS MODEL FAIL: no control channel");
+        return 1;
+    };
+    let mut t = T { failed: 0 };
+    match phase {
+        "first" => first(&mut t, &ctl),
+        "second" => second(&mut t, &ctl),
+        "damaged" => damaged(&mut t, &ctl),
+        "hammer" => hammer(&ctl),
+        "verify" => verify(&mut t, &ctl),
+        _ => t.check(false, "unknown phase"),
+    }
+    if t.failed == 0 {
+        println!("MBOS MODEL {} PASS", phase.to_ascii_uppercase());
+        0
+    } else {
+        println!(
+            "MBOS MODEL {} FAIL ({} checks)",
+            phase.to_ascii_uppercase(),
+            t.failed
+        );
+        1
+    }
+}

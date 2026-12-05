@@ -1,0 +1,15 @@
+[package]
+name = "mbos-test"
+version = "0.1.0"
+edition = "2024"
+# Guest acceptance for the model service, run by arm64/model-test.py as `run=/bin/mbos-test`.
+
+[[bin]]
+name = "mbos-test"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+vibe-rt = { workspace = true }
+mbos-client = { workspace = true }

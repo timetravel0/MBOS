@@ -28,18 +28,52 @@ fork, not ad hoc edits in a detached checkout. The first MBOS vertical slice
 is an authorized model object edited and read through separate GUI processes,
 with durable revisions and recovery. See docs/ARM64_INTEGRATION.md.
 
-Portable MBOS contract: `model-core.rs` imports the original `src/capability.rs`
-without duplicating policy logic. It checks a bounded UTF-8 document edit,
-object-specific grant, principal, generation and revision precondition. Host
-unit tests and ARM64 no_std compilation are in CI. It is not yet a guest
-service, storage engine or authenticated transport. The trusted caller must
-bind grants to handles and serialize validation with durable commit.
+## The MBOS tree
 
-The guest IPC acceptance stages the pinned upstream in a disposable Git
-worktree, adds only a local MBOS probe program and builds it using upstream
-xtask. Two separate processes exchange bounded edit messages over inherited
-channel handles. No named-service discovery, persistent model store or
-production identity is implied. This is an ephemeral transition test, not
-an authoritative editor. Run `bash arm64/guest-test.sh`. The upstream editor
-and files pure tests run via `bash arm64/host-app-tests.sh`, avoiding ARM-only
-syscalls on x86 Linux while retaining the actual library sources.
+MBOS code never edits the submodule. `arm64/stage.sh` builds the MBOS tree in a
+disposable worktree (`arm64/.stage`, gitignored): the pinned revision, the
+versioned patches in `arm64/patches/` (kernel guard and `MODEL_STORE_OPEN`, init,
+launcher grant, Editor object mode, xtask phase) and MBOS's own sources from
+`arm64/mbos/`:
+
+| Path | Role |
+|---|---|
+| `mbos/model` | `mbos-model`, portable `no_std` engine: identities, immutable revisions, restore, authorization (`src/capability.rs`, shared with the Linux broker), journal framing and recovery, wire protocol. Host-tested; linked unchanged into the guest. |
+| `mbos/client` | `mbos-client`: the launcher control channel (bind/revoke principals) and the app client (requests, delegation, change notices). |
+| `mbos/user/modeld` | `/bin/modeld`, the single authoritative service; the only holder of `MODEL_STORE`. |
+| `mbos/user/objects` | `/bin/objects`, "Documents" in the launcher: list, create, history, restore, open in the Editor. |
+| `mbos/user/mbos-test` | `/bin/mbos-test`, guest acceptance driven by `arm64/model-test.py`. |
+| `mbos/xtask/e2e_mbos.rs` | `cargo xtask e2e --only mbos`, the graphical vertical slice. |
+
+Decision and limits: [ADR-0021](../docs/adr/0021-arm64-model-service.md).
+
+```sh
+stage=$(bash arm64/stage.sh)
+(cd "$stage" && cargo test -p mbos-model -p vibe-wm --lib)
+(cd "$stage" && cargo xtask test --release --tcg)          # upstream suites, patched tree
+python3 arm64/model-test.py "$stage"                       # MBOS MODEL ACCEPTANCE PASS
+(cd "$stage" && cargo xtask e2e --only mbos --release --tcg --no-net)
+```
+
+`model-test.py` boots the guest several times on one disk image: path isolation of
+the journal, handle identity and revocation, read-only principals, concurrent
+writers (exactly one commit per race), malformed and handle-carrying requests,
+reboot with history, a damaged journal (the service refuses every request) and
+three hard power cuts (every acknowledged revision is recovered). Logs go to
+`target/mbos-evidence/`. The e2e phase drives the desktop with real input and
+keeps PNG screenshots and serial logs in `target/e2e/`:
+
+1. Documents from the launcher; type a name and press Enter to create a document;
+   it opens in the Editor.
+2. Type and save with Ctrl+S: a new revision through the service. The Documents
+   window follows without reloading anything by hand.
+3. Ctrl+O in Documents opens a second Editor on the same object. When another app
+   saved first, a save is refused ("Changed by another app"): reload, or cancel and
+   keep your text.
+4. An editor started from a terminal has no model grant and cannot open the object.
+5. After a reboot the document and its history are there. In the history list (Ctrl+Down /
+   Ctrl+Up) pick an older revision; "Restore this revision" (Ctrl+R) asks first, then
+   adds it as a new revision. Nothing is deleted.
+
+The upstream editor and files pure tests run via `bash arm64/host-app-tests.sh`,
+avoiding ARM-only syscalls on x86 Linux while retaining the actual library sources.

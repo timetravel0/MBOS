@@ -34,12 +34,17 @@ Do not use /data as an unrestricted model database. Threat-model process
 launch, inherited handles, service discovery, crash, revocation and recovery.
 Use maintained cryptographic implementations when security requires them;
 upstream homemade cryptography is unaudited.
+Implementation: [ADR-0021](adr/0021-arm64-model-service.md), `arm64/mbos/`,
+`arm64/patches/`; evidence and status only in the ROADMAP.
 
 A3: adapt existing editor and explorer to use mediated model object handles,
 revision preconditions, live/pinned references and history. User-visible
 document create/open/edit/save/search/reopen and second-app authorized
 access; real screenshot and negative tests. Preserve ordinary file
 interop, but derived exports must not become competing authoritative copies.
+First slice (create/open/edit/save/history/restore, second app, stale and
+unauthorized rejection, reboot): `cargo xtask e2e --only mbos` in the MBOS tree.
+Search, live/pinned references and export are not implemented yet.
 
 A4: repeat existing MBOS ASC acceptance on ARM64, including hostile client
 and recovery scenarios. Only after parity review choose the primary native

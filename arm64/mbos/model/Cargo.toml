@@ -1,0 +1,12 @@
+[package]
+name = "mbos-model"
+version = "0.1.0"
+edition = "2024"
+# Built only inside the staged vibeOS workspace (arm64/stage.sh).
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+vibe-crypto = { workspace = true }

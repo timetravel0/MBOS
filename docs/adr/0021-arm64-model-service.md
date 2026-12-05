@@ -1,0 +1,68 @@
+# ADR-0021: ARM64 authoritative model service and protected journal
+
+Status: accepted (arm64-native). Context: [ARM64_INTEGRATION](../ARM64_INTEGRATION.md) step A2.
+
+## Decision
+
+1. **Protected storage is a kernel guard, not a policy in the VFS.** The pinned vibeOS
+   VFS has no permissions; its secret store already refuses every path into
+   `/data/.secrets` (normalized, longest-mount match, before lookup) and hides it from
+   listings. The MBOS patch reuses that same check for a second directory,
+   `/data/.model` (`vibe_abi::fs::PROTECTED_DIRS`), and adds one syscall,
+   `MODEL_STORE_OPEN` (86), that needs a resource handle with a new right,
+   `rights::MODEL_STORE` (not implied by `MANAGE`, separate from `SECRETS`). It opens
+   or creates the single file `/data/.model/journal` and returns a `File` handle with
+   `READ | WRITE | WAIT` only: it can be neither duplicated, transferred nor mapped.
+   The kernel knows nothing of the journal's format.
+
+   Alternatives rejected: storing the journal in the secret store (4 KiB records,
+   whole-record replace, and it would give the model service the agent's API-key
+   authority); a directory-handle (`openat`) model (a larger kernel change for one
+   client); semantic checks in the kernel (the model belongs in a userspace service).
+
+2. **One authoritative service, `/bin/modeld`.** init starts it before any session
+   with a resource reduced to `BASIC | MODEL_STORE` (used once, then closed) and the
+   service end of a control channel. No other process ever receives `MODEL_STORE`: the
+   session's root duplicate is `SESSION_ROOT_RIGHTS` (root minus `MODEL_STORE`), the
+   console's and the test suite's lists never had it (compile-time assertions).
+
+3. **Client identity comes from handles, never from messages or names.** The service is
+   not in the name registry (a name there is first-come, so it is not authentication).
+   init keeps the launcher end of the control channel and lends duplicates (exactly
+   `BASIC | READ | WRITE`) to the desktop session and to a `run=` program. A launcher
+   binds a fresh channel to a principal (`Control::Bind`) and hands the client end
+   (`TRANSFER | READ | WRITE | WAIT`, not copyable) to the app. The service maps each
+   channel to `(principal, grant generation)`; no request carries an identity.
+   Revocation bumps the principal's generation: every older channel fails from its
+   next request (`capability::permits`, the Linux broker's own predicate).
+
+4. **The semantic engine is one portable crate, `mbos-model`.** Identity, immutable
+   revisions, restore, authorization (`next_revision`), journal framing and recovery and
+   the wire protocol are pure `no_std` code, host-tested in the staged workspace and
+   linked unchanged into `modeld` and clients. It replaces the earlier standalone
+   `model-core.rs` and the ephemeral IPC probe.
+
+5. **Journal:** append-only frames, each `length | header check | SHA-256 chain digest |
+   record`. A commit is acknowledged only after the append is synced; the in-memory
+   store changes only after that. Recovery drops exactly an interrupted last append
+   (incomplete frame, zero-filled tail, bad digest on a frame ending the file) and
+   reports it; any other inconsistency makes the service refuse every request rather
+   than serve or repair a silently altered history.
+
+6. **Reproducible upstream changes.** vibeOS changes live in `arm64/patches/*.patch`
+   applied by `arm64/stage.sh` to a disposable worktree of the pinned submodule; MBOS
+   crates are copied in (`arm64/mbos/`). The submodule itself stays clean and verified.
+
+## Consequences and limits
+
+- Grants are asserted by the launcher per app (`apps.conf` capability), held in the
+  service's memory, not yet a policy object in the journal. Principals are numbers.
+- An app can move (not copy) its client channel to a child; that child then acts as
+  the same principal, as a proxy could. There is no per-process identity below that.
+- The whole journal is read at start and every revision is kept in memory: fine for the
+  first slice (documents ≤ 32 KiB), not for large stores.
+- If modeld exits it is not restarted (the control channel is init's; a restart would
+  need re-binding every app). Documented gap.
+- Not protected, as for the secret store: the disk image on the host (no encryption at
+  rest), old copy-on-write blocks, and a kernel without this patch booted on the disk.
+  The hash chain detects partial tampering, not a full rewrite with recomputed digests.

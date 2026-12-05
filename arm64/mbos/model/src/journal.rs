@@ -1,0 +1,229 @@
+//! The authoritative journal: an append-only sequence of hash-chained frames.
+//!
+//! Frame: body length (u32 LE), header check (4 bytes), digest (32 bytes), body
+//! ([`crate::store::Record`]). digest = SHA-256(previous digest ‖ length ‖ body); the header
+//! check is the first 4 bytes of SHA-256(previous digest ‖ length), so a length can be
+//! trusted before its body is read. The first frame chains from zeros.
+//!
+//! Recovery ([`replay`]) distinguishes an interrupted append from damage. Appends are
+//! serialized and each is synced before it is acknowledged, so only the last frame can be
+//! cut by a power loss, and a cut leaves a prefix of it, or zeros where pages never reached
+//! the disk. Torn tail (dropped, reported in [`Replay::torn`], never acknowledged): fewer
+//! bytes than a header, only zeros, a zero header, a verified length running past the end,
+//! or a bad digest on a frame that ends exactly at the end. Anything else — a header that
+//! fails its check, a bad digest with data after it, a verified record the store refuses —
+//! is [`Corrupt`]: the service must fail closed, never repair silently.
+use alloc::vec::Vec;
+
+use vibe_crypto::hash::{Hash, Sha256};
+
+use crate::store::{Record, Store};
+use crate::{Error, MAX_NAME, MAX_TEXT};
+
+pub type Digest = [u8; 32];
+pub const HEADER: usize = 4 + 4 + 32;
+/// Largest record body: principal, kind, three u64, two length-prefixed strings.
+pub const MAX_BODY: usize = 4 + 1 + 24 + 8 + MAX_NAME + MAX_TEXT;
+
+fn header_check(prev: &Digest, len: u32) -> [u8; 4] {
+    let mut h = Sha256::new();
+    h.update(prev);
+    h.update(&len.to_le_bytes());
+    let d = h.finalize();
+    [d[0], d[1], d[2], d[3]]
+}
+
+pub fn digest(prev: &Digest, body: &[u8]) -> Digest {
+    let mut h = Sha256::new();
+    h.update(prev);
+    h.update(&(body.len() as u32).to_le_bytes());
+    h.update(body);
+    h.finalize()
+}
+
+/// The bytes to append for `rec` after `prev`, and the new head digest.
+pub fn frame(prev: &Digest, rec: &Record) -> (Vec<u8>, Digest) {
+    let body = rec.encode();
+    let d = digest(prev, &body);
+    let mut out = Vec::with_capacity(HEADER + body.len());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header_check(prev, body.len() as u32));
+    out.extend_from_slice(&d);
+    out.extend_from_slice(&body);
+    (out, d)
+}
+
+#[derive(Debug)]
+pub struct Replay {
+    pub store: Store,
+    pub head: Digest,
+    /// Length of the verified prefix; appends continue here.
+    pub valid: u64,
+    pub records: u64,
+    /// Bytes of an interrupted append after `valid` (0 normally).
+    pub torn: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Corrupt {
+    pub offset: u64,
+    pub error: Error,
+}
+
+pub fn replay(bytes: &[u8]) -> Result<Replay, Corrupt> {
+    let mut r = Replay {
+        store: Store::default(),
+        head: [0; 32],
+        valid: 0,
+        records: 0,
+        torn: 0,
+    };
+    let mut off = 0usize;
+    while off < bytes.len() {
+        let rest = &bytes[off..];
+        let torn = |r: &mut Replay| r.torn = rest.len() as u64;
+        if rest.iter().all(|&b| b == 0) || rest.len() < HEADER {
+            torn(&mut r);
+            break;
+        }
+        let corrupt = |error| Corrupt {
+            offset: off as u64,
+            error,
+        };
+        if rest[..HEADER].iter().all(|&b| b == 0) {
+            torn(&mut r);
+            break;
+        }
+        let len = u32::from_le_bytes(rest[..4].try_into().unwrap());
+        if rest[4..8] != header_check(&r.head, len) || len as usize > MAX_BODY {
+            return Err(corrupt(Error::Malformed));
+        }
+        let end = HEADER + len as usize;
+        if end > rest.len() {
+            torn(&mut r);
+            break;
+        }
+        let body = &rest[HEADER..end];
+        if digest(&r.head, body) != rest[8..HEADER] {
+            if end == rest.len() {
+                torn(&mut r);
+                break;
+            }
+            return Err(corrupt(Error::Malformed));
+        }
+        let rec = Record::decode(body).map_err(corrupt)?;
+        r.store.apply(rec).map_err(corrupt)?;
+        r.head = rest[8..HEADER].try_into().unwrap();
+        off += end;
+        r.valid = off as u64;
+        r.records += 1;
+    }
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Change;
+
+    fn journal(n: usize) -> (Vec<u8>, Vec<usize>) {
+        let mut out = Vec::new();
+        let mut ends = Vec::new();
+        let mut head = [0; 32];
+        for i in 0..n {
+            let change = if i == 0 {
+                Change::Create {
+                    id: 1,
+                    name: "Note".into(),
+                    text: "v1".into(),
+                }
+            } else {
+                Change::Revise {
+                    id: 1,
+                    base: i as u64,
+                    text: alloc::format!("v{}", i + 1),
+                    restored_from: 0,
+                }
+            };
+            let (f, d) = frame(
+                &head,
+                &Record {
+                    principal: 1,
+                    change,
+                },
+            );
+            head = d;
+            out.extend(f);
+            ends.push(out.len());
+        }
+        (out, ends)
+    }
+
+    #[test]
+    fn replays_every_record() {
+        let (j, ends) = journal(4);
+        let r = replay(&j).unwrap();
+        assert_eq!(
+            (r.records, r.valid, r.torn),
+            (4, *ends.last().unwrap() as u64, 0)
+        );
+        assert_eq!(r.store.get(1).unwrap().latest().text, "v4");
+        assert_eq!(replay(&[]).unwrap().records, 0);
+    }
+
+    #[test]
+    fn every_cut_inside_the_last_append_is_a_torn_tail() {
+        let (j, ends) = journal(3);
+        for cut in ends[1] + 1..ends[2] {
+            let r = replay(&j[..cut]).unwrap();
+            assert_eq!(
+                (r.records, r.valid, r.torn),
+                (2, ends[1] as u64, (cut - ends[1]) as u64),
+                "cut {cut}"
+            );
+        }
+        // Allocated but unwritten space after a committed prefix.
+        let mut z = j[..ends[1]].to_vec();
+        z.extend([0; 300]);
+        assert_eq!(replay(&z).unwrap().records, 2);
+        // Pages of the last append that never reached the disk.
+        let mut h = j.clone();
+        h[ends[1]..ends[1] + HEADER].fill(0);
+        assert_eq!(replay(&h).unwrap().records, 2);
+        // The final frame complete in length but with damaged bytes: never acknowledged.
+        let mut d = j.clone();
+        d[ends[2] - 1] ^= 1;
+        assert_eq!(replay(&d).unwrap().records, 2);
+    }
+
+    #[test]
+    fn damage_before_the_end_fails_closed() {
+        let (j, ends) = journal(3);
+        for at in [0, 5, 9, HEADER + 2, ends[0] + 7, ends[1] - 1] {
+            let mut d = j.clone();
+            d[at] ^= 0x40;
+            let e = replay(&d).unwrap_err();
+            assert!(e.offset <= at as u64, "byte {at}: {e:?}");
+        }
+        // Removing a whole record breaks the chain.
+        let mut gap = j[..ends[0]].to_vec();
+        gap.extend_from_slice(&j[ends[1]..]);
+        assert_eq!(replay(&gap).unwrap_err().offset, ends[0] as u64);
+        // A verified record the store refuses (a revision on a stale base).
+        let (mut k, _) = journal(2);
+        let head = replay(&k).unwrap().head;
+        let bad = Record {
+            principal: 1,
+            change: Change::Revise {
+                id: 1,
+                base: 1,
+                text: "x".into(),
+                restored_from: 0,
+            },
+        };
+        let (f, _) = frame(&head, &bad);
+        k.extend(f);
+        k.extend(frame(&head, &bad).0);
+        assert_eq!(replay(&k).unwrap_err().error, Error::Conflict);
+    }
+}
