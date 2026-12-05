@@ -237,3 +237,4 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `mbos-model`: portable engine shared by host tests and guest; replaces `model-core.rs`. The ephemeral IPC probe (`arm64/guest`) is removed.
 - Documents (Object Explorer) and Editor object mode: create, edit, save with revision precondition, live change notices, stale-save refusal, history and confirmed restore.
 - Acceptance: `arm64/model-test.py` and `cargo xtask e2e --only mbos` with real screenshots.
+- The desktop identifies as MBOS (launcher, About, Settings, shell banner, `uname`; "on vibeOS" credited); Documents is the first launcher entry.

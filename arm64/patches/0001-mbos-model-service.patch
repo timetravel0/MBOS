@@ -105,7 +105,7 @@ index b476b39..9b76679 100644
  vibe-tls = { path = "libs/tls" }
  vibe-flate = { path = "libs/flate" }
 diff --git a/assets/etc/apps.conf b/assets/etc/apps.conf
-index b13d5bc..5a995a4 100644
+index b13d5bc..06340ed 100644
 --- a/assets/etc/apps.conf
 +++ b/assets/etc/apps.conf
 @@ -7,13 +7,16 @@
@@ -113,10 +113,12 @@ index b13d5bc..5a995a4 100644
  # channel: Settings -> Remote Login); secrets = may use the protected secret store (the
  # Agent's stored API key: a resource handle with that one right, which the terminal moves
 -# into the program it runs and nothing else gets).
+-About vibeOS, info, /bin/about
 +# into the program it runs and nothing else gets); model = may read and write MBOS model
 +# documents as the desktop user (a client channel to the model service, bound by the
 +# compositor; MBOS patch).
- About vibeOS, info, /bin/about
++Documents, file-text, /bin/objects, model
++About MBOS, info, /bin/about
  Widgets, grid, /bin/widgets
  Terminal, terminal, /bin/terminal
  Agent, star, /bin/terminal /bin/agent, secrets
@@ -126,7 +128,6 @@ index b13d5bc..5a995a4 100644
  Calculator, calculator, /bin/calc
  System Monitor, cpu, /bin/monitor, process
  Settings, settings, /bin/settings, network services
-+Documents, file-text, /bin/objects, model
 diff --git a/kernel/src/fs/mod.rs b/kernel/src/fs/mod.rs
 index 7f989bb..d11672f 100644
 --- a/kernel/src/fs/mod.rs
@@ -347,7 +348,7 @@ index e058bde..1bfdc09 100644
 +    ret(raw(sys::MODEL_STORE_OPEN, resource as u64, 0, 0, 0, 0, 0))
 +}
 diff --git a/libs/wm/src/apps.rs b/libs/wm/src/apps.rs
-index 84846e8..a01be24 100644
+index 84846e8..99a39fe 100644
 --- a/libs/wm/src/apps.rs
 +++ b/libs/wm/src/apps.rs
 @@ -29,6 +29,10 @@ pub mod caps {
@@ -369,7 +370,7 @@ index 84846e8..a01be24 100644
              _ => None,
          }
      }
-@@ -172,6 +177,19 @@ mod tests {
+@@ -172,6 +177,22 @@ mod tests {
          assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/sh"), 0);
      }
  
@@ -382,13 +383,65 @@ index 84846e8..a01be24 100644
 +            .filter(|g| g.caps & caps::MODEL != 0)
 +            .map(|g| (g.command.as_str(), g.caps))
 +            .collect();
-+        assert_eq!(with, [("/bin/editor", caps::MODEL), ("/bin/objects", caps::MODEL)]);
++        assert_eq!(
++            with,
++            [("/bin/objects", caps::MODEL), ("/bin/editor", caps::MODEL)]
++        );
 +        assert_eq!(caps::from_name("model"), Some(caps::MODEL));
 +    }
 +
      #[test]
      fn bad_lines_are_reported() {
          let a = parse("x\n, grid, /bin/a\nA, grid, bin/a\nB, nosuchicon, /bin/b\n");
+diff --git a/libs/wm/src/shell.rs b/libs/wm/src/shell.rs
+index 3f58267..4659705 100644
+--- a/libs/wm/src/shell.rs
++++ b/libs/wm/src/shell.rs
+@@ -636,8 +636,8 @@ pub(crate) fn render_launcher(l: &mut Launcher, apps: &[AppEntry], look: &Look,
+     c.fill_circle(avatar.x as f32 + ar, avatar.y as f32 + ar, ar, colors.accent);
+     icons.draw_centered(&mut c, Icon::User, avatar, px(18), colors.on_accent);
+     let n1 = style(look, 14.0, colors.text);
+-    draw_text(&mut c, g, &n1, Point::new(avatar.right() + px(10), fy + px(26)), "vibeOS");
+-    draw_text(&mut c, g, &style(look, 11.5, colors.text_dim), Point::new(avatar.right() + px(10), fy + px(43)), "Lagoon desktop");
++    draw_text(&mut c, g, &n1, Point::new(avatar.right() + px(10), fy + px(26)), "MBOS");
++    draw_text(&mut c, g, &style(look, 11.5, colors.text_dim), Point::new(avatar.right() + px(10), fy + px(43)), "Model-native desktop");
+     if hover == Some(LauncherHit::Power) {
+         c.fill_rounded_rect(power, pxf(10.0), look.btn_hover);
+     }
+diff --git a/user/about/src/main.rs b/user/about/src/main.rs
+index 316c14b..c18f877 100644
+--- a/user/about/src/main.rs
++++ b/user/about/src/main.rs
+@@ -77,9 +77,9 @@ impl About {
+                     b.row().spacing(16).children(|b| {
+                         b.icon(Icon::Info, 48).tone(Tone::Accent);
+                         b.column().spacing(2).fill().children(|b| {
+-                            b.title("vibeOS");
++                            b.title("MBOS");
+                             b.caption(&format!(
+-                                "Version {} \u{b7} arm64 \u{b7} QEMU virt",
++                                "Model-native OS \u{b7} on vibeOS {} \u{b7} arm64 \u{b7} QEMU virt",
+                                 env!("CARGO_PKG_VERSION")
+                             ));
+                         });
+@@ -150,7 +150,7 @@ impl About {
+     fn summary(&self) -> String {
+         let s = sysinfo::system().ok();
+         format!(
+-            "vibeOS {} (arm64, QEMU virt)\nCPUs: {}\nMemory: {} MiB\nUptime: {}\nCommand line: {}\n",
++            "MBOS on vibeOS {} (arm64, QEMU virt)\nCPUs: {}\nMemory: {} MiB\nUptime: {}\nCommand line: {}\n",
+             env!("CARGO_PKG_VERSION"),
+             self.cpus,
+             s.map_or(0, |s| mib(s.total_ram)),
+@@ -178,7 +178,7 @@ impl App for About {
+ 
+ fn main() -> i32 {
+     vibe_app::run(
+-        WindowOptions::new("About vibeOS", 460, 440)
++        WindowOptions::new("About MBOS", 460, 440)
+             .app("About", Icon::Info)
+             .min_size(380, 400)
+             .centered(),
 diff --git a/user/compositor/Cargo.toml b/user/compositor/Cargo.toml
 index 9c02d02..0b3d8fa 100644
 --- a/user/compositor/Cargo.toml
@@ -919,6 +972,55 @@ index 00d11ba..c73e2cc 100644
              Ok(code) => println!("init: {} exited with {}", prog, code),
              Err(e) => println!("init: cannot run {}: {:?}", prog, e),
          }
+diff --git a/user/settings/src/pages.rs b/user/settings/src/pages.rs
+index c0cba9f..f7ab7ba 100644
+--- a/user/settings/src/pages.rs
++++ b/user/settings/src/pages.rs
+@@ -449,9 +449,9 @@ fn about(b: &mut Builder<'_, Msg>) -> WidgetId {
+                     .children(|b| {
+                         b.icon(Icon::Info, 44).tone(Tone::Accent);
+                         b.column().spacing(2).fill().children(|b| {
+-                            b.title("vibeOS");
++                            b.title("MBOS");
+                             b.caption(&format!(
+-                                "Version {} \u{b7} arm64 \u{b7} QEMU virt",
++                                "Model-native OS \u{b7} on vibeOS {} \u{b7} arm64 \u{b7} QEMU virt",
+                                 env!("CARGO_PKG_VERSION")
+                             ));
+                         });
+diff --git a/user/sh/src/builtins.rs b/user/sh/src/builtins.rs
+index 19d515b..adbf9ed 100644
+--- a/user/sh/src/builtins.rs
++++ b/user/sh/src/builtins.rs
+@@ -194,13 +194,13 @@ impl Shell {
+                     let cpus = sysinfo::system().map_or(1, |s| s.cpu_count);
+                     out!(
+                         self,
+-                        "vibeOS {} arm64 QEMU virt ({} CPU{})\n",
++                        "MBOS (vibeOS {}) arm64 QEMU virt ({} CPU{})\n",
+                         env!("CARGO_PKG_VERSION"),
+                         cpus,
+                         if cpus == 1 { "" } else { "s" }
+                     );
+                 } else {
+-                    out!(self, "vibeOS\n");
++                    out!(self, "MBOS\n");
+                 }
+             }
+             "date" => self.date(args),
+diff --git a/user/sh/src/shell.rs b/user/sh/src/shell.rs
+index 7d61128..75741be 100644
+--- a/user/sh/src/shell.rs
++++ b/user/sh/src/shell.rs
+@@ -307,7 +307,7 @@ impl Shell {
+     fn interactive(&mut self) -> i32 {
+         // (A terminal window starts on a clean line.)
+         let nl = if self.term.color { "" } else { "\n" };
+-        out!(self, "{}vibeOS shell. Type 'help'.\n", nl);
++        out!(self, "{}MBOS shell. Type 'help'.\n", nl);
+         loop {
+             self.reap(true);
+             let Some(text) = self.read_command() else {
 diff --git a/user/tests/src/t_data.rs b/user/tests/src/t_data.rs
 index d262605..062f414 100644
 --- a/user/tests/src/t_data.rs
@@ -989,6 +1091,58 @@ index 182aee2..14ec538 100644
      // The SSH server against the host's OpenSSH client: two boots (its own sessions).
      if only.as_deref().is_none_or(|o| o == "ssh") {
          if crate::parse(&rest)?.no_net {
+diff --git a/xtask/src/e2e_desktop.rs b/xtask/src/e2e_desktop.rs
+index 57d7f0a..955a3c8 100644
+--- a/xtask/src/e2e_desktop.rs
++++ b/xtask/src/e2e_desktop.rs
+@@ -345,9 +345,9 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
+     s.chord(&["ret"])?;
+     s.wait_serial("about: window shown", Duration::from_secs(10))?;
+     let d = wait_desk(s, "about maps", |d| {
+-        d.find("About vibeOS").is_some_and(|w| w.focused)
++        d.find("About MBOS").is_some_and(|w| w.focused)
+     })?;
+-    let about = d.find("About vibeOS").cloned().ok_or("no About window")?;
++    let about = d.find("About MBOS").cloned().ok_or("no About window")?;
+     sleep(300);
+     shot(s, "desk-07-about", out)?;
+     s.keys(&["alt"], true)?;
+@@ -360,16 +360,16 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
+     let d = wait_desk(s, "alt-tab focus", |d| {
+         !d.switcher && d.find("Widgets").is_some_and(|w| w.focused)
+     })?;
+-    r.check(d.find("About vibeOS").is_some_and(|w| !w.focused), || {
++    r.check(d.find("About MBOS").is_some_and(|w| !w.focused), || {
+         "About still focused after Alt-Tab".into()
+     });
+     // Back to About (Alt-Tab again), then its close button.
+     s.chord(&["alt", "tab"])?;
+     wait_desk(s, "alt-tab back", |d| {
+-        d.find("About vibeOS").is_some_and(|w| w.focused)
++        d.find("About MBOS").is_some_and(|w| w.focused)
+     })?;
+     click(s, about.frame.right() - 22, about.frame.y + 18)?;
+-    let d = wait_desk(s, "about closes", |d| d.find("About vibeOS").is_none())?;
++    let d = wait_desk(s, "about closes", |d| d.find("About MBOS").is_none())?;
+     r.check(d.find("Widgets").is_some_and(|w| w.focused), || {
+         "focus did not return to Widgets".into()
+     });
+@@ -387,13 +387,11 @@ pub fn run(s: &mut Session, out: &Path) -> Result<Report, String> {
+         .and_then(|p| p.trim().parse().ok())
+         .ok_or_else(|| format!("no pid in {job:?}"))?;
+     s.wait_serial("about: window shown", Duration::from_secs(10))?;
+-    wait_desk(s, "killable about maps", |d| {
+-        d.find("About vibeOS").is_some()
+-    })?;
++    wait_desk(s, "killable about maps", |d| d.find("About MBOS").is_some())?;
+     s.serial_line(&format!("kill {pid}"))?;
+     s.wait_serial(&format!("[{pid}] killed"), Duration::from_secs(5))?;
+     let d = wait_desk(s, "killed app's window goes", |d| {
+-        d.find("About vibeOS").is_none()
++        d.find("About MBOS").is_none()
+     })?;
+     r.check(d.wins.len() == 1, || {
+         format!("{} windows after the kill", d.wins.len())
 diff --git a/xtask/src/main.rs b/xtask/src/main.rs
 index d5ae6af..eb10f07 100644
 --- a/xtask/src/main.rs
