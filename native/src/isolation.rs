@@ -53,10 +53,10 @@ static mut SECOND_FAULT:bool=false;
 fn allowed(task:u32,handle:u64,op:u64,generation:u64)->bool{
     use crate::capability::{Grant,Request,Operation,permits};
     let (owner,resource,right,epoch)=match (handle,op){
-        (1,1)=>(1,"budget",Operation::Read,1),
-        (1,2)=>(1,"budget",Operation::Write,1),
+        (1,1)=>(1,crate::metamodel::OBJECTS[0].name,Operation::Read,1),
+        (1,2)=>(1,crate::metamodel::OBJECTS[0].name,Operation::Write,1),
         (2,4)=>(1,"mailbox",Operation::Write,1),
-        (3,1)=>(2,"budget",Operation::Read,2),
+        (3,1)=>(2,crate::metamodel::OBJECTS[1].name,Operation::Read,2),
         (4,5)=>(2,"mailbox",Operation::Read,2),
         _=>return false
     };

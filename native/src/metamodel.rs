@@ -29,7 +29,6 @@ pub fn impact(id:u64)->u64{
 }
 pub fn verify(state:State)->Result<(),()>{
     if resolve(state,1)?!=state.value||resolve(state,2)?!=state.value||resolve(state,3)?!=state.initial||impact(1)!=4||resolve(state,99).is_ok()||writable(2,1,10)||writable(1,2,10)||writable(1,1,1_000_000_000){return Err(());}
-    for o in OBJECTS{crate::line(format_args!("MBOS OBJECT id={} name={} authority={}",o.id,o.name,o.authority));}
     crate::line(format_args!("MBOS METAMODEL LIVE PINNED IMPACT PASS"));
     Ok(())
 }

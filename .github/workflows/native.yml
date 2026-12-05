@@ -27,6 +27,11 @@ jobs:
           bash "$baseline/native/build.sh"
           bash "$baseline/native/build.sh" workspace
           python3 native/metrics.py --baseline "$baseline"
+          git -C "$baseline" fetch --depth=1 origin c054d3a5b5994accfacc41e5de7fb1f0f6073c2c
+          git -C "$baseline" checkout --detach FETCH_HEAD
+          bash "$baseline/native/build.sh"
+          bash "$baseline/native/build.sh" workspace
+          python3 native/metrics.py --baseline "$baseline" --output native/target/metrics-regression-anchor.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

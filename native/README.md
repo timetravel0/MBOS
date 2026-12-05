@@ -86,3 +86,15 @@ Journal writes and replay enforce the amount type/range and authority;
 impact is derived from declared live edges. The catalog is still built-in
 and limited to three objects, with one numeric property and one-hop references.
 No dynamic creation, persisted schemas, general graph or host format parity.
+
+## Behavioral regression scenarios
+
+The probe independently decodes disk bytes and CRC and runs separate disposable
+images for checksum corruption, wrong actor/revision/initial value with valid
+CRC, out-of-range values, gaps, nonzero reserved bytes and torn records.
+Every rejected image must remain byte-for-byte unchanged. The desktop fixture
+checks exact persisted revisions, out-of-range numeric input, abandoned review
+and read-only reboot without mutation. No production state is used.
+The footprint comparison additionally anchors to the pre-metamodel commit
+until the regression is resolved and reviewed; a failed parent cannot reset
+that budget. No limit increases.

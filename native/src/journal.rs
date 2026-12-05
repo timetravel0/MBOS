@@ -16,6 +16,16 @@ fn encode(s:State,actor:u64)->[u8;512]{
     for (i,n) in [(8,s.revision),(16,s.value),(24,s.initial),(32,actor)]{b[i..i+8].copy_from_slice(&n.to_le_bytes());}
     let c=crc(&b[..508]);b[508..].copy_from_slice(&c.to_le_bytes());b
 }
+fn decode(b:&[u8;512],revision:u64,initial:u64)->Result<State,()>{
+    if &b[..8]!=MAGIC||num(b,8)!=revision||num(b,24)!=initial||
+       crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap())||
+       b[40..508].iter().any(|&x|x!=0){return Err(());}
+    let value=num(b,16);
+    if revision==1{
+        if initial!=50000||value!=initial||num(b,32)!=0{return Err(());}
+    }else if num(b,32)!=1||!crate::metamodel::writable(1,1,value){return Err(());}
+    Ok(State{revision,value,initial})
+}
 fn persist(slot:u32,state:State,actor:u64)->Result<(),()>{
     if disk::read(slot)?.iter().any(|&x|x!=0){return Err(());}
     let b=encode(state,actor);disk::write(slot,&b)?;
@@ -27,11 +37,8 @@ pub fn recover()->Result<State,()>{
     for i in 0..MAX{
         let b=disk::read(i as u32)?;
         if b.iter().all(|&x|x==0){gap=true;continue;}
-        if gap||&b[..8]!=MAGIC||crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap()){return Err(());}
-        let next=State{revision:num(&b,8),value:num(&b,16),initial:num(&b,24)};
-        let actor_ok=if state.revision==0{next.initial==50000&&next.value==50000&&num(&b,32)==0}else{next.initial==state.initial&&num(&b,32)==1&&crate::metamodel::writable(1,1,next.value)};
-        if next.revision!=state.revision+1||!actor_ok||b[40..508].iter().any(|&x|x!=0){return Err(());}
-        state=next;
+        if gap{return Err(());}
+        state=decode(&b,state.revision+1,if state.revision==0{50000}else{state.initial})?;
     }
     if state.revision==0{
         state=State{revision:1,value:50000,initial:50000};
@@ -49,6 +56,5 @@ pub fn append(s:State,expected:u64,value:u64,actor:u64)->Result<State,()>{
 pub fn historical(state:State,revision:u64)->Result<u64,()>{
     if revision==0||revision>state.revision{return Err(());}
     let b=disk::read((revision-1) as u32)?;
-    if &b[..8]!=MAGIC||num(&b,8)!=revision||num(&b,24)!=state.initial||crc(&b[..508])!=u32::from_le_bytes(b[508..].try_into().unwrap()){return Err(());}
-    Ok(num(&b,16))
+    Ok(decode(&b,revision,state.initial)?.value)
 }

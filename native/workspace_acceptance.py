@@ -1,5 +1,5 @@
 """Interactive workspace acceptance through QEMU keyboard, serial, and screen."""
-import json,os,pathlib,socket,subprocess,tempfile,time
+import json,os,pathlib,socket,subprocess,tempfile,time,struct,zlib
 root=pathlib.Path(__file__).resolve().parent
 measurements=[]
 def session(base,disk,rev,value,edit):
@@ -99,6 +99,12 @@ def session(base,disk,rev,value,edit):
                     started_commit=time.monotonic()
                     click(470,410);wait("MBOS WORKSPACE COMMITTED revision=3 live=72500 pinned=50000")
                     measurement["mouse_to_commit_observed_ms"]=round((time.monotonic()-started_commit)*1000)
+                if edit:
+                    # Prepare but do not approve a change; exiting must not commit.
+                    click(410,323)
+                    for k in ("9","9","9","9","9","9","9","9","9","9","ret"):key(k)
+                    wait("MBOS WORKSPACE DRAFT INPUT 999999999")
+                    click(365,410);wait("MBOS WORKSPACE PREVIEW base=3 draft=999999999")
                 key("h");key("equal");key("q");wait("MBOS WORKSPACE EXIT")
             assert p.wait(timeout=10)==33
         finally:
@@ -107,7 +113,17 @@ def session(base,disk,rev,value,edit):
 with tempfile.TemporaryDirectory() as d:
     base=pathlib.Path(d);disk=base/"workspace.img"
     session(base,disk,1,50000,True)
+    before=disk.read_bytes()
+    for index,value in enumerate((50000,51000,72500)):
+        record=before[index*512:(index+1)*512]
+        assert struct.unpack_from("<8sQQQQ",record)==(b"MBOSN001",index+1,value,50000,0 if index==0 else 1)
+        assert not any(record[40:508])
+        assert zlib.crc32(record[:508])==struct.unpack_from("<I",record,508)[0]
+    assert not any(before[1536:]),"unexpected commit after denial/abandoned draft"
+    print("SCENARIO exact_commits_and_abandoned_preview PASS")
     session(base,disk,3,72500,False)
+    assert disk.read_bytes()==before,"read-only navigation changed journal"
+    print("SCENARIO read_only_reboot_no_mutation PASS")
 print("MBOS NATIVE WORKSPACE KEYBOARD + REVIEW + PERSISTENCE PASS")
 
 (root/"target"/"metrics-workspace-timing.json").write_text(json.dumps(measurements,indent=2)+"\n")
