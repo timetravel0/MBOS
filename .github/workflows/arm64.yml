@@ -21,8 +21,26 @@ jobs:
         run: rustc --version && cargo --version && qemu-system-aarch64 --version
       - name: Pure library and app logic tests
         working-directory: arm64/vibeos
-        run: cargo test --locked -p vibe-gfx -p vibe-ui -p vibe-wm -p vibe-fs -p vibe-proto -p vibe-abi -p vibe-text -p editor -p files --lib
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          failed=0
+          for package in vibe-gfx vibe-ui vibe-wm vibe-fs vibe-proto vibe-abi vibe-text editor files; do
+            cargo test --locked -p "$package" --lib 2>&1 | tee "target/mbos-evidence/host-$package.log" || failed=1
+          done
+          exit "$failed"
+      - name: MBOS portable document contract
+        if: success() || failure()
+        working-directory: arm64/vibeos
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          rustc --edition=2021 --test ../model-core.rs -o target/mbos-evidence/model-core-test
+          target/mbos-evidence/model-core-test --nocapture 2>&1 | tee target/mbos-evidence/mbos-core.log
+          rustc --edition=2021 --crate-type lib --target aarch64-unknown-none ../model-core.rs -o target/libmbos_model_core.rlib
+          rm target/mbos-evidence/model-core-test
       - name: Kernel and userspace self-tests
+        if: success() || failure()
         working-directory: arm64/vibeos
         run: |
           mkdir -p target/mbos-evidence

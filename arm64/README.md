@@ -27,3 +27,10 @@ submodule. Changes to upstream are reviewed, maintained patches or a dedicated
 fork, not ad hoc edits in a detached checkout. The first MBOS vertical slice
 is an authorized model object edited and read through separate GUI processes,
 with durable revisions and recovery. See docs/ARM64_INTEGRATION.md.
+
+Portable MBOS contract: `model-core.rs` imports the original `src/capability.rs`
+without duplicating policy logic. It checks a bounded UTF-8 document edit,
+object-specific grant, principal, generation and revision precondition. Host
+unit tests and ARM64 no_std compilation are in CI. It is not yet a guest
+service, storage engine or authenticated transport. The trusted caller must
+bind grants to handles and serialize validation with durable commit.
