@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
-use crate::{Error, MAX_NAME, MAX_TEXT};
+use crate::{Error, MAX_NAME, MAX_TEXT, semantic::{self, Properties}};
 
 /// One journal record: who changed what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub enum Change {
     },
     /// One attribute of an existing object; the last such record wins.
     Set { id: u64, field: Field },
+    /// Replace the typed properties in a new immutable revision.
+    Properties { id: u64, base: u64, properties: Properties },
 }
 
 /// An object attribute other than its text.
@@ -79,6 +81,7 @@ impl Field {
 const CREATE: u8 = 1;
 const REVISE: u8 = 2;
 const SET: u8 = 3;
+const PROPERTIES: u8 = 4;
 
 impl Record {
     pub fn encode(&self) -> Vec<u8> {
@@ -97,6 +100,11 @@ impl Record {
                 .u64(*base)
                 .u64(*restored_from)
                 .str(text),
+            Change::Properties { id, base, properties } => {
+                w.u8(PROPERTIES).u64(*id).u64(*base);
+                semantic::encode(properties, &mut w);
+                &mut w
+            }
             Change::Set { id, field } => {
                 w.u8(SET).u64(*id);
                 field.encode(&mut w);
@@ -124,6 +132,7 @@ impl Record {
                     text: r.str(MAX_TEXT)?,
                 }
             }
+            PROPERTIES => Change::Properties { id: r.u64()?, base: r.u64()?, properties: semantic::decode(&mut r)? },
             SET => Change::Set {
                 id: r.u64()?,
                 field: Field::decode(&mut r)?,
@@ -140,6 +149,7 @@ pub struct Revision {
     pub principal: u32,
     pub restored_from: u64,
     pub text: String,
+    pub properties: Properties,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,6 +231,11 @@ impl Store {
                     return Err(Error::Malformed);
                 }
             }
+            Change::Properties { id, base, properties } => {
+                let o = self.get(*id).ok_or(Error::NotFound)?;
+                if *base != o.revision() { return Err(Error::Conflict); }
+                semantic::validate(self, properties)?;
+            }
             Change::Set { id, field } => {
                 self.get(*id).ok_or(Error::NotFound)?;
                 if !field.valid() {
@@ -240,7 +255,8 @@ impl Store {
                 let revisions = alloc::vec![Revision {
                     principal,
                     restored_from: 0,
-                    text
+                    text,
+                    properties: Properties::new(),
                 }];
                 self.objects.insert(
                     id,
@@ -260,11 +276,18 @@ impl Store {
                 ..
             } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
-                o.revisions.push(Revision {
-                    principal,
-                    restored_from,
-                    text,
-                });
+                let properties = if restored_from == 0 {
+                    o.latest().properties.clone()
+                } else {
+                    o.at(restored_from).ok_or(Error::NotFound)?.properties.clone()
+                };
+                o.revisions.push(Revision { principal, restored_from, text, properties });
+                (id, o.revision())
+            }
+            Change::Properties { id, properties, .. } => {
+                let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
+                let text = o.latest().text.clone();
+                o.revisions.push(Revision { principal, restored_from: 0, text, properties });
                 (id, o.revision())
             }
             Change::Set { id, field } => {

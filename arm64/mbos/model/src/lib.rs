@@ -15,6 +15,7 @@ pub mod codec;
 pub mod journal;
 pub mod proto;
 pub mod store;
+pub mod semantic;
 
 use capability::{Grant, Operation, Request, permits};
 
