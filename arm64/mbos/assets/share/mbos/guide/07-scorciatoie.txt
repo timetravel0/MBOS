@@ -3,6 +3,7 @@ Scorciatoie da tastiera
 Desktop
 - Alt+F1          apre il launcher
 - Alt+Tab         passa da una finestra all'altra
+- Alt+F4          chiude la finestra
 
 Documents
 - Ctrl+N          nuovo documento (campo nome)
@@ -15,6 +16,8 @@ Documents
 - Ctrl+R          ripristina la revisione selezionata
 - Ctrl+I          importa un file di testo
 - Ctrl+E          esporta il documento
+- Ctrl+B          fa un backup di tutti i documenti
+- Ctrl+Shift+B    ripristina un backup
 
 Editor
 - Ctrl+S          salva una nuova revisione

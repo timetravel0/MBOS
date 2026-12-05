@@ -101,6 +101,22 @@ pub enum Request {
         offset: u32,
         text: String,
     },
+    /// How much of the journal is used. Answered by `Usage`.
+    Usage,
+    /// The journal's bytes from `offset` (a backup; needs the backup grant). The journal
+    /// only grows, so parts read against the `total` of the first reply fit together.
+    Backup {
+        offset: u64,
+    },
+    /// Replaces the whole journal with the backup file at `path` (needs the backup and write
+    /// grants), after replaying it completely to the chain head `head` (the one the user
+    /// was shown, so a file swapped meanwhile is refused). Allowed on a journal the service
+    /// refuses to serve: it is the way back. Answered by `Restored`; the service then stops
+    /// so it starts again from the restored journal, and every channel closes.
+    RestoreBackup {
+        path: String,
+        head: [u8; 32],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +169,18 @@ pub enum Reply {
     Staged {
         len: u32,
     },
+    Usage {
+        used: u64,
+        limit: u64,
+    },
+    /// Up to [`CHUNK`] bytes of the journal from the requested offset; `total` its length.
+    Backup {
+        total: u64,
+        bytes: Vec<u8>,
+    },
+    Restored {
+        records: u64,
+    },
 }
 
 const ERRORS: [Error; 6] = [
@@ -183,6 +211,9 @@ impl Request {
             }
             Request::Search { query } => w.u8(9).str(query),
             Request::Append { offset, text } => w.u8(10).u32(*offset).str(text),
+            Request::Usage => w.u8(11),
+            Request::Backup { offset } => w.u8(12).u64(*offset),
+            Request::RestoreBackup { path, head } => w.u8(13).str(path).bytes(head),
         };
         w.0
     }
@@ -223,6 +254,12 @@ impl Request {
             10 => Request::Append {
                 offset: r.u32()?,
                 text: r.str(CHUNK)?,
+            },
+            11 => Request::Usage,
+            12 => Request::Backup { offset: r.u64()? },
+            13 => Request::RestoreBackup {
+                path: r.str(crate::MAX_PATH)?,
+                head: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?,
             },
             _ => return Err(Error::Malformed),
         };
@@ -289,6 +326,15 @@ impl Reply {
             }
             Reply::Staged { len } => {
                 w.u8(8).u32(*len);
+            }
+            Reply::Usage { used, limit } => {
+                w.u8(9).u64(*used).u64(*limit);
+            }
+            Reply::Backup { total, bytes } => {
+                w.u8(10).u64(*total).bytes(bytes);
+            }
+            Reply::Restored { records } => {
+                w.u8(11).u64(*records);
             }
         }
         w.0
@@ -357,6 +403,15 @@ impl Reply {
             },
             7 => Reply::Session,
             8 => Reply::Staged { len: r.u32()? },
+            9 => Reply::Usage {
+                used: r.u64()?,
+                limit: r.u64()?,
+            },
+            10 => Reply::Backup {
+                total: r.u64()?,
+                bytes: r.bytes(CHUNK)?.into(),
+            },
+            11 => Reply::Restored { records: r.u64()? },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -369,21 +424,28 @@ impl Reply {
 /// `principal` (the launcher's assertion of who the app acts for).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
+    /// `backup`: may also take a backup of the whole journal and restore one (with `write`).
     Bind {
         principal: u32,
         write: bool,
+        backup: bool,
     },
     /// Ends the principal's access: its sessions fail on their next request.
-    Revoke {
-        principal: u32,
-    },
+    Revoke { principal: u32 },
 }
 
 impl Control {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         match self {
-            Control::Bind { principal, write } => w.u8(1).u32(*principal).u8(*write as u8),
+            Control::Bind {
+                principal,
+                write,
+                backup,
+            } => w
+                .u8(1)
+                .u32(*principal)
+                .u8(*write as u8 | (*backup as u8) << 1),
             Control::Revoke { principal } => w.u8(2).u32(*principal),
         };
         w.0
@@ -394,12 +456,18 @@ impl Control {
         let c = match r.u8()? {
             1 => {
                 let principal = r.u32()?;
-                let write = match r.u8()? {
-                    0 => false,
-                    1 => true,
+                // Backup without write is not a grant anyone is given.
+                let (write, backup) = match r.u8()? {
+                    0 => (false, false),
+                    1 => (true, false),
+                    3 => (true, true),
                     _ => return Err(Error::Malformed),
                 };
-                Control::Bind { principal, write }
+                Control::Bind {
+                    principal,
+                    write,
+                    backup,
+                }
             }
             2 => Control::Revoke {
                 principal: r.u32()?,
@@ -430,10 +498,17 @@ mod tests {
             Control::Bind {
                 principal: 1000,
                 write: true,
+                backup: false,
+            },
+            Control::Bind {
+                principal: 1000,
+                write: true,
+                backup: true,
             },
             Control::Bind {
                 principal: 7,
                 write: false,
+                backup: false,
             },
             Control::Revoke { principal: 7 },
         ] {
@@ -442,6 +517,7 @@ mod tests {
         for bad in [
             &[1u8, 0, 0, 0, 0, 1][..],
             &[1, 1, 0, 0, 0, 2],
+            &[1, 1, 0, 0, 0, 4],
             &[2, 0, 0, 0, 0],
             &[2, 1, 0, 0, 0, 0],
             &[1, 1, 0, 0, 0, 1],
@@ -464,6 +540,12 @@ mod tests {
             Request::Append {
                 offset: 9,
                 text: "part ✓".into(),
+            },
+            Request::Usage,
+            Request::Backup { offset: 1 << 40 },
+            Request::RestoreBackup {
+                path: "/data/home/Backups/a.mbos".into(),
+                head: [7; 32],
             },
             Request::History { id: 3 },
             Request::Create {
@@ -604,6 +686,15 @@ mod tests {
                 text: "t".into(),
             },
             Reply::Staged { len: 4 },
+            Reply::Usage {
+                used: 5,
+                limit: crate::MAX_JOURNAL,
+            },
+            Reply::Backup {
+                total: 9,
+                bytes: alloc::vec![0, 255, 7],
+            },
+            Reply::Restored { records: 3 },
             Reply::History {
                 id: 1,
                 revisions: alloc::vec![RevInfo {

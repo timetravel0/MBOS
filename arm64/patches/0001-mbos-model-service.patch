@@ -105,10 +105,10 @@ index b476b39..9b76679 100644
  vibe-tls = { path = "libs/tls" }
  vibe-flate = { path = "libs/flate" }
 diff --git a/assets/etc/apps.conf b/assets/etc/apps.conf
-index b13d5bc..06340ed 100644
+index b13d5bc..094d6c5 100644
 --- a/assets/etc/apps.conf
 +++ b/assets/etc/apps.conf
-@@ -7,13 +7,16 @@
+@@ -7,13 +7,17 @@
  # settings now and watch their state (a write-only duplicate of init's service-control
  # channel: Settings -> Remote Login); secrets = may use the protected secret store (the
  # Agent's stored API key: a resource handle with that one right, which the terminal moves
@@ -116,8 +116,9 @@ index b13d5bc..06340ed 100644
 -About vibeOS, info, /bin/about
 +# into the program it runs and nothing else gets); model = may read and write MBOS model
 +# documents as the desktop user (a client channel to the model service, bound by the
-+# compositor; MBOS patch).
-+Documents, file-text, /bin/objects, model
++# compositor; MBOS patch); backup = with model, may also back up all documents and restore
++# a backup (MBOS patch).
++Documents, file-text, /bin/objects, model backup
 +About MBOS, info, /bin/about
  Widgets, grid, /bin/widgets
  Terminal, terminal, /bin/terminal
@@ -177,58 +178,6 @@ index 7f989bb..d11672f 100644
              ents[k] = ents[i];
              k += 1;
          }
-diff --git a/kernel/src/fs/model_store.rs b/kernel/src/fs/model_store.rs
-new file mode 100644
-index 0000000..df8bc67
---- /dev/null
-+++ b/kernel/src/fs/model_store.rs
-@@ -0,0 +1,46 @@
-+//! MBOS patch: the model store, one journal file in [`vfs::MODEL_DIR`] at the root of the
-+//! data volume. Path-taking calls never reach it ([`super::UserPath`] refuses the directory
-+//! and everything below it, listings leave it out), exactly as for the secret store. The only
-+//! way in is `MODEL_STORE_OPEN` with a resource carrying `rights::MODEL_STORE`, which returns
-+//! a file handle that cannot be duplicated or transferred. The kernel knows nothing of the
-+//! journal's format: the model service owns it (append, sync, recovery).
-+
-+use alloc::sync::Arc;
-+
-+use vibe_abi::{fs as vfs, rights};
-+
-+use super::{File, FileSystem, Resolved};
-+use crate::object::{Error, KResult};
-+use crate::sync::Mutex;
-+
-+pub const JOURNAL: &str = "journal";
-+/// Rights of the returned handle: no `DUPLICATE`, `TRANSFER` or `MAP`.
-+pub const RIGHTS: u32 = rights::READ | rights::WRITE | rights::WAIT;
-+
-+static LOCK: Mutex<()> = Mutex::new(());
-+
-+/// Opens the journal on `fs` (mount `fs_id`), creating it and its directory if missing.
-+pub fn open(fs: Arc<dyn FileSystem>, fs_id: u64) -> KResult<Arc<File>> {
-+    let _g = LOCK.lock();
-+    if fs.read_only() {
-+        return Err(Error::READ_ONLY);
-+    }
-+    let root = fs.root();
-+    let dir = match root.lookup(vfs::MODEL_DIR) {
-+        Ok(d) => d,
-+        Err(Error::NOT_FOUND) => fs.create(&*root, vfs::MODEL_DIR, vfs::KIND_DIR, false)?,
-+        Err(e) => return Err(e),
-+    };
-+    if dir.kind() != vfs::KIND_DIR {
-+        return Err(Error::NOT_DIR);
-+    }
-+    // `create` returns an existing entry as is; only a regular file comes back registered
-+    // as open, which the `File` pairs with its close.
-+    let node = fs.create(&*dir, JOURNAL, vfs::KIND_FILE, false)?;
-+    if node.kind() != vfs::KIND_FILE {
-+        return Err(Error::IS_DIR);
-+    }
-+    let file = File::open(Resolved { node, fs: fs.clone(), fs_id }, &[], false);
-+    fs.sync()?;
-+    Ok(file)
-+}
 diff --git a/kernel/src/proc/mod.rs b/kernel/src/proc/mod.rs
 index 072aa44..a2b52b4 100644
 --- a/kernel/src/proc/mod.rs
@@ -348,10 +297,10 @@ index e058bde..1bfdc09 100644
 +    ret(raw(sys::MODEL_STORE_OPEN, resource as u64, 0, 0, 0, 0, 0))
 +}
 diff --git a/libs/wm/src/apps.rs b/libs/wm/src/apps.rs
-index 84846e8..99a39fe 100644
+index 84846e8..6cc37e0 100644
 --- a/libs/wm/src/apps.rs
 +++ b/libs/wm/src/apps.rs
-@@ -29,6 +29,10 @@ pub mod caps {
+@@ -29,6 +29,13 @@ pub mod caps {
      /// handle with exactly `BASIC | SECRETS`, separate from any other. The command is
      /// expected to be `/bin/terminal PROGRAM`: the terminal moves it into that program only.
      pub const SECRETS: u32 = 8;
@@ -359,18 +308,22 @@ index 84846e8..99a39fe 100644
 +    /// a client channel to the model service, bound to that principal by the compositor
 +    /// (`mbos_client::Control::bind`), which the app can move but not copy.
 +    pub const MODEL: u32 = 16;
++    /// `backup` (MBOS patch, with `model`): the model channel may also back up the whole
++    /// journal and restore a backup (`mbos_client::Control::bind_backup`).
++    pub const BACKUP: u32 = 32;
  
      /// The flag of a capability name.
      pub fn from_name(name: &str) -> Option<u32> {
-@@ -37,6 +41,7 @@ pub mod caps {
+@@ -37,6 +44,8 @@ pub mod caps {
              "network" => Some(NETWORK),
              "services" => Some(SERVICES),
              "secrets" => Some(SECRETS),
 +            "model" => Some(MODEL),
++            "backup" => Some(BACKUP),
              _ => None,
          }
      }
-@@ -172,6 +177,22 @@ mod tests {
+@@ -172,6 +181,26 @@ mod tests {
          assert_eq!(Apps::caps_of(&a.grants, "/bin/terminal /bin/sh"), 0);
      }
  
@@ -385,9 +338,13 @@ index 84846e8..99a39fe 100644
 +            .collect();
 +        assert_eq!(
 +            with,
-+            [("/bin/objects", caps::MODEL), ("/bin/editor", caps::MODEL)]
++            [
++                ("/bin/objects", caps::MODEL | caps::BACKUP),
++                ("/bin/editor", caps::MODEL)
++            ]
 +        );
 +        assert_eq!(caps::from_name("model"), Some(caps::MODEL));
++        assert_eq!(caps::from_name("backup"), Some(caps::BACKUP));
 +    }
 +
      #[test]
@@ -452,7 +409,7 @@ index 9c02d02..0b3d8fa 100644
  vibe-wm = { workspace = true }
 +mbos-client = { workspace = true }
 diff --git a/user/compositor/src/main.rs b/user/compositor/src/main.rs
-index b0e0307..9e11d06 100644
+index b0e0307..221daef 100644
 --- a/user/compositor/src/main.rs
 +++ b/user/compositor/src/main.rs
 @@ -140,6 +140,8 @@ struct Compositor {
@@ -480,15 +437,18 @@ index b0e0307..9e11d06 100644
          grants,
          clients: Vec::new(),
          decoder: input::Decoder::default(),
-@@ -957,6 +961,14 @@ impl Compositor {
+@@ -957,6 +961,17 @@ impl Compositor {
          {
              out.push(h);
          }
 +        if g.caps & options::caps::MODEL != 0
-+            && let Some(h) = self
-+                .model
-+                .as_ref()
-+                .and_then(|m| m.bind(mbos_client::DESKTOP_USER, true).ok())
++            && let Some(h) = self.model.as_ref().and_then(|m| {
++                if g.caps & options::caps::BACKUP != 0 {
++                    m.bind_backup(mbos_client::DESKTOP_USER).ok()
++                } else {
++                    m.bind(mbos_client::DESKTOP_USER, true).ok()
++                }
++            })
 +        {
 +            out.push(h);
 +        }
@@ -505,7 +465,7 @@ index 7587252..2866803 100644
  vibe-app = { workspace = true }
 +mbos-client = { workspace = true }
 diff --git a/user/editor/src/main.rs b/user/editor/src/main.rs
-index 1ba7e3a..5fa6c1f 100644
+index 1ba7e3a..e2a1a7f 100644
 --- a/user/editor/src/main.rs
 +++ b/user/editor/src/main.rs
 @@ -83,6 +83,8 @@ enum Msg {
@@ -558,7 +518,7 @@ index 1ba7e3a..5fa6c1f 100644
                  p => path = Some(String::from(p)),
              }
          }
-@@ -219,14 +237,31 @@ impl Editor {
+@@ -219,14 +237,37 @@ impl Editor {
              mono: true,
              bench,
              last_cpu: 0,
@@ -570,9 +530,15 @@ index 1ba7e3a..5fa6c1f 100644
          };
          e.build(ui);
 +        if let Some(m) = &e.model {
++            // The closing is reported once: it stays asserted.
 +            let _ = cx.watch(
 +                m.client.handle(),
-+                vibe_rt::abi::signals::READABLE | vibe_rt::abi::signals::PEER_CLOSED,
++                vibe_rt::abi::signals::READABLE,
++                Msg::Model,
++            );
++            let _ = cx.watch_once(
++                m.client.handle(),
++                vibe_rt::abi::signals::PEER_CLOSED,
 +                Msg::Model,
 +            );
 +        }
@@ -590,7 +556,7 @@ index 1ba7e3a..5fa6c1f 100644
              Some(p) => {
                  let p = absolute(&p);
                  if !e.load(ui, &p) {
-@@ -413,9 +448,156 @@ impl Editor {
+@@ -413,9 +454,158 @@ impl Editor {
      }
  
      fn name(&self) -> String {
@@ -621,7 +587,9 @@ index 1ba7e3a..5fa6c1f 100644
 +            return false;
 +        };
 +        match m.client.read(id, 0) {
-+            Ok(mbos_client::Doc { rev, name, text, .. }) => {
++            Ok(mbos_client::Doc {
++                rev, name, text, ..
++            }) => {
 +                m.object = Some((id, name.clone()));
 +                m.rev = rev;
 +                self.reset_doc(ui, None);
@@ -705,7 +673,7 @@ index 1ba7e3a..5fa6c1f 100644
 +        if observed & vibe_rt::abi::signals::PEER_CLOSED != 0 {
 +            self.notice(
 +                ui,
-+                "The document store is no longer reachable: saving is not possible.",
++                "The document store restarted: copy your text or save it to a file, then open the document again from Documents.",
 +            );
 +            return;
 +        }
@@ -747,7 +715,7 @@ index 1ba7e3a..5fa6c1f 100644
      /// Title and status bar.
      fn refresh(&mut self, ui: &mut Ui<Msg>) {
          let t = save::title(&self.name(), self.modified(ui), self.doc.lossy);
-@@ -677,6 +859,9 @@ impl Editor {
+@@ -677,6 +867,9 @@ impl Editor {
      /// Saves to the current path (or asks for one). Returns true when it is saved now; false
      /// if it failed or a dialog is asking.
      fn save(&mut self, ui: &mut Ui<Msg>) -> bool {
@@ -757,7 +725,7 @@ index 1ba7e3a..5fa6c1f 100644
          let Some(path) = self.doc.path.clone().filter(|_| !self.doc.lossy) else {
              self.save_as(ui);
              return false;
-@@ -756,11 +941,18 @@ impl Editor {
+@@ -756,11 +949,18 @@ impl Editor {
                  self.cx.quit(0)
              }
              After::New => {
@@ -777,7 +745,7 @@ index 1ba7e3a..5fa6c1f 100644
                  ui.focus(self.area);
              }
              After::Open(None) => {
-@@ -776,6 +968,12 @@ impl Editor {
+@@ -776,6 +976,12 @@ impl Editor {
                  }
                  self.dialogs.file(ui, d, Msg::OpenChosen);
              }
@@ -790,7 +758,7 @@ index 1ba7e3a..5fa6c1f 100644
              After::Revert => {
                  if let Some(p) = self.doc.path.clone() {
                      let caret = ui.text_selection(self.area).end;
-@@ -809,7 +1007,7 @@ impl Editor {
+@@ -809,7 +1015,7 @@ impl Editor {
                  }
              }
              (Ask::ChangedOnDisk, Some(_)) | (Ask::SaveFailed, Some(0)) => self.save_as(ui),
@@ -799,7 +767,7 @@ index 1ba7e3a..5fa6c1f 100644
              _ => self.after_save = After::Nothing,
          }
      }
-@@ -997,7 +1195,7 @@ impl Editor {
+@@ -997,7 +1203,7 @@ impl Editor {
                  .icon(Icon::Download),
              MenuItem::new("Save As…", Msg::SaveAs).shortcut("Ctrl+Shift+S"),
              MenuItem::new("Revert", Msg::Revert)
@@ -808,7 +776,7 @@ index 1ba7e3a..5fa6c1f 100644
              MenuItem::separator(),
              MenuItem::new("Undo", Msg::Undo)
                  .shortcut("Ctrl+Z")
-@@ -1126,6 +1324,22 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
+@@ -1126,6 +1332,26 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
  /// `path` made absolute and normalised. A relative path is taken from the working directory,
  /// like every command-line program does (`editor home/a.txt` typed in `/data` is
  /// `/data/home/a.txt`), not from the home folder.
@@ -823,7 +791,11 @@ index 1ba7e3a..5fa6c1f 100644
 +        // A valid save is refused as malformed only for its size.
 +        Some(Failure::Service(E::Malformed)) => "documents hold up to 1 MiB of text".into(),
 +        Some(Failure::Service(e)) => format!("refused ({e:?})"),
-+        Some(Failure::Transport(e)) => format!("the document store cannot be reached ({e:?})"),
++        // The service restarts by itself; this window's channel to it does not. The text
++        // stays here: copy it, or save it to a file.
++        Some(Failure::Transport(_)) => {
++            "the document store restarted: open the document again from Documents (your text is still here)".into()
++        }
 +        Some(Failure::Protocol) | None => "unexpected answer from the document store".into(),
 +    }
 +}
@@ -831,7 +803,7 @@ index 1ba7e3a..5fa6c1f 100644
  fn absolute(p: &str) -> String {
      fs::path::resolve("/", &vibe_rt::env::absolute(p))
  }
-@@ -1256,7 +1470,12 @@ impl Editor {
+@@ -1256,7 +1482,12 @@ impl Editor {
                      ui.focus(self.area);
                  }
              }
@@ -844,7 +816,7 @@ index 1ba7e3a..5fa6c1f 100644
              Msg::SaveChosen(Some(p)) => {
                  if self.write(ui, &p) {
                      ui.focus(self.area);
-@@ -1269,7 +1488,7 @@ impl Editor {
+@@ -1269,7 +1500,7 @@ impl Editor {
                  ui.focus(self.area);
              }
              Msg::Revert => {
@@ -863,10 +835,10 @@ index 09bf2ec..1225f08 100644
  vibe-rt = { workspace = true }
 +mbos-client = { workspace = true }
 diff --git a/user/init/src/main.rs b/user/init/src/main.rs
-index 00d11ba..c73e2cc 100644
+index 00d11ba..ba5ba6d 100644
 --- a/user/init/src/main.rs
 +++ b/user/init/src/main.rs
-@@ -9,7 +9,13 @@
+@@ -9,7 +9,14 @@
  //! * `utest[=filter]`: run `/bin/tests` (the userspace test suite, with display + input and
  //!   the service-control capability, served by init's loop while it runs), print the final
  //!   `VIBEOS-TEST: PASS/FAIL` verdict, power off. sshd is not started at boot then.
@@ -877,11 +849,12 @@ index 00d11ba..c73e2cc 100644
 +//! MBOS patch: before any session or `run=` program, init starts the model service
 +//! (`/bin/modeld`), the only process given the `MODEL_STORE` right (the session's root
 +//! duplicate lacks it), and keeps the control channel through which launchers bind apps to
-+//! it. `utest` boots do not start it.
++//! it. `utest` boots do not start it. When it stops, init starts it again
++//! ([`ModelService`]), also while a `run=` program runs.
  //! * otherwise: start the graphical **session** chosen by [`SESSIONS`] (first flag present on
  //!   the command line wins, else [`DEFAULT_SESSION`] — the desktop — unless `nogui`, or
  //!   `gfxdemo` where the kernel owns the screen), plus `/bin/sh` on the console. A session
-@@ -84,7 +90,42 @@ static SESSIONS: &[Session] = &[
+@@ -84,7 +91,143 @@ static SESSIONS: &[Session] = &[
  /// The serial console shell's resource: the root's rights except the secret store.
  const CONSOLE_ROOT_RIGHTS: u32 =
      rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN;
@@ -894,25 +867,126 @@ index 00d11ba..c73e2cc 100644
 +    rights::BASIC | rights::MANAGE | rights::OPEN_PROCESS | rights::NET_ADMIN | rights::SECRETS;
 +const _: () = assert!(SESSION_ROOT_RIGHTS & rights::MODEL_STORE == 0);
 +
-+/// MBOS patch: starts `/bin/modeld` with a resource reduced to `MODEL_STORE` and the
-+/// service end of a new control channel; returns init's end, which init keeps and lends
-+/// (duplicates with `mbos_client::CONTROL_RIGHTS`) to the session or a `run=` program only.
-+fn start_model_service(root: &Option<Handle>) -> Option<Handle> {
-+    let store = root
-+        .as_ref()?
-+        .duplicate(rights::BASIC | rights::MODEL_STORE)
-+        .ok()?;
-+    let (launcher, service) = vibe_rt::channel::Channel::create().ok()?;
-+    match Command::new("/bin/modeld")
-+        .handle(store)
-+        .handle(service.into_handle())
-+        .spawn()
-+    {
-+        Ok(_) => Some(launcher.into_handle()),
-+        Err(e) => {
-+            println!("init: cannot start /bin/modeld: {:?}", e);
-+            None
++/// MBOS patch: the model service, started again whenever it stops (except exit 2, no
++/// store to serve): after a restored backup (exit 0) at once, else after 0.25 s doubling with each stop in the last
++/// [`MODEL_WINDOW`], up to 32 s (stops older than that are forgotten, so a crash loop
++/// settles at a few starts a minute). Never given up: giving up would let an app that may
++/// end processes take the document store away until the next boot.
++struct ModelService {
++    /// The service end of the control channel. init keeps it, so the channel (and every
++    /// launcher's duplicate of the other end) outlives any one modeld; binds sent while it
++    /// is down wait in the queue for the next one.
++    service: Handle,
++    proc: Option<Process>,
++    stops: Vec<Instant>,
++    /// When to start it again.
++    next: Option<Instant>,
++}
++
++const MODEL_WINDOW: Duration = Duration::from_secs(60);
++
++impl ModelService {
++    /// Creates the control channel and starts `/bin/modeld`; returns the service and
++    /// init's end of the channel, which init keeps and lends (duplicates with
++    /// `mbos_client::CONTROL_RIGHTS`) to the session or a `run=` program only.
++    fn start_first(root: &Option<Handle>) -> Option<(ModelService, Handle)> {
++        root.as_ref()?;
++        let (launcher, service) = vibe_rt::channel::Channel::create().ok()?;
++        let mut m = ModelService {
++            service: service.into_handle(),
++            proc: None,
++            stops: Vec::new(),
++            next: None,
++        };
++        m.start(root);
++        Some((m, launcher.into_handle()))
++    }
++
++    /// Starts `/bin/modeld` with a resource reduced to `MODEL_STORE` and a duplicate of
++    /// the service end; a start that fails counts as a stop.
++    fn start(&mut self, root: &Option<Handle>) {
++        if !self.spawn(root) {
++            self.stopped(-1);
 +        }
++    }
++
++    fn spawn(&mut self, root: &Option<Handle>) -> bool {
++        let store = root
++            .as_ref()
++            .and_then(|r| r.duplicate(rights::BASIC | rights::MODEL_STORE).ok());
++        let (Some(store), Ok(service)) = (store, self.service.duplicate(rights::SAME)) else {
++            println!("init: cannot hand /bin/modeld its handles");
++            return false;
++        };
++        match Command::new("/bin/modeld")
++            .handle(store)
++            .handle(service)
++            .spawn()
++        {
++            Ok(p) => {
++                println!("init: started /bin/modeld, pid {}", p.pid());
++                self.proc = Some(p);
++                true
++            }
++            Err(e) => {
++                println!("init: cannot start /bin/modeld: {:?}", e);
++                false
++            }
++        }
++    }
++
++    /// Schedules the next start after a stop with exit `code`.
++    fn stopped(&mut self, code: i64) {
++        self.proc = None;
++        let now = Instant::now();
++        self.stops.retain(|t| now - *t < MODEL_WINDOW);
++        let delay = if code == 0 {
++            Duration::ZERO
++        } else {
++            self.stops.push(now);
++            Duration::from_millis(250 << self.stops.len().min(8) >> 1)
++        };
++        println!(
++            "init: /bin/modeld exited with {}, restarting in {} ms",
++            code,
++            delay.as_millis()
++        );
++        self.next = Some(now + delay);
++    }
++
++    fn wait_items(&self, items: &mut Vec<vibe_rt::abi::WaitItem>) {
++        if let Some(p) = &self.proc {
++            items.push(wait_item(p, signals::TERMINATED));
++        }
++    }
++
++    /// After a wait: notes a stop among `items`, starts it again when due.
++    fn service(&mut self, items: &[vibe_rt::abi::WaitItem], root: &Option<Handle>) {
++        if let Some(p) = &self.proc
++            && items
++                .iter()
++                .any(|it| it.handle == p.raw() && it.observed & signals::TERMINATED != 0)
++        {
++            let code = p.try_wait().ok().flatten().unwrap_or(-1);
++            if code == 2 {
++                // modeld's "nothing to serve" (no data disk): starting again cannot help.
++                println!("init: /bin/modeld exited with 2 (no store), not restarted");
++                self.proc = None;
++            } else {
++                self.stopped(code);
++            }
++        }
++        if self.next.is_some_and(|t| Instant::now() >= t) {
++            self.next = None;
++            self.start(root);
++        }
++    }
++}
++
++fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
++    match (a, b) {
++        (Some(a), Some(b)) => Some(a.min(b)),
++        (a, b) => a.or(b),
 +    }
 +}
 +
@@ -925,7 +999,7 @@ index 00d11ba..c73e2cc 100644
  
  /// Session started when no flag of [`SESSIONS`] is given (`nogui` and the kernel's own
  /// `gfxdemo` suppress it).
-@@ -110,6 +151,8 @@ struct Devices {
+@@ -110,6 +253,8 @@ struct Devices {
      input: Option<Handle>,
      /// The root resource (power off); lent to the session and the shell.
      root: Option<Handle>,
@@ -934,7 +1008,7 @@ index 00d11ba..c73e2cc 100644
  }
  
  impl Devices {
-@@ -287,10 +330,13 @@ impl Running {
+@@ -287,10 +432,13 @@ impl Running {
          if let Some(r) = dev
              .root
              .as_ref()
@@ -949,7 +1023,7 @@ index 00d11ba..c73e2cc 100644
          // Service control, which the session may hand on (the launcher, to `services` apps).
          if let Some(c) = mgr
              .as_ref()
-@@ -340,10 +386,11 @@ impl Running {
+@@ -340,10 +488,11 @@ impl Running {
  fn main() {
      let args: Vec<&str> = process::args().collect();
      let console = process::take_startup_handle_of_type(obj::CONSOLE);
@@ -962,21 +1036,94 @@ index 00d11ba..c73e2cc 100644
      };
      let root = &dev.root;
      println!(
-@@ -359,8 +406,13 @@ fn main() {
+@@ -359,9 +508,43 @@ fn main() {
          run_tests(root, &dev, filter, sshd_manager(&args));
      }
      apply_net_conf(&args, root);
-+    dev.model = start_model_service(root);
++    let mut model = ModelService::start_first(root).map(|(m, launcher)| {
++        dev.model = Some(launcher);
++        m
++    });
      if let Some(prog) = value(&args, "run").filter(|p| !p.is_empty()) {
 -        match dev.lend(Command::new(prog)).spawn().and_then(|p| p.wait()) {
+-            Ok(code) => println!("init: {} exited with {}", prog, code),
 +        let mut cmd = dev.lend(Command::new(prog).args(value(&args, "runarg")));
 +        if let Some(m) = lend_model(&dev.model) {
 +            cmd = cmd.handle(m);
 +        }
-+        match cmd.spawn().and_then(|p| p.wait()) {
-             Ok(code) => println!("init: {} exited with {}", prog, code),
++        match cmd.spawn() {
++            Ok(p) => {
++                // The model service is restarted while the program runs.
++                let mut items = Vec::new();
++                loop {
++                    items.clear();
++                    items.push(wait_item(&p, signals::TERMINATED));
++                    if let Some(m) = &model {
++                        m.wait_items(&mut items);
++                    }
++                    let deadline = model.as_ref().and_then(|m| m.next);
++                    if !matches!(
++                        handle::wait_many(&mut items, deadline),
++                        Ok(_) | Err(vibe_rt::Error::TIMED_OUT)
++                    ) {
++                        vibe_rt::time::sleep(Duration::from_millis(100));
++                        continue;
++                    }
++                    if items[0].observed & signals::TERMINATED != 0 {
++                        let code = p.try_wait().ok().flatten().unwrap_or(-1);
++                        println!("init: {} exited with {}", prog, code);
++                        break;
++                    }
++                    if let Some(m) = model.as_mut() {
++                        m.service(&items, root);
++                    }
++                }
++            }
              Err(e) => println!("init: cannot run {}: {:?}", prog, e),
          }
+         poweroff(root);
+@@ -426,11 +609,17 @@ fn main() {
+         if let Some(m) = &sshd {
+             m.wait_items(&mut items);
+         }
+-        if items.is_empty() {
++        if let Some(m) = &model {
++            m.wait_items(&mut items);
++        }
++        if items.is_empty() && model.as_ref().is_none_or(|m| m.next.is_none()) {
+             vibe_rt::time::sleep(Duration::from_secs(3600));
+             continue;
+         }
+-        let deadline = sshd.as_ref().and_then(|m| m.deadline());
++        let deadline = earliest(
++            sshd.as_ref().and_then(|m| m.deadline()),
++            model.as_ref().and_then(|m| m.next),
++        );
+         match handle::wait_many(&mut items, deadline) {
+             Ok(_) | Err(vibe_rt::Error::TIMED_OUT) => {}
+             Err(e) => {
+@@ -453,6 +642,11 @@ fn main() {
+                 {
+                     s.proc = None;
+                 }
++                if let Some(m) = model.as_mut()
++                    && m.proc.as_ref().is_some_and(bad)
++                {
++                    m.stopped(-1);
++                }
+                 if shell.as_ref().is_some_and(bad) {
+                     println!("init: lost the shell, powering off");
+                     poweroff(root);
+@@ -480,6 +674,9 @@ fn main() {
+         if let Some(m) = sshd.as_mut() {
+             m.service();
+         }
++        if let Some(m) = model.as_mut() {
++            m.service(&items, root);
++        }
+     }
+ }
+ 
 diff --git a/user/settings/src/pages.rs b/user/settings/src/pages.rs
 index c0cba9f..f7ab7ba 100644
 --- a/user/settings/src/pages.rs

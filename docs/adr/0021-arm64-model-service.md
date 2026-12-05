@@ -82,6 +82,28 @@ Status: accepted (arm64-native). Context: [ARM64_INTEGRATION](../ARM64_INTEGRATI
    by the independent review). Parts held for all channels together
    are bounded (8 MiB, `Exhausted`); a text over 1 MiB is `Malformed`, as before.
    `mbos_client::Client::{read, create, write}` hide the parts from apps.
+11. **The service survives itself; work survives the service.** init restarts modeld
+   whenever it stops: at once after a restore (exit 0), else 0.25 s doubling with each
+   stop in the last minute up to 32 s, never given up (giving up would let an app that
+   may end processes take the store away until the next boot); exit 2, no store to serve
+   (no data disk), is not restarted. init keeps the service end of the control channel, so the
+   channel and every launcher's end outlive any one modeld and binds sent meanwhile wait
+   in its queue; client channels close, so open apps say so and are opened again (the
+   Editor keeps unsaved text). The journal is bounded (`MAX_JOURNAL`, 64 MiB: replay holds
+   it and every revision in memory); a commit past it is `Exhausted`, and Documents shows
+   the room used. A **backup** grant (`apps.conf` `backup`, Documents only; bound with
+   write; never handed on by `Delegate`, so an Editor that Documents opens lacks it) reads
+   the whole journal in parts (`Backup{offset}`: append-only, so parts cut at the first
+   reply's length fit together) and restores a backup (`RestoreBackup{path, head}`): modeld
+   reads the file through one handle (at most `MAX_JOURNAL`), replays it completely (no
+   torn tail) to exactly the chain head Documents showed the user (a file swapped after
+   the confirmation is refused), replaces the journal, then stops so init starts it from
+   the restored journal. A restore is accepted on a journal the service refuses to serve
+   (damage, a cut during an earlier restore): it is the way back. Documents checks a
+   backup the same way before writing it (atomically) and before asking, backs up the
+   current state first, and asks again before restoring if that backup fails (a damaged
+   journal, a full disk). A backup's records are trusted as written (their principals
+   included): restoring is a user decision behind a confirmation, like planting a journal.
 
 ## Consequences and limits
 
@@ -113,14 +135,30 @@ Open findings, accepted for this slice and tracked for the next:
   not silent, but final). Self-locating frames would let replay tell the two apart.
 - The Editor re-reads a document's first part (up to 48 KiB) to follow a rename; a
   name-only request would be cheaper.
-- No byte or revision quota: a granted app can grow the journal until memory or disk runs
-  out (replay at start needs the whole journal in memory). With 1 MiB texts each save can
-  add up to 1 MiB, 32 times the first slice's rate.
+- No per-principal quota: a granted app can fill the journal (64 MiB) and then every
+  app's changes are refused until a backup from before is restored; history is never
+  compacted. The QEMU data disk defaults to 64 MiB, so a full journal plus its backups
+  does not fit: the disk fills first (a failed append is refused, nothing committed).
+- A cut while a restore writes the journal can leave a prefix of the backup (replayed as
+  such) or a damaged journal (refused): either way the restore can be repeated from the
+  file. A disk that fills during the rewrite leaves a prefix, replayed after the restart
+  as a torn tail; Documents only says the restore failed. Atomic replacement needs a
+  kernel-side staging file and rename.
+- A restore holds the live store, the file and the replayed copy: about three journals
+  (192 MiB at the limit; the QEMU guest has 512 MiB). A verify-only replay would halve it.
+- A restore or a start of a large journal can outlast a client's 10 s timeout; Documents
+  then says the store did not answer in time while the restore may still complete.
+- modeld opens the restore path with its own file access: its answers (`NotFound`,
+  `Exhausted`, `Malformed`) tell a granted app whether a file exists and roughly its size.
+- Open apps are not reconnected after a restart; while modeld is starting, their calls
+  wait up to the 10 s timeout.
+- Backups are plain files under `/data/home/Backups` (any program can read them, as any
+  document export): no encryption, no signature; copying one off the machine is manual.
 - Authorization is principal-wide: any `model` app (and any process it moves its channel
   to) reads and writes every document of the desktop user. Per-object policy objects are
   later work.
-- An app with the `process` capability (System Monitor) can terminate modeld, which init
-  does not restart.
+- An app with the `process` capability (System Monitor) can terminate modeld; init
+  restarts it, but open apps must be opened again (no reconnection).
 - A journal planted on the disk while an unpatched kernel ran is accepted (its chain has no
   key; see the last item below).
 
@@ -130,8 +168,6 @@ Open findings, accepted for this slice and tracked for the next:
   the same principal, as a proxy could. There is no per-process identity below that.
 - The whole journal is read at start and every revision is kept in memory: fine for the
   first slices (documents ≤ 1 MiB), not for large stores.
-- If modeld exits it is not restarted (the control channel is init's; a restart would
-  need re-binding every app). Documented gap.
 - Not protected, as for the secret store: the disk image on the host (no encryption at
   rest), old copy-on-write blocks, and a kernel without this patch booted on the disk.
   The hash chain detects partial tampering, not a full rewrite with recomputed digests.

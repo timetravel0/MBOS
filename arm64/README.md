@@ -79,9 +79,15 @@ keeps PNG screenshots and serial logs in `target/e2e/`:
    the Trash and back. Search (Ctrl+F) matches names and current text. Import (Ctrl+I) makes
    a document of a UTF-8 text file (titled by its first line); Export (Ctrl+E) writes the
    current text to a file. None of this changes a document's identity or history.
+7. Back Up (Ctrl+B) copies every document with its history to `/data/home/Backups`
+   (checked by a full replay); Restore Backup… (Ctrl+Shift+B) checks a backup, asks, backs
+   up the current state, replaces it; the service starts again and Documents is reopened.
+   The status bar shows the journal's room used (64 MiB at most). If the service stops (a
+   crash, or ended from System Monitor) init starts it again; open apps say so and are
+   reopened.
 
 On the first start the service adds the built-in guide (collection "Guida",
-`arm64/mbos/assets/share/mbos/guide/`): seven documents that teach the desktop and
+`arm64/mbos/assets/share/mbos/guide/`): eight documents that teach the desktop and
 Documents, opened first by Documents.
 
 The upstream editor and files pure tests run via `bash arm64/host-app-tests.sh`,

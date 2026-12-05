@@ -22,8 +22,11 @@ impl Writer {
         self
     }
     pub fn str(&mut self, s: &str) -> &mut Self {
-        self.u32(s.len() as u32);
-        self.0.extend_from_slice(s.as_bytes());
+        self.bytes(s.as_bytes())
+    }
+    pub fn bytes(&mut self, b: &[u8]) -> &mut Self {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
         self
     }
 }
@@ -52,13 +55,17 @@ impl<'a> Reader<'a> {
             self.take(8)?.try_into().map_err(|_| Error::Malformed)?,
         ))
     }
-    /// A string of at most `max` bytes.
-    pub fn str(&mut self, max: usize) -> Result<String, Error> {
+    /// At most `max` bytes.
+    pub fn bytes(&mut self, max: usize) -> Result<&'a [u8], Error> {
         let n = self.u32()? as usize;
         if n > max {
             return Err(Error::Malformed);
         }
-        let b = self.take(n)?;
+        self.take(n)
+    }
+    /// A string of at most `max` bytes.
+    pub fn str(&mut self, max: usize) -> Result<String, Error> {
+        let b = self.bytes(max)?;
         core::str::from_utf8(b)
             .map(String::from)
             .map_err(|_| Error::Malformed)

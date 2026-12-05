@@ -83,7 +83,10 @@ Render and verify now use a single SQLite read snapshot. The rendered manifest h
 `stage=$(bash arm64/stage.sh); cd "$stage"; cargo xtask run` (add `--tcg` without Apple
 Silicon; QEMU from Homebrew or MacPorts). Open **Documents** from the launcher: it starts
 on the built-in guide, which explains creating, editing, organizing (rename, collections,
-Trash, search), history and restore, import/export and shortcuts. Details and tests:
+Trash, search), history and restore, import/export, backup and restore of all documents
+(Back Up, Ctrl+B; Restore Backup…, Ctrl+Shift+B; files in `/data/home/Backups`) and
+shortcuts. Start from a fresh data disk (`--disk new.img`) to see the whole guide. Details
+and tests:
 [arm64/README.md](../arm64/README.md).
 
 ## Model-native documents

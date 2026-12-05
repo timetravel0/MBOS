@@ -17,6 +17,12 @@
 //! The journal is replayed at start (`mbos_model::journal::replay`). A torn last append is
 //! truncated and reported; any other damage makes the service refuse every request
 //! (`Unavailable`) rather than serve or repair a silently altered history.
+//!
+//! init starts it again when it stops (crash, killed, or after restoring a backup): the
+//! control channel survives (init keeps its service end), client channels do not, so apps
+//! are opened again. The journal is bounded ([`MAX_JOURNAL`]); a channel bound with the
+//! backup grant can read the whole journal ([`Request::Backup`]) and replace it with a
+//! backup that replays completely ([`Request::RestoreBackup`]).
 
 #![no_std]
 #![no_main]
@@ -28,10 +34,11 @@ use alloc::vec::Vec;
 
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
-use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, part};
+use mbos_model::proto::{CHUNK, Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, part};
 use mbos_model::store::{Change, Field, Record, Store};
 use mbos_model::{
-    Edit, Error, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, next_revision, resource,
+    Edit, Error, MAX_JOURNAL, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, journal_room,
+    next_revision, resource,
 };
 use vibe_rt::abi::{limits, obj, rights, signals};
 use vibe_rt::channel::Channel;
@@ -51,6 +58,10 @@ const MAX_PER_PRINCIPAL: usize = 16;
 /// `wait_many` fail).
 const SERVED: u32 = rights::READ | rights::WRITE | rights::WAIT;
 
+/// Exit status when there is no store to serve (no data disk): init does not restart it.
+/// 0 is a stop after restoring a backup (started again at once); anything else a failure.
+const EXIT_NOTHING_TO_SERVE: i64 = 2;
+
 /// The built-in guide, in the read-only system image.
 const GUIDE: &str = "/share/mbos/guide";
 
@@ -67,6 +78,8 @@ struct Grants {
 struct Who {
     session: Session,
     write: bool,
+    /// May take a backup of the whole journal and (with `write`) restore one.
+    backup: bool,
 }
 
 struct Conn {
@@ -86,6 +99,9 @@ struct Service {
     end: u64,
     /// The journal could not be verified or written back to a known state.
     failed: bool,
+    /// A backup replaced the journal: the service stops once the reply is sent, and init
+    /// starts it again from the restored journal.
+    stop: bool,
     grants: BTreeMap<u32, Grants>,
 }
 
@@ -97,6 +113,7 @@ impl Service {
             head: [0; 32],
             end: 0,
             failed: true,
+            stop: false,
             grants: BTreeMap::new(),
         };
         let mut bytes = Vec::new();
@@ -183,11 +200,85 @@ impl Service {
 
     /// Whether `who` holds a live write grant (before any object is named).
     fn writer(&self, who: Who) -> bool {
-        who.write
-            && self
-                .grants
-                .get(&who.session.principal)
-                .is_some_and(|g| g.live && g.generation == who.session.generation)
+        who.write && self.live(who)
+    }
+
+    /// Whether `who`'s grant has not been revoked since its channel was bound.
+    fn live(&self, who: Who) -> bool {
+        self.grants
+            .get(&who.session.principal)
+            .is_some_and(|g| g.live && g.generation == who.session.generation)
+    }
+
+    /// Up to one message of the journal's bytes from `offset`.
+    fn backup(&self, who: Who, offset: u64) -> Result<Reply, Error> {
+        if !who.backup || !self.live(who) {
+            return Err(Error::Denied);
+        }
+        if offset > self.end {
+            return Err(Error::Malformed);
+        }
+        let mut bytes = alloc::vec![0; (self.end - offset).min(CHUNK as u64) as usize];
+        let mut got = 0;
+        while got < bytes.len() {
+            match self.file.read_at(&mut bytes[got..], offset + got as u64) {
+                Ok(0) | Err(_) => return Err(Error::Unavailable),
+                Ok(n) => got += n,
+            }
+        }
+        Ok(Reply::Backup {
+            total: self.end,
+            bytes,
+        })
+    }
+
+    /// Replaces the journal with the backup at `path` once it replays completely to `head`.
+    fn restore_backup(&mut self, who: Who, path: &str, head: &Digest) -> Result<Reply, Error> {
+        if !who.backup || !self.writer(who) {
+            return Err(Error::Denied);
+        }
+        let file = File::open(path).map_err(|_| Error::NotFound)?;
+        // Read through the one handle, at most one byte past the limit: a file swapped or
+        // grown meanwhile is never loaded whole.
+        let mut bytes = Vec::new();
+        let mut buf = alloc::vec![0; CHUNK];
+        loop {
+            match file.read_at(&mut buf, bytes.len() as u64) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(_) => return Err(Error::NotFound),
+            }
+            if bytes.len() as u64 > MAX_JOURNAL {
+                return Err(Error::Exhausted);
+            }
+        }
+        let records = match journal::replay(&bytes) {
+            Ok(r) if r.torn == 0 && r.records > 0 && r.head == *head => r.records,
+            _ => {
+                println!(
+                    "modeld: {} is not the complete backup confirmed; refused",
+                    path
+                );
+                return Err(Error::Malformed);
+            }
+        };
+        // From here the journal is being replaced: whatever happens, start again from what
+        // is on disk (a cut leaves a prefix of the backup, which replays as such).
+        self.stop = true;
+        let written = self
+            .file
+            .set_len(0)
+            .and_then(|()| self.file.write_all_at(&bytes, 0))
+            .and_then(|()| self.file.sync_all());
+        if written.is_err() {
+            println!("modeld: restoring {} failed; restarting", path);
+            return Err(Error::Unavailable);
+        }
+        println!(
+            "modeld: restored {} records from {}; restarting",
+            records, path
+        );
+        Ok(Reply::Restored { records })
     }
 
     fn may(&self, who: Who, id: u64, op: Operation) -> bool {
@@ -239,6 +330,10 @@ impl Service {
     fn commit(&mut self, rec: Record) -> Result<(u64, u64), Error> {
         self.store.check(&rec)?;
         let (bytes, head) = journal::frame(&self.head, &rec);
+        if !journal_room(self.end, bytes.len()) {
+            println!("modeld: the journal is full ({} bytes); refused", self.end);
+            return Err(Error::Exhausted);
+        }
         let written = self
             .file
             .write_all_at(&bytes, self.end)
@@ -278,6 +373,10 @@ impl Service {
     ) -> Result<Reply, Error> {
         // Parts belong to the very next request only.
         let mut parts = core::mem::take(draft);
+        // A restore is the way back from a journal that cannot be served.
+        if let Request::RestoreBackup { path, head } = &req {
+            return self.restore_backup(s, path, head);
+        }
         if self.failed {
             return Err(Error::Unavailable);
         }
@@ -321,9 +420,15 @@ impl Service {
             other => other,
         };
         match req {
-            // Answered by the loop, which owns the channels.
-            // `Delegate` is answered by the loop; `Append` was handled above.
+            // `Delegate` is answered by the loop, which owns the channels; `Append` was
+            // handled above.
             Request::Delegate | Request::Append { .. } => Err(Error::Malformed),
+            Request::Usage => Ok(Reply::Usage {
+                used: self.end,
+                limit: MAX_JOURNAL,
+            }),
+            Request::Backup { offset } => self.backup(s, offset),
+            Request::RestoreBackup { .. } => Err(Error::Malformed),
             Request::List => Ok(self.listing(s, "")),
             // ponytail: a linear scan of every current text per query; an index (derived,
             // rebuilt from the journal) when stores outgrow it.
@@ -480,7 +585,11 @@ impl Service {
 
     fn control(&mut self, c: Control, handles: &mut Vec<Handle>, conns: &mut Vec<Conn>) {
         match c {
-            Control::Bind { principal, write } => {
+            Control::Bind {
+                principal,
+                write,
+                backup,
+            } => {
                 let Some(h) = handles.pop() else { return };
                 let is_channel = h
                     .info()
@@ -502,6 +611,7 @@ impl Service {
                             generation: g.generation,
                         },
                         write,
+                        backup,
                     },
                     draft: Default::default(),
                 });
@@ -549,7 +659,12 @@ fn delegate(svc: &Service, who: Who, conns: &mut Vec<Conn>) -> Result<Handle, Er
         .map_err(|_| Error::Exhausted)?;
     conns.push(Conn {
         ch: server,
-        who,
+        // The backup grant is the bound app's alone: never handed on (an Editor that
+        // Documents opens gets plain access).
+        who: Who {
+            backup: false,
+            ..who
+        },
         draft: Default::default(),
     });
     Ok(h)
@@ -564,13 +679,13 @@ fn main() {
     let control = take_startup_handle_of_type(obj::CHANNEL).map(Channel::from_handle);
     let (Some(store), Some(control)) = (store, control) else {
         println!("modeld: started without the model store and control channel; exiting");
-        return;
+        vibe_rt::process::exit(EXIT_NOTHING_TO_SERVE);
     };
     let file = match File::model_store(&store) {
         Ok(f) => f,
         Err(e) => {
             println!("modeld: cannot open the model store ({:?}); exiting", e);
-            return;
+            vibe_rt::process::exit(EXIT_NOTHING_TO_SERVE);
         }
     };
     drop(store);
@@ -587,7 +702,7 @@ fn main() {
             // Every item is a channel checked to carry WAIT: this is a broken invariant.
             // Stop rather than spin; clients see PEER_CLOSED.
             println!("modeld: wait failed ({:?}); stopping", e);
-            return;
+            vibe_rt::process::exit(1);
         }
         let mut closed = Vec::new();
         for (i, it) in items[1..].iter().enumerate() {
@@ -644,6 +759,10 @@ fn main() {
                             let _ = c.ch.write(&notice, &mut Vec::new());
                         }
                     }
+                }
+                if svc.stop {
+                    // The reply is queued at the client; init starts the service again.
+                    return;
                 }
             } else if it.observed & signals::PEER_CLOSED != 0 {
                 closed.push(i);

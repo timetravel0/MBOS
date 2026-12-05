@@ -134,8 +134,12 @@ On the pinned vibeOS foundation the boundaries differ; decision and controls in
 | TA-1 | Any process ↔ journal file | path syscalls under `/data` | kernel refuses every path into `/data/.model` (normalised), listings hide it; only `MODEL_STORE_OPEN` with `rights::MODEL_STORE` opens it, handle not duplicable/transferable/mappable | `mbos-test first`: open/stat/create/mkdir/unlink/rename/rmdir variants refused, `MODEL_STORE_OPEN` without the right refused |
 | TA-2 | Session, apps ↔ store authority | handle inheritance | only `/bin/modeld` gets `MODEL_STORE`; session root and console lack it (compile-time assertions) | upstream suite + `mbos-test` |
 | TA-3 | App ↔ modeld | client channel bound by the launcher | identity from the channel, never the message; no handles accepted; principal 0 refused; generation-based revocation closes channels; per-principal and global channel quotas | forged control on a client channel, revoked channel, quota, read-only principal, unauthorized editor (`e2e --only mbos`) |
-| TA-4 | modeld ↔ disk | append + sync | hash-chained frames; only an interrupted last append is dropped; damage fails closed | damaged-journal boot, three power cuts |
+| TA-4 | modeld ↔ disk | append + sync | hash-chained frames; only an interrupted last append is dropped; damage fails closed; journal bounded (64 MiB) | damaged-journal boot, three power cuts |
+| TA-5 | App ↔ whole journal (backup, restore) | `Backup`, `RestoreBackup` on a client channel | only channels bound with the `backup` grant (`apps.conf`, Documents only; with write), never handed on by `Delegate`; restore reads the file through one bounded handle and replays it completely to the chain head the user confirmed before replacing the journal, then modeld stops and init restarts it; allowed on a damaged journal (the way back); Documents asks first and backs up the current state (asks again if it cannot) | `mbos-test first`: backup and restore refused without the grant and on a delegated channel, truncated/foreign/missing backups and another head refused with nothing changed, restore then restart; `mbos-test damaged`: restore over a damaged journal; `e2e --only mbos` recovery (kill, reopen, restore) |
 
-Open on ARM64 (ADR-0021): reply-budget exhaustion by a granted app, no quotas, principal-wide
-authorization, modeld killable by a `process` app, planted journal from an unpatched kernel,
-no encryption at rest.
+Open on ARM64 (ADR-0021): reply-budget exhaustion by a granted app, no per-principal quota
+(the journal bound is global), principal-wide authorization, open apps not reconnected after
+modeld restarts, planted journal from an unpatched kernel, backups as plain unencrypted
+and unsigned files (a restore trusts the backup's records, principals included, once the user
+confirms; the restore path is opened with modeld's own file access, so its answers reveal
+whether a file exists), no encryption at rest.

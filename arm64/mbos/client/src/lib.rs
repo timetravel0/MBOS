@@ -49,8 +49,23 @@ impl Control {
     /// A new client channel bound to `principal` (read, plus write if `write`); returns the
     /// end to hand to the app.
     pub fn bind(&self, principal: u32, write: bool) -> Result<Handle> {
+        self.bind_with(principal, write, false)
+    }
+
+    /// As [`Control::bind`] with write access and the backup grant (whole-journal backup
+    /// and restore).
+    pub fn bind_backup(&self, principal: u32) -> Result<Handle> {
+        self.bind_with(principal, true, true)
+    }
+
+    fn bind_with(&self, principal: u32, write: bool, backup: bool) -> Result<Handle> {
         let (client, server) = Channel::create()?;
-        let msg = Ctl::Bind { principal, write }.encode();
+        let msg = Ctl::Bind {
+            principal,
+            write,
+            backup,
+        }
+        .encode();
         self.0.write(&msg, &mut alloc::vec![server.into_handle()])?;
         client.into_handle().duplicate(CLIENT_RIGHTS)
     }
@@ -182,6 +197,38 @@ impl Client {
             }
         }
         Ok(&text[at..])
+    }
+
+    /// The whole journal as it is now (needs the backup grant), read part by part.
+    pub fn backup(&mut self) -> core::result::Result<Vec<u8>, Failure> {
+        let mut out = Vec::new();
+        let mut total = None;
+        loop {
+            let Reply::Backup { total: t, bytes } = self.call(&Request::Backup {
+                offset: out.len() as u64,
+            })?
+            else {
+                return Err(Failure::Protocol);
+            };
+            // The journal only grows: later parts are cut at the first reply's length.
+            let total = *total.get_or_insert(t);
+            let want = (total as usize).saturating_sub(out.len()).min(bytes.len());
+            out.extend_from_slice(&bytes[..want]);
+            if out.len() as u64 >= total {
+                return Ok(out);
+            }
+            if want == 0 {
+                return Err(Failure::Protocol);
+            }
+        }
+    }
+
+    /// `(used, limit)` bytes of the journal.
+    pub fn usage(&mut self) -> core::result::Result<(u64, u64), Failure> {
+        match self.call(&Request::Usage)? {
+            Reply::Usage { used, limit } => Ok((used, limit)),
+            _ => Err(Failure::Protocol),
+        }
     }
 
     /// A new client channel for this principal (to start a program with).

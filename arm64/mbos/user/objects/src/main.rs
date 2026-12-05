@@ -13,9 +13,17 @@
 //! (`Request::Search`: name or current text, any case). Import makes a new document from a
 //! UTF-8 text file; Export writes the current text to a file.
 //!
+//! Back Up (with the launcher's `backup` grant) copies the whole journal, every document
+//! with its history, to `/data/home/Backups/MBOS-backup-DATE.mbos` after checking that it
+//! replays completely. Restore Backup checks the chosen file the same way, asks for a
+//! confirmation, backs up the current state first, then asks the service to replace the
+//! journal: the service starts again from it, so Documents closes and is opened again.
+//! The status bar shows how much of the journal's room is used.
+//!
 //! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+R restore
 //! the revision shown, Ctrl+F search, Ctrl+L places, F2 rename, Ctrl+M collection, Ctrl+D
-//! Trash / Put Back, Ctrl+I import, Ctrl+E export (Tab and the arrows move through lists).
+//! Trash / Put Back, Ctrl+I import, Ctrl+E export, Ctrl+B back up, Ctrl+Shift+B restore a
+//! backup (Tab and the arrows move through lists).
 
 #![no_std]
 #![no_main]
@@ -28,7 +36,7 @@ use alloc::vec::Vec;
 
 use mbos_client::model::proto::{Entry, Reply, Request as Req, RevInfo};
 use mbos_client::model::store::{Field, valid_name};
-use mbos_client::model::{Error as ModelError, MAX_NAME, MAX_TEXT};
+use mbos_client::model::{Error as ModelError, MAX_JOURNAL, MAX_NAME, MAX_TEXT};
 use mbos_client::{Client, Failure};
 use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
 use vibe_app::{Context, WindowOptions};
@@ -65,6 +73,12 @@ enum Msg {
     Imported(Option<String>),
     Export,
     Exported(Option<String>),
+    Backup,
+    PickBackup,
+    BackupPicked(Option<String>),
+    RestoreAnswer(Option<usize>),
+    RestoreAnyway(Option<usize>),
+    Restored,
 }
 
 /// Which documents the list shows.
@@ -150,10 +164,48 @@ fn describe(f: Failure) -> String {
         }
         Failure::Service(ModelError::Malformed) => "Not accepted (check the name)".into(),
         Failure::Service(ModelError::Unavailable) => "The document store is unavailable".into(),
+        Failure::Service(ModelError::Exhausted) => {
+            "The document store is full: no room for this change".into()
+        }
         Failure::Service(e) => format!("{e:?}"),
-        Failure::Transport(e) => format!("Cannot reach the document store ({e:?})"),
+        Failure::Transport(vibe_rt::Error::TIMED_OUT) => {
+            "The document store did not answer in time".into()
+        }
+        // The service restarts by itself; this window's channel to it does not.
+        Failure::Transport(_) => {
+            "The document store restarted: close Documents and open it again".into()
+        }
         Failure::Protocol => "Unexpected answer from the document store".into(),
     }
+}
+
+/// Where backups go and where Restore Backup looks first.
+const BACKUPS: &str = "/data/home/Backups";
+
+/// `bytes` as "1.2 MB" (MiB, as the limits are).
+fn megabytes(bytes: u64) -> String {
+    let tenths = (bytes * 10).div_ceil(1024 * 1024);
+    format!("{}.{} MB", tenths / 10, tenths % 10)
+}
+
+/// A new file name in [`BACKUPS`]: `PREFIX-YYYY-MM-DD-HHMMSS.mbos` (UTC), never an existing
+/// file's.
+fn backup_path(prefix: &str) -> String {
+    let stamp = vibe_rt::time::DateTime::now_utc()
+        .map(|t| {
+            format!(
+                "-{:04}-{:02}-{:02}-{:02}{:02}{:02}",
+                t.year, t.month, t.day, t.hour, t.minute, t.second
+            )
+        })
+        .unwrap_or_default();
+    let mut path = format!("{BACKUPS}/{prefix}{stamp}.mbos");
+    let mut n = 2;
+    while fs::exists(&path) {
+        path = format!("{BACKUPS}/{prefix}{stamp}-{n}.mbos");
+        n += 1;
+    }
+    path
 }
 
 struct Explorer {
@@ -174,6 +226,10 @@ struct Explorer {
     collection: WidgetId,
     trash_btn: WidgetId,
     export_btn: WidgetId,
+    usage: WidgetId,
+    /// The backup file the user picked to restore and the chain head it was checked to
+    /// end at (what the service must find there too), until confirmed.
+    restore_from: Option<(String, [u8; 32])>,
     /// Selected document and revision shown.
     id: Option<u64>,
     rev: u64,
@@ -206,6 +262,8 @@ impl Explorer {
             collection: WidgetId::NONE,
             trash_btn: WidgetId::NONE,
             export_btn: WidgetId::NONE,
+            usage: WidgetId::NONE,
+            restore_from: None,
             id: None,
             rev: 0,
             latest: 0,
@@ -332,6 +390,13 @@ impl Explorer {
                     .style(PanelStyle::StatusBar)
                     .children(|b| {
                         b.label("").small().dim().fill().bind(&mut e.status);
+                        b.label("").small().dim().bind(&mut e.usage);
+                        b.button("Back Up")
+                            .on_click(Msg::Backup)
+                            .tooltip("Copy every document with its history to Backups (Ctrl+B)");
+                        b.button("Restore Backup…")
+                            .on_click(Msg::PickBackup)
+                            .tooltip("Replace all documents with a backup (Ctrl+Shift+B)");
                     });
             });
         });
@@ -345,17 +410,17 @@ impl Explorer {
             Key::Char('d') if m.ctrl => Some(Msg::Trash),
             Key::Char('i') if m.ctrl => Some(Msg::Import),
             Key::Char('e') if m.ctrl => Some(Msg::Export),
+            Key::Char('b' | 'B') if m.ctrl && m.shift => Some(Msg::PickBackup),
+            Key::Char('b') if m.ctrl => Some(Msg::Backup),
             Key::F(2) => Some(Msg::FocusRename),
             _ => None,
         });
         ui.focus(e.name_field);
         match &e.client {
             Some(c) => {
-                let _ = cx.watch(
-                    c.handle(),
-                    signals::READABLE | signals::PEER_CLOSED,
-                    Msg::Service,
-                );
+                // The closing is reported once: it stays asserted.
+                let _ = cx.watch(c.handle(), signals::READABLE, Msg::Service);
+                let _ = cx.watch_once(c.handle(), signals::PEER_CLOSED, Msg::Service);
             }
             None => e.say(
                 ui,
@@ -368,6 +433,124 @@ impl Explorer {
 
     fn say(&self, ui: &mut Ui<Msg>, s: &str) {
         ui.set_text(self.status, s);
+    }
+
+    /// Shows how much of the journal's room is used; warns past 90 %.
+    fn show_usage(&mut self, ui: &mut Ui<Msg>) {
+        let Some(Ok((used, limit))) = self.client.as_mut().map(|c| c.usage()) else {
+            return;
+        };
+        let text = format!("{} of {} used", megabytes(used), megabytes(limit));
+        ui.set_text(self.usage, &text);
+        if used * 10 > limit * 9 {
+            self.say(ui, "The document store is almost full");
+        }
+    }
+
+    /// Copies the whole journal, checked, to a new file in [`BACKUPS`]; returns its path.
+    fn backup(&mut self, ui: &mut Ui<Msg>, prefix: &str) -> Option<String> {
+        let bytes = match self.client.as_mut()?.backup() {
+            Ok(b) => b,
+            Err(f) => {
+                self.say(ui, &format!("Back up failed: {}", describe(f)));
+                return None;
+            }
+        };
+        // What is written must be what Restore accepts: the same complete replay.
+        let records = match mbos_client::model::journal::replay(&bytes) {
+            Ok(r) if r.torn == 0 => r.records,
+            _ => {
+                self.say(ui, "Back up failed: the copy did not check out");
+                return None;
+            }
+        };
+        let path = backup_path(prefix);
+        // Whole or not at all, and on the disk before it is reported.
+        if let Err(e) = fs::write_atomic(&path, &bytes) {
+            self.say(ui, &format!("Back up failed: cannot write {path} ({e:?})"));
+            return None;
+        }
+        println!(
+            "objects: backed up {} records ({} bytes) to {}",
+            records,
+            bytes.len(),
+            path
+        );
+        self.say(ui, &format!("Backed up to {path}"));
+        Some(path)
+    }
+
+    /// Checks the picked file, then asks before replacing everything with it.
+    fn ask_restore_backup(&mut self, ui: &mut Ui<Msg>, path: String) {
+        // Sized first: a file larger than any journal is never loaded.
+        let check = fs::metadata(&path)
+            .ok()
+            .filter(|m| m.len() <= MAX_JOURNAL)
+            .and_then(|_| fs::read(&path).ok())
+            .and_then(|b| mbos_client::model::journal::replay(&b).ok())
+            .filter(|r| r.torn == 0 && r.records > 0);
+        let Some(r) = check else {
+            println!("objects: {} is not a complete backup", path);
+            self.restore_from = None;
+            self.say(ui, "Not a complete MBOS backup: nothing was changed");
+            return;
+        };
+        let text = format!(
+            "All documents and their history are replaced by the backup's ({} documents). The current documents are backed up to {BACKUPS} first.",
+            r.store.objects.len()
+        );
+        self.restore_from = Some((path, r.head));
+        self.dialogs.message(
+            ui,
+            MessageBox::new("Restore this backup?", &text)
+                .icon(Icon::Warning)
+                .button("Restore")
+                .cancel("Cancel"),
+            Msg::RestoreAnswer,
+        );
+    }
+
+    /// Backs up the current state, then restores; if that backup fails (a damaged journal,
+    /// a full disk) asks again before restoring without it.
+    fn restore_backup(&mut self, ui: &mut Ui<Msg>) {
+        if self.backup(ui, "MBOS-before-restore").is_some() {
+            return self.replace_with_backup(ui);
+        }
+        self.dialogs.message(
+            ui,
+            MessageBox::new(
+                "Restore without a backup of the current documents?",
+                "The current documents could not be backed up (see the status bar). If you restore now, they are replaced and cannot be got back.",
+            )
+            .icon(Icon::Warning)
+            .button("Restore Anyway")
+            .cancel("Cancel"),
+            Msg::RestoreAnyway,
+        );
+    }
+
+    fn replace_with_backup(&mut self, ui: &mut Ui<Msg>) {
+        let Some((path, head)) = self.restore_from.take() else {
+            return;
+        };
+        let req = Req::RestoreBackup {
+            path: path.clone(),
+            head,
+        };
+        let Some(Reply::Restored { records }) = self.call(ui, &req) else {
+            return;
+        };
+        println!("objects: restored {} records from {}", records, path);
+        self.dialogs.message(
+            ui,
+            MessageBox::new(
+                "Backup restored",
+                "The document store is starting again from the backup. Open Documents again from the launcher.",
+            )
+            .icon(Icon::Info)
+            .button("Close Documents"),
+            |_| Msg::Restored,
+        );
     }
 
     fn call(&mut self, ui: &mut Ui<Msg>, req: &Req) -> Option<Reply> {
@@ -399,6 +582,7 @@ impl Explorer {
             return;
         };
         self.update_places(ui, &all);
+        self.show_usage(ui);
         let query = String::from(ui.text(self.search).trim());
         let found = if query.is_empty() {
             all
@@ -802,7 +986,12 @@ impl Explorer {
 
     fn service(&mut self, ui: &mut Ui<Msg>, observed: u32) {
         if observed & signals::PEER_CLOSED != 0 {
-            self.say(ui, "The document store went away.");
+            // The service restarts by itself (init); this window's channel to it does not.
+            println!("objects: the document store went away");
+            self.say(
+                ui,
+                "The document store restarted: close Documents and open it again",
+            );
             return;
         }
         let changes = self
@@ -883,6 +1072,24 @@ impl App for Explorer {
             }
             Msg::Exported(Some(p)) => self.export(ui, &p),
             Msg::Imported(None) | Msg::Exported(None) => {}
+            Msg::Backup => {
+                self.backup(ui, "MBOS-backup");
+            }
+            Msg::PickBackup => self.dialogs.file(
+                ui,
+                FileDialog::open()
+                    .title("Restore a Backup")
+                    .dir(BACKUPS)
+                    .filter("MBOS backup", &["mbos"]),
+                Msg::BackupPicked,
+            ),
+            Msg::BackupPicked(Some(p)) => self.ask_restore_backup(ui, p),
+            Msg::RestoreAnswer(Some(0)) => self.restore_backup(ui),
+            Msg::RestoreAnyway(Some(0)) => self.replace_with_backup(ui),
+            Msg::Restored => ui.close(),
+            Msg::BackupPicked(None) | Msg::RestoreAnswer(_) | Msg::RestoreAnyway(_) => {
+                self.restore_from = None
+            }
         }
     }
 }

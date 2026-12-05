@@ -70,6 +70,9 @@ text = phase("first")
 check("modeld: ready, 0 records" in text, "first boot: empty journal")
 check(f"modeld: first start: added {guide} guide documents" in text, f"first boot: {guide} guide documents added")
 check("fs: model store opened by pid" in text, "the kernel logged the store's only opener")
+check("modeld: restored " in text and "init: /bin/modeld exited with 0, restarting" in text,
+      "first boot: a restored backup restarts the service")
+check(text.count("init: started /bin/modeld") == 2, "first boot: init started the service twice")
 text = phase("second")
 want = 2 * guide + 15
 check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 5 revisions, 5 attribute changes, 5 large-document revisions)")
@@ -84,6 +87,7 @@ open(bad, "wb").write(data)
 check(xtask("disk", "--image", img, "put", bad, "/.model/journal").returncode == 0, "damaged journal written by the host")
 text = phase("damaged")
 check("journal damaged at byte" in text, "modeld reported the damage")
+check("modeld: restored " in text, "damaged boot: a backup restored over the damage")
 check(xtask("disk", "--image", img, "put", journal, "/.model/journal").returncode == 0, "original journal restored")
 
 for i, cut in enumerate([3, 5, 8]):

@@ -21,6 +21,18 @@ use capability::{Grant, Operation, Request, permits};
 /// Largest document text (bytes of UTF-8). It travels in parts of at most
 /// [`proto::CHUNK`] bytes, since a channel message holds at most 64 KiB.
 pub const MAX_TEXT: usize = 1024 * 1024;
+/// Largest journal (bytes). Replay holds the whole journal and every revision in memory, so
+/// this bounds the service's memory too; a commit past it is refused (`Exhausted`).
+pub const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
+
+/// Whether a frame of `frame` bytes appended at `end` keeps the journal within
+/// [`MAX_JOURNAL`].
+pub fn journal_room(end: u64, frame: usize) -> bool {
+    end.checked_add(frame as u64)
+        .is_some_and(|e| e <= MAX_JOURNAL)
+}
+/// Longest path a request may name (a backup to restore).
+pub const MAX_PATH: usize = 1024;
 /// Largest document name (bytes of UTF-8).
 pub const MAX_NAME: usize = 128;
 /// The principal of the documents the system ships (the built-in guide); no app is bound
@@ -105,6 +117,14 @@ pub fn next_revision(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_journal_has_room_up_to_its_limit_only() {
+        assert!(journal_room(0, 100));
+        assert!(journal_room(MAX_JOURNAL - 100, 100));
+        assert!(!journal_room(MAX_JOURNAL - 99, 100));
+        assert!(!journal_room(u64::MAX, 1));
+    }
     const SESSION: Session = Session {
         principal: 1,
         generation: 7,

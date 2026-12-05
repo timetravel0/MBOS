@@ -31,13 +31,15 @@ const A_TEXT: &str = "Agenda: review the model service";
 const B_TEXT: &str = " and decide the next slice";
 const A_LATE: &str = " (draft from A)";
 /// Files of the built-in guide (`assets/share/mbos/guide`, checked at the start).
-const GUIDE: u64 = 7;
+const GUIDE: u64 = 8;
 /// The document the test creates: the first after the guide.
 const ID: u64 = GUIDE + 1;
 const RENAMED: &str = "Team meeting notes";
 const COLLECTION: &str = "Work";
 /// A file in Home, larger than one channel message, imported in the Documents phase.
 const REPORT: &str = "Annual report";
+/// Made after the backup, gone once it is restored.
+const LATER: &str = "Draft after the backup";
 const REPORT_FILE: &str = "/home/annual-report.txt";
 
 /// About 200 KB of text with many-byte characters; its last line holds a unique word.
@@ -490,7 +492,85 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     );
     sleep(1000);
     evidence(s, r, "mbos-09-restored", out)?;
-    organize(s, r, out, &ex.id)
+    organize(s, r, out, &ex.id)?;
+    recovery(s, r, out)
+}
+
+/// Back up; the service is killed (as System Monitor's End process would) and init starts
+/// it again; Documents is opened again; a later change; the backup restored after a
+/// confirmation: the change is gone and the journal is the backup's.
+fn recovery(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
+    // Documents' preview, beside the two editors, takes the focus.
+    click(s, 1040, 400)?;
+    sleep(500);
+    s.chord(&["ctrl", "b"])?;
+    wait(s, r, "objects: backed up ");
+    let pid = s
+        .find_serial("init: started /bin/modeld, pid ")
+        .and_then(|l| l.trim().rsplit(' ').next()?.parse::<u64>().ok())
+        .ok_or("no pid for /bin/modeld")?;
+    // Three processes report it, in no fixed order.
+    let mark = s.position();
+    s.serial_line(&format!("kill {pid}"))?;
+    for line in [
+        "init: /bin/modeld exited with",
+        "init: started /bin/modeld, pid",
+        "objects: the document store went away",
+    ] {
+        s.rewind(mark);
+        wait(s, r, line);
+    }
+    evidence(s, r, "mbos-16-store-restarted", out)?;
+    // Opened again, Documents works: a document made after the backup.
+    s.chord(&["alt", "f4"])?;
+    sleep(800);
+    launch(s, "docu")?;
+    wait(s, r, "objects: window shown");
+    sleep(800);
+    s.type_text(LATER)?;
+    s.chord(&["ret"])?;
+    wait(
+        s,
+        r,
+        &format!("objects: created object {} \"{LATER}\"", ID + 3),
+    );
+    wait(
+        s,
+        r,
+        &format!("editor: opened object {} \"{LATER}\"", ID + 3),
+    );
+    sleep(800);
+    s.chord(&["alt", "f4"])?;
+    sleep(800);
+    s.chord(&["ctrl", "shift", "b"])?;
+    sleep(1500);
+    s.type_text("MBOS-backup")?;
+    sleep(300);
+    s.chord(&["ret"])?;
+    sleep(800);
+    evidence(s, r, "mbos-17-restore-confirm", out)?;
+    s.chord(&["ret"])?;
+    wait(s, r, "objects: backed up ");
+    wait(s, r, "modeld: restored ");
+    wait(s, r, "objects: restored ");
+    evidence(s, r, "mbos-18-restored", out)?;
+    s.chord(&["ret"])?;
+    wait(s, r, "init: started /bin/modeld, pid");
+    wait(s, r, "modeld: ready, ");
+    sleep(800);
+    launch(s, "docu")?;
+    wait(s, r, "objects: window shown");
+    sleep(800);
+    s.chord(&["ctrl", "f"])?;
+    s.type_text(LATER)?;
+    wait(s, r, &format!("objects: search \"{LATER}\": 0 matches"));
+    sleep(800);
+    evidence(s, r, "mbos-19-after-restore", out)?;
+    // What the backup held is there.
+    s.chord(&["ctrl", "a"])?;
+    s.type_text(RENAMED)?;
+    wait(s, r, &format!("objects: search \"{RENAMED}\": 1 matches"));
+    Ok(())
 }
 
 /// Rename, collection, export, import, Trash and back, search: identity and history kept.

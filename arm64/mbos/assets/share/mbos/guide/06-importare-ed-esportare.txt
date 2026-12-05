@@ -5,7 +5,8 @@ mondo esterno ci sono due operazioni.
 
 Importare un file di testo
 - Premi il pulsante con la freccia in su accanto al titolo "Documents" (Ctrl+I).
-- Scegli un file .txt o .md: diventa un nuovo documento con il nome del file.
+- Scegli un file .txt o .md: diventa un nuovo documento. Il nome è la prima
+  riga del file (senza "#"), oppure il nome del file.
 - Se stai guardando una collection, il documento importato ci finisce dentro.
 - Limiti attuali: solo testo UTF-8, al massimo 1 MiB per documento.
 

@@ -29,7 +29,7 @@ use alloc::vec::Vec;
 use mbos_client::model::proto::CHUNK;
 use mbos_client::model::proto::{Entry, Reply, Request};
 use mbos_client::model::store::Field;
-use mbos_client::model::{Error as E, MAX_TEXT};
+use mbos_client::model::{Error as E, MAX_JOURNAL, MAX_TEXT, journal};
 use mbos_client::{Client, Control, Failure};
 use vibe_rt::abi::rights;
 use vibe_rt::channel::Channel;
@@ -304,6 +304,7 @@ fn malformed(t: &mut T, h: vibe_rt::Handle) {
     let forged = mbos_client::model::proto::Control::Bind {
         principal: 1,
         write: true,
+        backup: true,
     }
     .encode();
     t.check(
@@ -604,6 +605,122 @@ fn first(t: &mut T, ctl: &Control) {
     drop(extra);
 
     malformed(t, ctl.bind(USER, true).unwrap());
+    // Last: a restore stops the service, so every channel above closes.
+    backups(t, ctl);
+}
+
+/// Waits (10 s at most) until the restarted service answers a new channel.
+fn reconnect(ctl: &Control) -> Option<Client> {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if let Ok(h) = ctl.bind(USER, true) {
+            let mut c = Client::from_handle(h);
+            if c.call(&Request::List).is_ok() {
+                return Some(c);
+            }
+        }
+        vibe_rt::time::sleep(Duration::from_millis(250));
+    }
+    None
+}
+
+/// The backup the first phase writes (the damaged phase restores it).
+const SAVED: &str = "/data/mbos-test-backup.mbos";
+
+fn restore(c: &mut Client, path: &str, head: [u8; 32]) -> Result<Reply, Failure> {
+    c.call(&Request::RestoreBackup {
+        path: path.into(),
+        head,
+    })
+}
+
+/// Usage, whole-journal backup and restore; init restarts the service after a restore.
+fn backups(t: &mut T, ctl: &Control) {
+    const CUT: &str = "/data/mbos-test-cut.mbos";
+    const JUNK: &str = "/data/mbos-test-junk.mbos";
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let mut k = Client::from_handle(ctl.bind_backup(USER).unwrap());
+    let mut r = Client::from_handle(ctl.bind(READER, false).unwrap());
+    let used = a.usage().map(|(u, _)| u).unwrap_or(0);
+    t.check(
+        used > 0 && a.usage() == Ok((used, MAX_JOURNAL)),
+        "journal usage reported",
+    );
+    let take = |c: &mut Client| c.call(&Request::Backup { offset: 0 });
+    t.check(
+        denied(&take(&mut a)) && denied(&take(&mut r)),
+        "a backup needs the backup grant",
+    );
+    let saved = k.backup().unwrap_or_default();
+    let replayed = journal::replay(&saved).ok().filter(|r| r.torn == 0);
+    let records = replayed.as_ref().map(|r| r.records);
+    let head = replayed.map_or([0; 32], |r| r.head);
+    t.check(
+        saved.len() as u64 == used && records.is_some_and(|n| n > 0),
+        "the backup is the whole journal and replays completely",
+    );
+    t.check(
+        k.call(&Request::Backup { offset: used + 1 }) == Err(Failure::Service(E::Malformed)),
+        "a backup read past the end refused",
+    );
+    let files = fs::write(SAVED, &saved)
+        .and_then(|()| fs::write(CUT, &saved[..saved.len().saturating_sub(10)]))
+        .and_then(|()| fs::write(JUNK, b"not a journal"));
+    t.check(files.is_ok(), "backup files written");
+    t.check(
+        denied(&restore(&mut a, SAVED, head)) && denied(&restore(&mut r, SAVED, head)),
+        "a restore needs the backup grant",
+    );
+    // An Editor that Documents opens gets a delegated channel: never the backup grant.
+    let delegated = k.delegate().map(Client::from_handle);
+    t.check(
+        delegated.is_ok_and(|mut d| {
+            denied(&d.call(&Request::Backup { offset: 0 }))
+                && denied(&restore(&mut d, SAVED, head))
+                && d.call(&Request::List).is_ok()
+        }),
+        "a delegated channel does not carry the backup grant",
+    );
+    let malformed = Err(Failure::Service(E::Malformed));
+    t.check(
+        restore(&mut k, CUT, head) == malformed
+            && restore(&mut k, JUNK, head) == malformed
+            && restore(&mut k, "/data/no-such-backup.mbos", head)
+                == Err(Failure::Service(E::NotFound))
+            && a.usage() == Ok((used, MAX_JOURNAL)),
+        "incomplete, foreign or missing backups refused; nothing changed",
+    );
+    t.check(
+        restore(&mut k, SAVED, [9; 32]) == malformed && a.usage() == Ok((used, MAX_JOURNAL)),
+        "a backup other than the one confirmed (another head) refused",
+    );
+    // A change after the backup is gone once the backup is restored.
+    let later = a.create("Written after the backup", "later");
+    t.check(later.is_ok(), "a change after the backup");
+    t.check(
+        records.is_some_and(|n| restore(&mut k, SAVED, head) == Ok(Reply::Restored { records: n })),
+        "backup restored",
+    );
+    t.check(
+        matches!(a.call(&Request::List), Err(Failure::Transport(_))),
+        "channels close when the service restarts",
+    );
+    let Some(mut n) = reconnect(ctl) else {
+        t.check(false, "the service started again after the restore");
+        return;
+    };
+    t.check(true, "the service started again after the restore");
+    t.check(
+        find(&mut n, "Written after the backup").is_none()
+            && find(&mut n, NAME).is_some()
+            && n.usage() == Ok((used, MAX_JOURNAL)),
+        "the restored journal is the backup",
+    );
+    let again = ctl.bind_backup(USER).map(Client::from_handle);
+    t.check(
+        again.ok().and_then(|mut c| c.backup().ok()) == Some(saved),
+        "a backup of the restored journal is identical",
+    );
 }
 
 fn second(t: &mut T, ctl: &Control) {
@@ -665,6 +782,28 @@ fn damaged(t: &mut T, ctl: &Control) {
             text: String::new(),
         }) == gone,
         "write refused on a damaged journal",
+    );
+    // The way back: restoring the first phase's backup (also refused to anyone else).
+    let mut k = Client::from_handle(ctl.bind_backup(USER).unwrap());
+    t.check(
+        k.call(&Request::Backup { offset: 0 }) == gone,
+        "no backup of a damaged journal",
+    );
+    let head = fs::read(SAVED)
+        .ok()
+        .and_then(|b| journal::replay(&b).ok())
+        .map(|r| r.head);
+    t.check(
+        head.is_some_and(|h| denied(&restore(&mut a, SAVED, h))),
+        "restoring a damaged journal still needs the backup grant",
+    );
+    t.check(
+        head.is_some_and(|h| matches!(restore(&mut k, SAVED, h), Ok(Reply::Restored { .. }))),
+        "a backup restored over a damaged journal",
+    );
+    t.check(
+        reconnect(ctl).is_some_and(|mut c| find(&mut c, NAME).is_some()),
+        "the service serves again after that restore",
     );
 }
 

@@ -1,0 +1,35 @@
+Backup e ripristino
+
+Un backup è una copia di tutti i documenti, con la loro storia completa, le
+collection e il cestino. Conviene farne uno prima di modifiche importanti e
+tenerne una copia fuori dal computer.
+
+Fare un backup
+- In Documents premi "Back Up" nella barra in basso (Ctrl+B).
+- La copia viene controllata e salvata in /data/home/Backups con la data
+  nel nome, per esempio MBOS-backup-2026-12-05-210812.mbos.
+- Nulla viene cambiato: puoi farne quanti vuoi.
+
+Ripristinare un backup
+- Premi "Restore Backup…" (Ctrl+Shift+B) e scegli un file .mbos.
+- MBOS controlla che il file sia un backup completo; se non lo è, non
+  cambia nulla.
+- Prima di confermare ti dice quanti documenti contiene. Confermando, tutti
+  i documenti attuali vengono sostituiti da quelli del backup.
+- Lo stato attuale non va perso: viene salvato prima in /data/home/Backups
+  come MBOS-before-restore-....mbos.
+- Alla fine Documents si chiude: riaprilo dal launcher.
+
+Se Documents dice "The document store restarted"
+- Il servizio dei documenti si è fermato (un errore, o qualcuno l'ha chiuso
+  dal System Monitor). MBOS lo riavvia da solo in meno di un secondo.
+- Chiudi Documents e riaprilo dal launcher: i documenti salvati ci sono
+  tutti.
+- Nell'Editor il testo non salvato resta nella finestra: copialo, oppure
+  salvalo come file, poi riapri il documento da Documents.
+
+Spazio
+- In basso a destra Documents mostra lo spazio usato, per esempio
+  "0.1 MB of 64.0 MB used". Quando è quasi pieno compare un avviso.
+- Ogni revisione resta nella storia: lo spazio cresce a ogni salvataggio e
+  non si libera cancellando.

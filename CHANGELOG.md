@@ -241,3 +241,4 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - Documents organizes without changing identity or history: rename, collections, Trash and put back, search of names and current text, import from and export to UTF-8 text files (`Change::Set`, `Request::Search`).
 - Built-in guide: seven Italian documents about using MBOS, added to the journal on the first start (collection "Guida").
 - Documents up to 1 MiB (was 32 KiB): texts travel in 48 KiB parts (`Request::Append`, `Read` offset), committed as one record; Documents and the Editor read and write whole texts through `mbos_client::Client`.
+- The model service restarts by itself (init keeps the control channel); the journal is bounded to 64 MiB with the room shown in Documents; Back Up (Ctrl+B) and Restore Backup… (Ctrl+Shift+B) of all documents with their history, under a new `backup` launcher grant (ADR-0021 decision 11); guide document "Backup e ripristino".
