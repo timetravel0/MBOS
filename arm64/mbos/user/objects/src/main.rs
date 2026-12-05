@@ -7,8 +7,8 @@
 //! authoritative object, never a copy. Changes committed elsewhere arrive as notices and
 //! refresh the view. It holds no document state of its own besides what it shows.
 //!
-//! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+Down /
-//! Ctrl+Up older / newer revision, Ctrl+R restore the revision shown.
+//! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+R restore
+//! the revision shown (Tab and the arrows move through the lists).
 
 #![no_std]
 #![no_main]
@@ -44,8 +44,6 @@ enum Msg {
     Service(u32),
     Dialog(DialogMsg),
     FocusName,
-    /// Show the next older (+1) or newer (-1) revision.
-    Step(i32),
 }
 
 impl From<DialogMsg> for Msg {
@@ -213,8 +211,6 @@ impl Explorer {
             Key::Char('n') if m.ctrl => Some(Msg::FocusName),
             Key::Char('o') if m.ctrl => Some(Msg::OpenSelected),
             Key::Char('r') if m.ctrl => Some(Msg::Restore),
-            Key::Down if m.ctrl => Some(Msg::Step(1)),
-            Key::Up if m.ctrl => Some(Msg::Step(-1)),
             _ => None,
         });
         ui.focus(e.name_field);
@@ -496,14 +492,6 @@ impl App for Explorer {
             Msg::Answer(_) => {}
             Msg::Service(o) => self.service(ui, o),
             Msg::FocusName => ui.focus(self.name_field),
-            Msg::Step(d) => {
-                let n = ui.list_model::<Revs>(self.revs).map_or(0, |l| l.0.len());
-                let i = ui.selected(self.revs).map_or(0, |i| i as i64 + d as i64);
-                if n > 0 && (0..n as i64).contains(&i) {
-                    ui.set_selected(self.revs, Some(i as usize));
-                    self.update(ui, Msg::PickRev(i as usize));
-                }
-            }
         }
     }
 }

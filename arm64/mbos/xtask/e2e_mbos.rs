@@ -406,10 +406,12 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     launch(s, "docu")?;
     wait(s, r, &format!("objects: 1 documents: {NAME} (rev 3)"));
     wait(s, r, "objects: showing object 1 revision 3 of 3");
-    new_window(s, "Documents", &[])?;
+    let ex = new_window(s, "Documents", &[])?;
     evidence(s, r, "mbos-07-after-reboot", out)?;
-    // 14. Show revision 2 and restore it (with a confirmation).
-    s.chord(&["ctrl", "down"])?;
+    // 14. Pick revision 2 in the history list (newest first: its second row) with the mouse,
+    // then restore it from the keyboard (with a confirmation).
+    let (cx, cy) = (ex.content.x, ex.content.y);
+    click(s, cx + 400, cy + 93 + 48)?;
     wait(
         s,
         r,

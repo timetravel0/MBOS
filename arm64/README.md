@@ -71,9 +71,9 @@ keeps PNG screenshots and serial logs in `target/e2e/`:
    saved first, a save is refused ("Changed by another app"): reload, or cancel and
    keep your text.
 4. An editor started from a terminal has no model grant and cannot open the object.
-5. After a reboot the document and its history are there. In the history list (Ctrl+Down /
-   Ctrl+Up) pick an older revision; "Restore this revision" (Ctrl+R) asks first, then
-   adds it as a new revision. Nothing is deleted.
+5. After a reboot the document and its history are there. Click an older revision in the
+   history list to see it; "Restore this revision" (Ctrl+R) asks first, then adds it as a
+   new revision. Nothing is deleted.
 
 The upstream editor and files pure tests run via `bash arm64/host-app-tests.sh`,
 avoiding ARM-only syscalls on x86 Linux while retaining the actual library sources.
