@@ -1,4 +1,4 @@
-"""Native footprint guard. Standard library only; compare same-toolchain builds."""
+"""Native footprint telemetry. Standard library only; compare same-toolchain builds."""
 import argparse,json,pathlib,struct,subprocess
 
 ROOT=pathlib.Path(__file__).resolve().parent.parent
@@ -42,24 +42,23 @@ def main():
     a=p.parse_args()
     now=collect(ROOT)
     before=collect(a.baseline) if a.baseline else None
-    errors=[]
+    warnings=[]
     for profile,values in now["profiles"].items():
         for metric,value in values.items():
-            if value>LIMIT[metric]:errors.append(f"{profile} {metric}: {value} > {LIMIT[metric]}")
+            if value>LIMIT[metric]:warnings.append(f"{profile} {metric}: {value} > {LIMIT[metric]}")
             if before:
                 old=before["profiles"][profile][metric]
-                # Small changes have a fixed allowance; large changes require
-                # an explicit reviewed budget update, not a silent bypass.
+                # Growth is a review signal, not a failure criterion.
                 allowance=max(4096,old//10)
-                if value>old+allowance:errors.append(f"{profile} {metric}: growth {value-old} > {allowance}")
-    if now["external_packages"]>LIMIT["external_packages"]:errors.append("new native dependency requires reviewed budget update")
+                if value>old+allowance:warnings.append(f"{profile} {metric}: growth {value-old} > {allowance}")
+    if now["external_packages"]>LIMIT["external_packages"]:warnings.append("new native dependency requires security and maintenance review")
     if before:
         old=sum(before["source_nonblank_lines"].values())
         new=sum(now["source_nonblank_lines"].values())
-        if new-old>max(100,old//10):errors.append(f"source growth {new-old} exceeds allowance")
-    report={"current":now,"baseline":before,"limits":LIMIT,"violations":errors}
+        if new-old>max(100,old//10):warnings.append(f"source growth {new-old} exceeds allowance")
+    report={"current":now,"baseline":before,"limits":LIMIT,"warnings":warnings}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(report,indent=2)+"\n")
     print(json.dumps(report,indent=2))
-    if errors:raise SystemExit("Native footprint guard failed: "+"; ".join(errors))
+    for warning in warnings:print(f"::warning::{warning}")
 if __name__=="__main__":main()

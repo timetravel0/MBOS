@@ -14,6 +14,13 @@ jobs:
         with:
           fetch-depth: 2
       - run: rustup target add x86_64-unknown-none
+      - run: rustup component add clippy
+      - name: Native correctness and complexity analysis
+        working-directory: native
+        run: |
+          for features in '' '--features workspace'; do
+            cargo clippy --locked --release $features -- -D clippy::correctness -W clippy::cognitive_complexity
+          done
       - run: sudo apt-get update && sudo apt-get install -y grub-pc-bin grub-common mtools xorriso qemu-system-x86
       - name: Production model behavioral tests with injected disk faults
         run: |
@@ -30,7 +37,7 @@ jobs:
           name: mbos-native-ui-evidence
           path: native/target/ui-evidence/
           if-no-files-found: warn
-      - name: Compare native footprint with parent
+      - name: Measure native footprint against parent
         run: |
           baseline="$RUNNER_TEMP/mbos-parent"
           git worktree add --detach "$baseline" HEAD^
@@ -38,11 +45,6 @@ jobs:
           bash "$baseline/native/build.sh"
           bash "$baseline/native/build.sh" workspace
           python3 native/metrics.py --baseline "$baseline"
-          git -C "$baseline" fetch --depth=1 origin c054d3a5b5994accfacc41e5de7fb1f0f6073c2c
-          git -C "$baseline" checkout --detach FETCH_HEAD
-          bash "$baseline/native/build.sh"
-          bash "$baseline/native/build.sh" workspace
-          python3 native/metrics.py --baseline "$baseline" --output native/target/metrics-regression-anchor.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

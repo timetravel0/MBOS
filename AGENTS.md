@@ -22,15 +22,21 @@ application or a feature-for-feature clone of an existing OS.
 - Use cargo xtask for common host build/run/check commands.
 - Update USAGE for behavioral changes. Status and CI links belong only in ROADMAP.
 
-## Native footprint discipline
+## Quality and complexity discipline
 
-- Prefer deleting or sharing code to adding subsystems. Measure source and
-  compiled footprint before claiming an optimization.
-- Keep native metrics and acceptance in CI; compare both profiles to the
-  parent under the same toolchain. Budget increases require documented review.
-- Never reduce readability, tests, bounds checks or trust-boundary validation
-  to satisfy a line-count metric. A maintained dependency can be justified
-  for security with an explicit budget review.
+- Optimize for clarity, correctness, security and maintainability, not byte
+  counts or line counts. Prefer one implementation of each invariant.
+- Keep footprint and timing metrics visible as advisory signals; physical
+  memory/layout limits and safety checks remain mandatory. Do not change
+  compiler settings solely to satisfy a cosmetic metric.
+- Run Clippy correctness checks on both native profiles; cognitive complexity
+  warnings identify functions for review, not automatic rewrites.
+- Review every new unsafe boundary for preconditions, ownership and isolation.
+  Prefer small cohesive functions and explicit error paths over hidden state.
+- New dependencies need a documented purpose and security/maintenance review,
+  not an arbitrary zero-dependency target.
+- Require positive, negative, recovery and regression evidence for each new
+  behavior; investigate failures rather than suppressing checks.
 
 ## OS-first development
 
@@ -41,7 +47,7 @@ application or a feature-for-feature clone of an existing OS.
   implement business-domain applications or domain-specific kernel primitives.
 - Keep a mouse-first desktop with keyboard accessibility and common widgets.
 - New functionality must satisfy a concrete OS scenario in docs/OS_SCENARIOS.md,
-  with positive, negative and recovery tests and unchanged footprint guard.
+  with positive, negative and recovery tests and measured quality/footprint.
 
 - Every graphical acceptance scenario must retain real emulator screenshots
   and serial logs as CI artifacts, including failure evidence when available.

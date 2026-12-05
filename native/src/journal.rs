@@ -5,14 +5,12 @@ const MAGIC:&[u8;8]=b"MBOSN001";
 const MAX:u64=64;
 #[derive(Clone,Copy)]
 pub struct State{pub revision:u64,pub value:u64,pub initial:u64}
-#[inline(never)]
 fn crc(b:&[u8])->u32{
     let mut c=!0u32;
     for &x in b{c^=u32::from(x);for _ in 0..8{c=(c>>1)^(0xedb88320&0u32.wrapping_sub(c&1));}}
     !c
 }
 fn num(b:&[u8],i:usize)->u64{u64::from_le_bytes(b[i..i+8].try_into().unwrap())}
-#[inline(never)]
 fn encode(s:State,actor:u64,id:u64,kind:u64,previous:u64)->[u8;512]{
     let mut b=[0u8;512];b[..8].copy_from_slice(MAGIC);
     for (i,n) in [(8,s.revision),(16,s.value),(24,s.initial),(32,actor),(40,id),(48,kind),(56,previous)]{b[i..i+8].copy_from_slice(&n.to_le_bytes());}
@@ -35,7 +33,6 @@ fn decode(b:&[u8;512],revision:u64,initial:u64)->Result<State,()>{
     }else if num(b,32)!=1||!crate::metamodel::writable(1,1,value){return Err(());}
     Ok(State{revision,value,initial})
 }
-#[inline(never)]
 fn persist(slot:u32,b:[u8;512])->Result<(),()>{
     if disk::read(slot)?.iter().any(|&x|x!=0){return Err(());}
     disk::write(slot,&b)?;
@@ -82,7 +79,6 @@ fn extra(b:&[u8;512],s:State)->Result<(u64,u64,u64,u64),()>{
     validate(b,s.revision+1,s.initial)?;
     Ok((num(b,40),num(b,48),num(b,56),num(b,16)))
 }
-#[inline(never)]
 pub fn get_extra(s:State,id:u64)->Result<Option<(u64,u64,u64)>,()>{
     if !(4..64).contains(&id){return Err(());}
     for slot in (0..s.revision).rev(){
@@ -95,7 +91,6 @@ pub fn get_extra(s:State,id:u64)->Result<Option<(u64,u64,u64)>,()>{
     }
     Ok(None)
 }
-#[inline(never)]
 fn check_extra(s:State,id:u64,kind:u64,previous:u64,value:u64)->Result<(),()>{
     if !crate::metamodel::scalar_valid(kind,value){return Err(());}
     match get_extra(s,id)?{

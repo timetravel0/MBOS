@@ -18,7 +18,7 @@ sole source of verified status. Business examples are semantic fixtures only.
 | OS11 | Recover | Crash or interrupted update preserves valid committed state or fails closed |
 | OS12 | Exchange information | Import/export ordinary text/files, controlled network access |
 | OS13 | Use AI | Propose a scoped action; show impact; approve independently; audit outcome |
-| OS14 | Efficiency | Measured footprint, memory, boot and latency regressions remain bounded |
+| OS14 | Efficiency | Measure footprint, memory, boot and latency; investigate meaningful regressions without arbitrary size gates |
 
 First vertical slice: OS02 + OS05 + OS10 + OS11. A generic Object Explorer
 and text editor should operate on the same durable object API, rather than
