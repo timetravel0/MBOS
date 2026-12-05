@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
-use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit};
+use mbos_model::proto::{Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, part};
 use mbos_model::store::{Change, Field, Record, Store};
 use mbos_model::{
     Edit, Error, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, next_revision, resource,
@@ -72,7 +72,12 @@ struct Who {
 struct Conn {
     ch: Channel,
     who: Who,
+    /// Text parts appended for the next `Create` or `Write` (`Request::Append`).
+    draft: alloc::string::String,
 }
+
+/// Most bytes of appended parts held for all channels together.
+const MAX_DRAFTS: usize = 8 * 1024 * 1024;
 
 struct Service {
     file: File,
@@ -176,6 +181,15 @@ impl Service {
         println!("modeld: first start: added {} guide documents", added);
     }
 
+    /// Whether `who` holds a live write grant (before any object is named).
+    fn writer(&self, who: Who) -> bool {
+        who.write
+            && self
+                .grants
+                .get(&who.session.principal)
+                .is_some_and(|g| g.live && g.generation == who.session.generation)
+    }
+
     fn may(&self, who: Who, id: u64, op: Operation) -> bool {
         let session = who.session;
         let Some(g) = self.grants.get(&session.principal) else {
@@ -254,13 +268,62 @@ impl Service {
         self.store.apply(rec)
     }
 
-    fn handle(&mut self, s: Who, req: Request) -> Result<Reply, Error> {
+    /// `draft` holds this channel's appended parts, `staged` the memory of every channel's.
+    fn handle(
+        &mut self,
+        s: Who,
+        req: Request,
+        draft: &mut alloc::string::String,
+        staged: usize,
+    ) -> Result<Reply, Error> {
+        // Parts belong to the very next request only.
+        let mut parts = core::mem::take(draft);
         if self.failed {
             return Err(Error::Unavailable);
         }
+        let req = match req {
+            Request::Append { offset, text } => {
+                if !self.writer(s) {
+                    return Err(Error::Denied);
+                }
+                if offset == 0 {
+                    parts.clear();
+                } else if offset as usize != parts.len() {
+                    return Err(Error::Malformed);
+                }
+                let others = staged - parts.capacity();
+                // Too long a text is the request's fault, as for `Write`; too many held
+                // parts across channels is the service's limit.
+                if parts.len() + text.len() > MAX_TEXT {
+                    return Err(Error::Malformed);
+                }
+                if others + parts.len() + text.len() > MAX_DRAFTS {
+                    return Err(Error::Exhausted);
+                }
+                parts.reserve_exact(text.len());
+                parts.push_str(&text);
+                let len = parts.len() as u32;
+                *draft = parts;
+                return Ok(Reply::Staged { len });
+            }
+            Request::Create { name, text } => {
+                parts.push_str(&text);
+                Request::Create { name, text: parts }
+            }
+            Request::Write { id, base, text } => {
+                parts.push_str(&text);
+                Request::Write {
+                    id,
+                    base,
+                    text: parts,
+                }
+            }
+            other => other,
+        };
         match req {
             // Answered by the loop, which owns the channels.
-            Request::Delegate => Err(Error::Malformed),
+            // `Delegate` is answered by the loop; `Append` was handled above.
+            Request::Delegate | Request::Append { .. } => Err(Error::Malformed),
             Request::List => Ok(self.listing(s, "")),
             // ponytail: a linear scan of every current text per query; an index (derived,
             // rebuilt from the journal) when stores outgrow it.
@@ -273,19 +336,24 @@ impl Service {
                 })?;
                 Ok(Reply::Committed { id, rev })
             }
-            Request::Read { id, rev } => {
+            Request::Read { id, rev, offset } => {
                 if !self.may(s, id, Operation::Read) {
                     return Err(Error::Denied);
                 }
                 let o = self.store.get(id).ok_or(Error::NotFound)?;
                 let rev = if rev == 0 { o.revision() } else { rev };
-                let r = o.at(rev).ok_or(Error::NotFound)?;
+                let text = &o.at(rev).ok_or(Error::NotFound)?.text;
+                let offset = offset as usize;
+                if !text.is_char_boundary(offset) {
+                    return Err(Error::Malformed);
+                }
                 Ok(Reply::Document {
                     id,
                     rev,
                     latest: o.revision(),
                     name: o.name.clone(),
-                    text: r.text.clone(),
+                    total: text.len() as u32,
+                    text: part(text, offset).into(),
                 })
             }
             Request::History { id } => {
@@ -435,6 +503,7 @@ impl Service {
                         },
                         write,
                     },
+                    draft: Default::default(),
                 });
             }
             Control::Revoke { principal } => {
@@ -478,7 +547,11 @@ fn delegate(svc: &Service, who: Who, conns: &mut Vec<Conn>) -> Result<Handle, Er
         .into_handle()
         .duplicate(mbos_client::CLIENT_RIGHTS)
         .map_err(|_| Error::Exhausted)?;
-    conns.push(Conn { ch: server, who });
+    conns.push(Conn {
+        ch: server,
+        who,
+        draft: Default::default(),
+    });
     Ok(h)
 }
 
@@ -528,6 +601,7 @@ fn main() {
                 if let Ok((seq, Request::Delegate)) = Request::decode(&buf)
                     && hs.is_empty()
                 {
+                    conns[i].draft.clear();
                     let reply = delegate(&svc, who, &mut conns);
                     let (bytes, mut out) = match reply {
                         Ok(h) => (Reply::Session.encode(seq), alloc::vec![h]),
@@ -538,15 +612,23 @@ fn main() {
                     }
                     continue;
                 }
+                let staged = conns.iter().map(|c| c.draft.capacity()).sum();
+                let draft = &mut conns[i].draft;
                 let (seq, reply, changed) = match Request::decode(&buf) {
                     // A client never sends handles; any it does are closed with `hs`.
-                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req) {
+                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req, draft, staged) {
                         Ok(r @ Reply::Committed { id, rev }) => (seq, r, Some((id, rev))),
                         Ok(r) => (seq, r, None),
                         Err(e) => (seq, Reply::Failed(e), None),
                     },
-                    Ok((seq, _)) => (seq, Reply::Failed(Error::Malformed), None),
-                    Err(_) => (0, Reply::Failed(Error::Malformed), None),
+                    Ok((seq, _)) => {
+                        draft.clear();
+                        (seq, Reply::Failed(Error::Malformed), None)
+                    }
+                    Err(_) => {
+                        draft.clear();
+                        (0, Reply::Failed(Error::Malformed), None)
+                    }
                 };
                 if conns[i]
                     .ch

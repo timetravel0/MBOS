@@ -71,8 +71,8 @@ check("modeld: ready, 0 records" in text, "first boot: empty journal")
 check(f"modeld: first start: added {guide} guide documents" in text, f"first boot: {guide} guide documents added")
 check("fs: model store opened by pid" in text, "the kernel logged the store's only opener")
 text = phase("second")
-want = 2 * guide + 10
-check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 5 revisions, 5 attribute changes)")
+want = 2 * guide + 15
+check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 5 revisions, 5 attribute changes, 5 large-document revisions)")
 check("guide documents" not in text, "second boot: the guide is not added again")
 
 journal = os.path.join(out, "journal.orig")

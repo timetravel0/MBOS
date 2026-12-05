@@ -36,6 +36,21 @@ const GUIDE: u64 = 7;
 const ID: u64 = GUIDE + 1;
 const RENAMED: &str = "Team meeting notes";
 const COLLECTION: &str = "Work";
+/// A file in Home, larger than one channel message, imported in the Documents phase.
+const REPORT: &str = "Annual report";
+const REPORT_FILE: &str = "/home/annual-report.txt";
+
+/// About 200 KB of text with many-byte characters; its last line holds a unique word.
+fn report_text() -> String {
+    let mut s = format!("# {REPORT}\n");
+    for i in 0..4000 {
+        s.push_str(&format!(
+            "{i:04}. Résumé of the quarter: costs, café, 東京 office ✓\n"
+        ));
+    }
+    s.push_str("Appendix: zanzibar\n");
+    s
+}
 
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
@@ -564,6 +579,50 @@ fn organize(s: &mut Session, r: &mut Report, out: &Path, ex: &str) -> Result<(),
     wait(s, r, "objects: search \"zebra quartz\": 0 matches");
     sleep(800);
     evidence(s, r, "mbos-13-no-match", out)?;
+    // A document larger than one message: imported, found by its last word, opened whole.
+    let report = report_text();
+    s.chord(&["ctrl", "l"])?;
+    for _ in 0..3 {
+        s.chord(&["up"])?;
+        sleep(300);
+    }
+    wait(s, r, "objects: showing All documents");
+    s.chord(&["ctrl", "i"])?;
+    sleep(1500);
+    s.type_text("annual")?;
+    sleep(300);
+    s.chord(&["ret"])?;
+    wait(
+        s,
+        r,
+        &format!("objects: imported /data{REPORT_FILE} as object {}", ID + 2),
+    );
+    wait(
+        s,
+        r,
+        &format!(
+            "objects: showing object {} revision 1 of 1 ({} bytes)",
+            ID + 2,
+            report.len()
+        ),
+    );
+    s.chord(&["ctrl", "f"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.type_text("zanzibar")?;
+    wait(s, r, "objects: search \"zanzibar\": 1 matches");
+    sleep(800);
+    evidence(s, r, "mbos-14-large-document", out)?;
+    s.chord(&["ctrl", "o"])?;
+    wait(
+        s,
+        r,
+        &format!(
+            "editor: opened object {} \"{REPORT}\" at revision 1",
+            ID + 2
+        ),
+    );
+    sleep(1500);
+    evidence(s, r, "mbos-15-large-in-editor", out)?;
     Ok(())
 }
 
@@ -575,8 +634,8 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
         .map_err(|e| format!("host read of the journal: {e:?}"))?;
     let rp = mbos_model::journal::replay(&bytes)
         .map_err(|c| format!("journal corrupt at {}", c.offset))?;
-    // The guide, 4 revisions, rename, collection, the import, Trash and back.
-    let want_records = 2 * GUIDE + 9;
+    // The guide, 4 revisions, rename, collection, two imports, Trash and back.
+    let want_records = 2 * GUIDE + 10;
     r.check(rp.torn == 0 && rp.records == want_records, || {
         format!("journal: {} records, {} torn bytes", rp.records, rp.torn)
     });
@@ -597,6 +656,13 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
                 && o.latest().principal == 1000
         }),
         || "journal: the imported copy".into(),
+    );
+    let report = report_text();
+    r.check(
+        rp.store.get(ID + 2).is_some_and(|o| {
+            o.name == REPORT && o.revisions.len() == 1 && o.latest().text == report
+        }),
+        || format!("journal: the {} byte report", report.len()),
     );
     let Some(o) = rp.store.get(ID) else {
         r.check(false, || format!("journal: no object {ID}"));
@@ -641,7 +707,10 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     }
     let img = disk(out);
     let _ = std::fs::remove_file(&img);
-    let fs = vibe_fs::host::create_image(&img, 32 << 20)?;
+    let mut fs = vibe_fs::host::create_image(&img, 32 << 20)?;
+    fs.mkdir_all("/home").map_err(|e| e.to_string())?;
+    fs.write_file(REPORT_FILE, report_text().as_bytes())
+        .map_err(|e| e.to_string())?;
     fs.unmount().map_err(|e| e.to_string())?;
     let mut r = Report::default();
     let mut bad = 0;

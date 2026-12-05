@@ -505,7 +505,7 @@ index 7587252..2866803 100644
  vibe-app = { workspace = true }
 +mbos-client = { workspace = true }
 diff --git a/user/editor/src/main.rs b/user/editor/src/main.rs
-index 1ba7e3a..dd784b3 100644
+index 1ba7e3a..5fa6c1f 100644
 --- a/user/editor/src/main.rs
 +++ b/user/editor/src/main.rs
 @@ -83,6 +83,8 @@ enum Msg {
@@ -590,7 +590,7 @@ index 1ba7e3a..dd784b3 100644
              Some(p) => {
                  let p = absolute(&p);
                  if !e.load(ui, &p) {
-@@ -413,9 +448,160 @@ impl Editor {
+@@ -413,9 +448,156 @@ impl Editor {
      }
  
      fn name(&self) -> String {
@@ -608,7 +608,6 @@ index 1ba7e3a..dd784b3 100644
 +
 +    /// Opens model object `id` (current revision) into this window.
 +    fn load_object(&mut self, ui: &mut Ui<Msg>, id: u64) -> bool {
-+        use mbos_client::model::proto::{Reply, Request};
 +        let Some(m) = self.model.as_mut() else {
 +            println!(
 +                "editor: object {} refused: no access to the document store",
@@ -621,10 +620,8 @@ index 1ba7e3a..dd784b3 100644
 +            );
 +            return false;
 +        };
-+        match m.client.call(&Request::Read { id, rev: 0 }) {
-+            Ok(Reply::Document {
-+                rev, name, text, ..
-+            }) => {
++        match m.client.read(id, 0) {
++            Ok(mbos_client::Doc { rev, name, text, .. }) => {
 +                m.object = Some((id, name.clone()));
 +                m.rev = rev;
 +                self.reset_doc(ui, None);
@@ -653,7 +650,6 @@ index 1ba7e3a..dd784b3 100644
 +    fn save_object(&mut self, ui: &mut Ui<Msg>) -> bool {
 +        use mbos_client::Failure;
 +        use mbos_client::model::Error as ModelError;
-+        use mbos_client::model::proto::{Reply, Request};
 +        let text = String::from(ui.text(self.area));
 +        let Some(m) = self.model.as_mut() else {
 +            return false;
@@ -661,12 +657,8 @@ index 1ba7e3a..dd784b3 100644
 +        let Some((id, _)) = m.object else {
 +            return false;
 +        };
-+        match m.client.call(&Request::Write {
-+            id,
-+            base: m.rev,
-+            text,
-+        }) {
-+            Ok(Reply::Committed { rev, .. }) => {
++        match m.client.write(id, m.rev, &text) {
++            Ok(rev) => {
 +                m.rev = rev;
 +                self.doc.saved_rev = ui.text_revision(self.area);
 +                ui.text_break_undo(self.area);
@@ -732,7 +724,11 @@ index 1ba7e3a..dd784b3 100644
 +        if rev <= m.rev {
 +            // The same revision: an attribute changed; the name is the window title.
 +            use mbos_client::model::proto::{Reply, Request};
-+            if let Ok(Reply::Document { name, .. }) = m.client.call(&Request::Read { id, rev: 0 }) {
++            if let Ok(Reply::Document { name, .. }) = m.client.call(&Request::Read {
++                id,
++                rev: 0,
++                offset: 0,
++            }) {
 +                m.object = Some((id, name));
 +                self.refresh(ui);
 +            }
@@ -751,7 +747,7 @@ index 1ba7e3a..dd784b3 100644
      /// Title and status bar.
      fn refresh(&mut self, ui: &mut Ui<Msg>) {
          let t = save::title(&self.name(), self.modified(ui), self.doc.lossy);
-@@ -677,6 +863,9 @@ impl Editor {
+@@ -677,6 +859,9 @@ impl Editor {
      /// Saves to the current path (or asks for one). Returns true when it is saved now; false
      /// if it failed or a dialog is asking.
      fn save(&mut self, ui: &mut Ui<Msg>) -> bool {
@@ -761,7 +757,7 @@ index 1ba7e3a..dd784b3 100644
          let Some(path) = self.doc.path.clone().filter(|_| !self.doc.lossy) else {
              self.save_as(ui);
              return false;
-@@ -756,11 +945,18 @@ impl Editor {
+@@ -756,11 +941,18 @@ impl Editor {
                  self.cx.quit(0)
              }
              After::New => {
@@ -781,7 +777,7 @@ index 1ba7e3a..dd784b3 100644
                  ui.focus(self.area);
              }
              After::Open(None) => {
-@@ -776,6 +972,12 @@ impl Editor {
+@@ -776,6 +968,12 @@ impl Editor {
                  }
                  self.dialogs.file(ui, d, Msg::OpenChosen);
              }
@@ -794,7 +790,7 @@ index 1ba7e3a..dd784b3 100644
              After::Revert => {
                  if let Some(p) = self.doc.path.clone() {
                      let caret = ui.text_selection(self.area).end;
-@@ -809,7 +1011,7 @@ impl Editor {
+@@ -809,7 +1007,7 @@ impl Editor {
                  }
              }
              (Ask::ChangedOnDisk, Some(_)) | (Ask::SaveFailed, Some(0)) => self.save_as(ui),
@@ -803,7 +799,7 @@ index 1ba7e3a..dd784b3 100644
              _ => self.after_save = After::Nothing,
          }
      }
-@@ -997,7 +1199,7 @@ impl Editor {
+@@ -997,7 +1195,7 @@ impl Editor {
                  .icon(Icon::Download),
              MenuItem::new("Save As…", Msg::SaveAs).shortcut("Ctrl+Shift+S"),
              MenuItem::new("Revert", Msg::Revert)
@@ -812,7 +808,7 @@ index 1ba7e3a..dd784b3 100644
              MenuItem::separator(),
              MenuItem::new("Undo", Msg::Undo)
                  .shortcut("Ctrl+Z")
-@@ -1126,6 +1328,20 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
+@@ -1126,6 +1324,22 @@ fn shortcut(key: Key, m: Modifiers) -> Option<Msg> {
  /// `path` made absolute and normalised. A relative path is taken from the working directory,
  /// like every command-line program does (`editor home/a.txt` typed in `/data` is
  /// `/data/home/a.txt`), not from the home folder.
@@ -824,6 +820,8 @@ index 1ba7e3a..dd784b3 100644
 +        Some(Failure::Service(E::Denied)) => "this app is not allowed to do that".into(),
 +        Some(Failure::Service(E::NotFound)) => "no such document".into(),
 +        Some(Failure::Service(E::Unavailable)) => "the document store is unavailable".into(),
++        // A valid save is refused as malformed only for its size.
++        Some(Failure::Service(E::Malformed)) => "documents hold up to 1 MiB of text".into(),
 +        Some(Failure::Service(e)) => format!("refused ({e:?})"),
 +        Some(Failure::Transport(e)) => format!("the document store cannot be reached ({e:?})"),
 +        Some(Failure::Protocol) | None => "unexpected answer from the document store".into(),
@@ -833,7 +831,7 @@ index 1ba7e3a..dd784b3 100644
  fn absolute(p: &str) -> String {
      fs::path::resolve("/", &vibe_rt::env::absolute(p))
  }
-@@ -1256,7 +1472,12 @@ impl Editor {
+@@ -1256,7 +1470,12 @@ impl Editor {
                      ui.focus(self.area);
                  }
              }
@@ -846,7 +844,7 @@ index 1ba7e3a..dd784b3 100644
              Msg::SaveChosen(Some(p)) => {
                  if self.write(ui, &p) {
                      ui.focus(self.area);
-@@ -1269,7 +1490,7 @@ impl Editor {
+@@ -1269,7 +1488,7 @@ impl Editor {
                  ui.focus(self.area);
              }
              Msg::Revert => {

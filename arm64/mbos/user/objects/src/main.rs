@@ -381,6 +381,17 @@ impl Explorer {
         }
     }
 
+    /// The whole text of revision `rev` (0: current) of `id`.
+    fn read(&mut self, ui: &mut Ui<Msg>, id: u64, rev: u64) -> Option<String> {
+        match self.client.as_mut()?.read(id, rev) {
+            Ok(d) => Some(d.text),
+            Err(f) => {
+                self.say(ui, &describe(f));
+                None
+            }
+        }
+    }
+
     /// Re-reads the list (the place shown, filtered by the search), keeping (or moving to)
     /// `select`.
     fn reload(&mut self, ui: &mut Ui<Msg>, select: Option<u64>) {
@@ -523,14 +534,14 @@ impl Explorer {
 
     fn import(&mut self, ui: &mut Ui<Msg>, path: &str) {
         // Checked before reading, so a huge file is never loaded.
-        let big = fs::metadata(path).is_ok_and(|m| m.len() > MAX_TEXT as u64);
-        let bytes = match fs::read(path) {
-            Ok(_) if big => Vec::new(),
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let big = size > MAX_TEXT as u64;
+        let bytes = match if big { Ok(Vec::new()) } else { fs::read(path) } {
             Ok(b) => b,
             Err(e) => return self.say(ui, &format!("Cannot read {path} ({e:?})")),
         };
         let refused = if big || bytes.len() > MAX_TEXT {
-            Some("Too large to import: documents hold up to 32 KiB of text.")
+            Some("Too large to import: documents hold up to 1 MiB of text.")
         } else if core::str::from_utf8(&bytes).is_err() {
             Some("Not a text file: only UTF-8 text can be imported.")
         } else {
@@ -540,7 +551,7 @@ impl Explorer {
             println!(
                 "objects: import of {} refused ({} bytes): {}",
                 path,
-                bytes.len(),
+                size.max(bytes.len() as u64),
                 why
             );
             return self.say(ui, why);
@@ -550,14 +561,11 @@ impl Explorer {
         while name.len() > MAX_NAME {
             name.pop();
         }
-        let Some(Reply::Committed { id, .. }) = self.call(
-            ui,
-            &Req::Create {
-                name: name.clone(),
-                text,
-            },
-        ) else {
-            return;
+        let made = self.client.as_mut().map(|c| c.create(&name, &text));
+        let id = match made {
+            Some(Ok((id, _))) => id,
+            Some(Err(f)) => return self.say(ui, &describe(f)),
+            None => return,
         };
         println!("objects: imported {} as object {}", path, id);
         // The new document must be visible: no search hides it.
@@ -575,7 +583,7 @@ impl Explorer {
 
     fn export(&mut self, ui: &mut Ui<Msg>, path: &str) {
         let Some(id) = self.id else { return };
-        let Some(Reply::Document { text, .. }) = self.call(ui, &Req::Read { id, rev: 0 }) else {
+        let Some(text) = self.read(ui, id, 0) else {
             return;
         };
         match fs::write(path, text.as_bytes()) {
@@ -698,8 +706,7 @@ impl Explorer {
 
     fn show_rev(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
-        if let Some(Reply::Document { text, .. }) = self.call(ui, &Req::Read { id, rev: self.rev })
-        {
+        if let Some(text) = self.read(ui, id, self.rev) {
             ui.set_text(self.preview, &text);
             println!(
                 "objects: showing object {} revision {} of {} ({} bytes)",

@@ -71,6 +71,17 @@ Status: accepted (arm64-native). Context: [ARM64_INTEGRATION](../ARM64_INTEGRATI
    `proto::MAX_REPLY` (60 KiB, under the kernel's 64 KiB message limit); a reply that
    did not fit would close the caller's channel. With very many documents the oldest
    are not listed (filtering by place happens in the app, after that cut).
+10. **Long texts travel in parts.** A document holds up to 1 MiB of text; one message
+   carries at most `proto::CHUNK` (48 KiB), cut at character boundaries. A read names a
+   byte offset into an immutable revision, so the parts always fit together. A long
+   write sends `Append` parts that the following `Create` or `Write` completes and
+   commits as one record; any other request (or a refusal) drops them, so a crashed or
+   misbehaving client leaves nothing half-written. Each part names the bytes before it
+   (0 starts again; any other mismatch drops the parts), and the client checks every
+   `Staged` length: a part whose reply timed out cannot slip into a later save (found
+   by the independent review). Parts held for all channels together
+   are bounded (8 MiB, `Exhausted`); a text over 1 MiB is `Malformed`, as before.
+   `mbos_client::Client::{read, create, write}` hide the parts from apps.
 
 ## Consequences and limits
 
@@ -88,11 +99,23 @@ Open findings, accepted for this slice and tracked for the next:
   without reading the replies can exhaust it, and replies to other clients then fail
   (their channels are closed). Per-connection flow control needs a queue-depth signal or a
   per-reply credit in the protocol.
-- Documents hold at most 32 KiB of text (one channel message carries one text); larger
-  files are refused at import. Real-world trial: a 40 KB thesis chapter did not fit.
+- Documents hold at most 1 MiB of text (decision 10); larger files are refused at import.
+  The 32 KiB limit of the first slice was the first one met in real use (a 40 KB thesis
+  chapter). A granted app can hold up to 1 MiB of parts per channel, 8 MiB in all.
 - Plain UTF-8 text only: no formatting, images or attachments.
+- Parts held for unfinished writes are bounded per channel (1 MiB) and in all (8 MiB)
+  but not per principal, and they stay until that channel's next request: a granted app
+  holding 8 channels' parts makes other apps' saves over 48 KiB fail with `Exhausted`.
+  Same class as the reply budget above (a granted app can deny service to others).
+- Replay treats a zeroed header as an interrupted append when what follows fits in one
+  append. With 1 MiB texts that window grew from about 32 KiB to about 1 MiB: damage
+  that zeroes a header near the end would drop the records after it as torn (logged,
+  not silent, but final). Self-locating frames would let replay tell the two apart.
+- The Editor re-reads a document's first part (up to 48 KiB) to follow a rename; a
+  name-only request would be cheaper.
 - No byte or revision quota: a granted app can grow the journal until memory or disk runs
-  out (replay at start needs the whole journal in memory).
+  out (replay at start needs the whole journal in memory). With 1 MiB texts each save can
+  add up to 1 MiB, 32 times the first slice's rate.
 - Authorization is principal-wide: any `model` app (and any process it moves its channel
   to) reads and writes every document of the desktop user. Per-object policy objects are
   later work.
@@ -106,7 +129,7 @@ Open findings, accepted for this slice and tracked for the next:
 - An app can move (not copy) its client channel to a child; that child then acts as
   the same principal, as a proxy could. There is no per-process identity below that.
 - The whole journal is read at start and every revision is kept in memory: fine for the
-  first slice (documents ≤ 32 KiB), not for large stores.
+  first slices (documents ≤ 1 MiB), not for large stores.
 - If modeld exits it is not restarted (the control channel is init's; a restart would
   need re-binding every app). Documented gap.
 - Not protected, as for the secret store: the disk image on the host (no encryption at

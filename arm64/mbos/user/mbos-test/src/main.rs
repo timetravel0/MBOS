@@ -26,6 +26,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use mbos_client::model::proto::CHUNK;
 use mbos_client::model::proto::{Entry, Reply, Request};
 use mbos_client::model::store::Field;
 use mbos_client::model::{Error as E, MAX_TEXT};
@@ -43,6 +44,7 @@ const READER: u32 = 2000;
 const REVOKED: u32 = 3000;
 const QUOTA: u32 = 4000;
 const NAME: &str = "Meeting notes";
+const THESIS: &str = "Thesis";
 
 struct T {
     failed: u32,
@@ -69,10 +71,80 @@ fn cut(r: &Result<Reply, Failure>) -> bool {
 }
 
 fn doc(c: &mut Client, id: u64, rev: u64) -> Option<(u64, String)> {
-    match c.call(&Request::Read { id, rev }) {
-        Ok(Reply::Document { rev, text, .. }) => Some((rev, text)),
-        _ => None,
+    c.read(id, rev).ok().map(|d| (d.rev, d.text))
+}
+
+/// A long text of many-byte characters, the same every time.
+fn long_text(min: usize) -> String {
+    let mut s = String::new();
+    let mut i = 0;
+    while s.len() < min {
+        s.push_str(&format!("Line {i}: caffè, señor, 東京 ✓\n"));
+        i += 1;
     }
+    s
+}
+
+fn append(c: &mut Client, offset: u32, text: &str) -> Result<Reply, Failure> {
+    c.call(&Request::Append {
+        offset,
+        text: text.into(),
+    })
+}
+
+/// Documents beyond one message: written and read in parts; limits and dropped parts.
+fn large(t: &mut T, a: &mut Client, b: &mut Client, r: &mut Client) {
+    let big = long_text(300 * 1024);
+    let Ok((id, 1)) = a.create(THESIS, &big) else {
+        t.check(false, "300 KiB document created in parts");
+        return;
+    };
+    t.check(
+        doc(b, id, 0).is_some_and(|(_, text)| text == big),
+        "300 KiB document read back whole in parts by another client",
+    );
+    let more = format!("{big}{}", long_text(200 * 1024));
+    t.check(a.write(id, 1, &more) == Ok(2), "500 KiB revision written");
+    t.check(
+        doc(b, id, 1).is_some_and(|(_, text)| text == big),
+        "the earlier large revision is intact",
+    );
+    let at = big.find('è').unwrap() + 1;
+    t.check(
+        b.call(&Request::Read {
+            id,
+            rev: 1,
+            offset: at as u32,
+        }) == Err(Failure::Service(E::Malformed)),
+        "a read starting inside a character refused",
+    );
+    let over = "x".repeat(MAX_TEXT + 1);
+    t.check(
+        a.create("Too big", &over) == Err(Failure::Service(E::Malformed)),
+        "a text over the limit refused",
+    );
+    t.check(
+        append(a, 0, "lost ") == Ok(Reply::Staged { len: 5 })
+            && a.call(&Request::List).is_ok()
+            && a.write(id, 2, "short") == Ok(3)
+            && doc(b, id, 0) == Some((3, "short".into())),
+        "parts are dropped by any other request",
+    );
+    // A part the client gave up on (a timeout) never reaches a later text.
+    t.check(
+        append(a, 0, "stale ") == Ok(Reply::Staged { len: 6 })
+            && append(a, 0, "fresh ") == Ok(Reply::Staged { len: 6 })
+            && append(a, 3, "x") == Err(Failure::Service(E::Malformed))
+            && append(a, 6, "x") == Err(Failure::Service(E::Malformed))
+            && a.write(id, 3, "kept") == Ok(4)
+            && doc(b, id, 0) == Some((4, "kept".into())),
+        "a part out of place drops the parts; offset 0 starts again",
+    );
+    t.check(
+        denied(&append(r, 0, "no")),
+        "read-only principal cannot append parts",
+    );
+    t.check(a.write(id, 4, &big) == Ok(5), "large text again");
 }
 
 fn find(c: &mut Client, name: &str) -> Option<(u64, u64)> {
@@ -250,8 +322,8 @@ fn malformed(t: &mut T, h: vibe_rt::Handle) {
     }
     .encode(6);
     big.truncate(big.len() - 4);
-    big.extend_from_slice(&((MAX_TEXT + 1) as u32).to_le_bytes());
-    big.extend(core::iter::repeat_n(b'a', MAX_TEXT + 1));
+    big.extend_from_slice(&((CHUNK + 1) as u32).to_le_bytes());
+    big.extend(core::iter::repeat_n(b'a', CHUNK + 1));
     t.check(
         raw(&ch, &big, &mut Vec::new()) == bad,
         "oversized text refused",
@@ -403,6 +475,7 @@ fn first(t: &mut T, ctl: &Control) {
         search(&mut r, "agenda") == Some(alloc::vec![id]),
         "read-only principal can search",
     );
+    large(t, &mut a, &mut b, &mut r);
 
     let mut d = r.delegate().map(Client::from_handle);
     t.check(
@@ -469,7 +542,11 @@ fn first(t: &mut T, ctl: &Control) {
     let end = Instant::now() + Duration::from_secs(5);
     let mut gone = false;
     while !gone && Instant::now() < end {
-        gone = cut(&x.call(&Request::Read { id, rev: 0 }));
+        gone = cut(&x.call(&Request::Read {
+            id,
+            rev: 0,
+            offset: 0,
+        }));
     }
     t.check(gone, "revoked principal's channel refused or closed");
     let mut y = Client::from_handle(ctl.bind(REVOKED, false).unwrap());
@@ -478,7 +555,11 @@ fn first(t: &mut T, ctl: &Control) {
         "re-granted principal reads on a new channel",
     );
     t.check(
-        cut(&x.call(&Request::Read { id, rev: 0 })),
+        cut(&x.call(&Request::Read {
+            id,
+            rev: 0,
+            offset: 0,
+        })),
         "revoked channel stays refused",
     );
     t.check(
@@ -546,6 +627,13 @@ fn second(t: &mut T, ctl: &Control) {
         entry(&mut a, id).is_some_and(|e| e.collection == "Work" && !e.trashed),
         "collection and trash state after reboot",
     );
+    let big = long_text(300 * 1024);
+    t.check(
+        find(&mut a, THESIS)
+            .and_then(|(t, _)| doc(&mut a, t, 0))
+            .is_some_and(|(rev, text)| rev == 5 && text == big),
+        "large document after reboot",
+    );
     t.check(
         a.call(&Request::Write {
             id,
@@ -564,7 +652,11 @@ fn damaged(t: &mut T, ctl: &Control) {
         "listing refused on a damaged journal",
     );
     t.check(
-        a.call(&Request::Read { id: 1, rev: 0 }) == gone,
+        a.call(&Request::Read {
+            id: 1,
+            rev: 0,
+            offset: 0,
+        }) == gone,
         "read refused on a damaged journal",
     );
     t.check(

@@ -12,7 +12,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use mbos_model::proto::{Control as Ctl, Reply, Request};
+use alloc::string::String;
+
+use mbos_model::proto::{CHUNK, Control as Ctl, Reply, Request, part};
 use vibe_rt::abi::{obj, rights};
 use vibe_rt::channel::Channel;
 use vibe_rt::process::{
@@ -68,6 +70,15 @@ pub enum Failure {
     Protocol,
 }
 
+/// A revision's whole text, read part by part ([`Client::read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doc {
+    pub rev: u64,
+    pub latest: u64,
+    pub name: String,
+    pub text: String,
+}
+
 pub struct Client {
     ch: Channel,
     seq: u32,
@@ -96,6 +107,81 @@ impl Client {
     /// Sends `req` and waits for its reply, keeping notices that arrive meanwhile.
     pub fn call(&mut self, req: &Request) -> core::result::Result<Reply, Failure> {
         self.exchange(req).map(|(r, _)| r)
+    }
+
+    /// Revision `rev` (0: the current one) of `id`, its whole text.
+    pub fn read(&mut self, id: u64, rev: u64) -> core::result::Result<Doc, Failure> {
+        let mut doc: Option<Doc> = None;
+        loop {
+            let (rev, offset) = doc.as_ref().map_or((rev, 0), |d| (d.rev, d.text.len()));
+            let Reply::Document {
+                rev,
+                latest,
+                name,
+                total,
+                text,
+                ..
+            } = self.call(&Request::Read {
+                id,
+                rev,
+                offset: offset as u32,
+            })?
+            else {
+                return Err(Failure::Protocol);
+            };
+            let d = doc.get_or_insert_with(|| Doc {
+                rev,
+                latest,
+                name,
+                text: String::new(),
+            });
+            d.text.push_str(&text);
+            if d.text.len() >= total as usize {
+                return Ok(doc.unwrap());
+            }
+            if text.is_empty() {
+                return Err(Failure::Protocol);
+            }
+        }
+    }
+
+    /// Creates a document with `text` of any length up to `MAX_TEXT`; returns its identity
+    /// and revision.
+    pub fn create(&mut self, name: &str, text: &str) -> core::result::Result<(u64, u64), Failure> {
+        let text = String::from(self.stage(text)?);
+        match self.call(&Request::Create {
+            name: name.into(),
+            text,
+        })? {
+            Reply::Committed { id, rev } => Ok((id, rev)),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// Writes `text` (any length up to `MAX_TEXT`) as the revision after `base`.
+    pub fn write(&mut self, id: u64, base: u64, text: &str) -> core::result::Result<u64, Failure> {
+        let text = String::from(self.stage(text)?);
+        match self.call(&Request::Write { id, base, text })? {
+            Reply::Committed { rev, .. } => Ok(rev),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// Appends all but the last part of `text`; returns that last part.
+    fn stage<'a>(&mut self, text: &'a str) -> core::result::Result<&'a str, Failure> {
+        let mut at = 0;
+        while text.len() - at > CHUNK {
+            let p = part(text, at);
+            let req = Request::Append {
+                offset: at as u32,
+                text: p.into(),
+            };
+            match self.call(&req)? {
+                Reply::Staged { len } if len as usize == at + p.len() => at += p.len(),
+                _ => return Err(Failure::Protocol),
+            }
+        }
+        Ok(&text[at..])
     }
 
     /// A new client channel for this principal (to start a program with).

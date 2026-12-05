@@ -1,12 +1,32 @@
 //! Client/service messages over a channel: `seq` (u32 LE, chosen by the client, echoed in
 //! the reply; 0 marks an unsolicited [`Reply::Changed`]) then a tagged body. Identity is
 //! never in a message: the service knows it from the channel the message came on.
+//!
+//! Texts up to [`MAX_TEXT`] travel in parts of at most [`CHUNK`] bytes, cut at character
+//! boundaries ([`part`]): a read names the byte offset it continues from (revisions never
+//! change, so the parts always fit together), and a long write sends [`Request::Append`]
+//! parts that the `Create` or `Write` ending it completes. Any other request drops the
+//! parts appended so far.
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
 use crate::store::Field;
-use crate::{Error, MAX_NAME, MAX_TEXT};
+use crate::{Error, MAX_NAME};
+
+/// Most bytes of text in one message.
+pub const CHUNK: usize = 48 * 1024;
+
+/// The longest prefix of `s[from..]` of at most [`CHUNK`] bytes that ends on a character
+/// boundary (`from` must be one).
+pub fn part(s: &str, from: usize) -> &str {
+    let rest = &s[from..];
+    let mut end = rest.len().min(CHUNK);
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    &rest[..end]
+}
 
 /// Most entries in one listing or history reply (the newest are kept).
 pub const MAX_ENTRIES: usize = 256;
@@ -34,10 +54,11 @@ pub fn fit(v: &mut Vec<Entry>) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     List,
-    /// `rev` 0: the current revision.
+    /// `rev` 0: the current revision; the text from byte `offset` on (a character boundary).
     Read {
         id: u64,
         rev: u64,
+        offset: u32,
     },
     History {
         id: u64,
@@ -71,6 +92,15 @@ pub enum Request {
     Search {
         query: String,
     },
+    /// A part of the text of the `Create` or `Write` that follows, which adds its own text
+    /// after the parts. `offset` is the bytes appended before it: 0 starts a new text,
+    /// any other value must equal them, else the parts are dropped (`Malformed`), so a
+    /// part whose reply the client stopped waiting for cannot end up in a later text.
+    /// Answered by `Staged`.
+    Append {
+        offset: u32,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,11 +123,14 @@ pub struct RevInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Listing(Vec<Entry>),
+    /// The part of revision `rev`'s text that starts at the requested offset; `total` is
+    /// the text's whole length in bytes.
     Document {
         id: u64,
         rev: u64,
         latest: u64,
         name: String,
+        total: u32,
         text: String,
     },
     History {
@@ -116,6 +149,10 @@ pub enum Reply {
     },
     /// The message carries one handle: the new client channel.
     Session,
+    /// The bytes appended so far.
+    Staged {
+        len: u32,
+    },
 }
 
 const ERRORS: [Error; 6] = [
@@ -133,7 +170,7 @@ impl Request {
         w.u32(seq);
         match self {
             Request::List => w.u8(1),
-            Request::Read { id, rev } => w.u8(2).u64(*id).u64(*rev),
+            Request::Read { id, rev, offset } => w.u8(2).u64(*id).u64(*rev).u32(*offset),
             Request::History { id } => w.u8(3).u64(*id),
             Request::Create { name, text } => w.u8(4).str(name).str(text),
             Request::Write { id, base, text } => w.u8(5).u64(*id).u64(*base).str(text),
@@ -145,6 +182,7 @@ impl Request {
                 &mut w
             }
             Request::Search { query } => w.u8(9).str(query),
+            Request::Append { offset, text } => w.u8(10).u32(*offset).str(text),
         };
         w.0
     }
@@ -157,16 +195,17 @@ impl Request {
             2 => Request::Read {
                 id: r.u64()?,
                 rev: r.u64()?,
+                offset: r.u32()?,
             },
             3 => Request::History { id: r.u64()? },
             4 => Request::Create {
                 name: r.str(MAX_NAME)?,
-                text: r.str(MAX_TEXT)?,
+                text: r.str(CHUNK)?,
             },
             5 => Request::Write {
                 id: r.u64()?,
                 base: r.u64()?,
-                text: r.str(MAX_TEXT)?,
+                text: r.str(CHUNK)?,
             },
             6 => Request::Restore {
                 id: r.u64()?,
@@ -180,6 +219,10 @@ impl Request {
             },
             9 => Request::Search {
                 query: r.str(MAX_NAME)?,
+            },
+            10 => Request::Append {
+                offset: r.u32()?,
+                text: r.str(CHUNK)?,
             },
             _ => return Err(Error::Malformed),
         };
@@ -211,9 +254,16 @@ impl Reply {
                 rev,
                 latest,
                 name,
+                total,
                 text,
             } => {
-                w.u8(2).u64(*id).u64(*rev).u64(*latest).str(name).str(text);
+                w.u8(2)
+                    .u64(*id)
+                    .u64(*rev)
+                    .u64(*latest)
+                    .str(name)
+                    .u32(*total)
+                    .str(text);
             }
             Reply::History { id, revisions } => {
                 w.u8(3).u64(*id).u32(revisions.len() as u32);
@@ -236,6 +286,9 @@ impl Reply {
             }
             Reply::Session => {
                 w.u8(7);
+            }
+            Reply::Staged { len } => {
+                w.u8(8).u32(*len);
             }
         }
         w.0
@@ -276,7 +329,8 @@ impl Reply {
                 rev: r.u64()?,
                 latest: r.u64()?,
                 name: r.str(MAX_NAME)?,
-                text: r.str(MAX_TEXT)?,
+                total: r.u32()?,
+                text: r.str(CHUNK)?,
             },
             3 => {
                 let id = r.u64()?;
@@ -302,6 +356,7 @@ impl Reply {
                 rev: r.u64()?,
             },
             7 => Reply::Session,
+            8 => Reply::Staged { len: r.u32()? },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -367,6 +422,7 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MAX_TEXT;
 
     #[test]
     fn control_messages() {
@@ -400,7 +456,15 @@ mod tests {
     fn requests_round_trip_and_reject_garbage() {
         let all = [
             Request::List,
-            Request::Read { id: 3, rev: 0 },
+            Request::Read {
+                id: 3,
+                rev: 0,
+                offset: 7,
+            },
+            Request::Append {
+                offset: 9,
+                text: "part ✓".into(),
+            },
             Request::History { id: 3 },
             Request::Create {
                 name: "Note".into(),
@@ -455,7 +519,7 @@ mod tests {
         let huge = Request::Write {
             id: 1,
             base: 0,
-            text: "x".repeat(MAX_TEXT + 1),
+            text: "x".repeat(CHUNK + 1),
         }
         .encode(1);
         assert_eq!(Request::decode(&huge), Err(Error::Malformed));
@@ -465,6 +529,35 @@ mod tests {
         }
         .encode(1);
         assert_eq!(Request::decode(&long), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn parts_cut_at_characters_and_rebuild_the_text() {
+        let ascii = "x".repeat(MAX_TEXT);
+        assert_eq!(part(&ascii, 0).len(), CHUNK);
+        let text: String = core::iter::repeat_n("aé€😀", CHUNK).collect();
+        assert!(text.len() > 3 * CHUNK && text.len() <= MAX_TEXT);
+        let mut back = String::new();
+        let mut parts = 0;
+        while back.len() < text.len() {
+            let p = part(&text, back.len());
+            let last = back.len() + p.len() == text.len();
+            assert!(!p.is_empty() && p.len() <= CHUNK && (last || p.len() > CHUNK - 4));
+            back.push_str(p);
+            parts += 1;
+        }
+        assert_eq!(back, text);
+        assert!(parts >= text.len().div_ceil(CHUNK) && parts <= text.len().div_ceil(CHUNK - 3));
+        assert_eq!(part("abc", 3), "");
+        let doc = Reply::Document {
+            id: 1,
+            rev: 1,
+            latest: 1,
+            name: "n".repeat(MAX_NAME),
+            total: MAX_TEXT as u32,
+            text: part(&ascii, 0).into(),
+        };
+        assert!(doc.encode(1).len() < 64 * 1024);
     }
 
     #[test]
@@ -507,8 +600,10 @@ mod tests {
                 rev: 1,
                 latest: 2,
                 name: "a".into(),
+                total: 9,
                 text: "t".into(),
             },
+            Reply::Staged { len: 4 },
             Reply::History {
                 id: 1,
                 revisions: alloc::vec![RevInfo {

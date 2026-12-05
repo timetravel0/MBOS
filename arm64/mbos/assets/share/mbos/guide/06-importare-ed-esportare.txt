@@ -7,7 +7,7 @@ Importare un file di testo
 - Premi il pulsante con la freccia in su accanto al titolo "Documents" (Ctrl+I).
 - Scegli un file .txt o .md: diventa un nuovo documento con il nome del file.
 - Se stai guardando una collection, il documento importato ci finisce dentro.
-- Limiti attuali: solo testo UTF-8, al massimo 32 KiB per documento.
+- Limiti attuali: solo testo UTF-8, al massimo 1 MiB per documento.
 
 Esportare un documento
 - Seleziona il documento e premi il pulsante con la freccia in giù (Ctrl+E).

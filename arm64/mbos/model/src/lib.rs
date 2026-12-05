@@ -18,9 +18,9 @@ pub mod store;
 
 use capability::{Grant, Operation, Request, permits};
 
-/// Largest document text (bytes of UTF-8). A message carries at most one text and stays
-/// well below the kernel's 64 KiB channel message limit.
-pub const MAX_TEXT: usize = 32 * 1024;
+/// Largest document text (bytes of UTF-8). It travels in parts of at most
+/// [`proto::CHUNK`] bytes, since a channel message holds at most 64 KiB.
+pub const MAX_TEXT: usize = 1024 * 1024;
 /// Largest document name (bytes of UTF-8).
 pub const MAX_NAME: usize = 128;
 /// The principal of the documents the system ships (the built-in guide); no app is bound
