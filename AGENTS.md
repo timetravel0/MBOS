@@ -42,3 +42,8 @@ application or a feature-for-feature clone of an existing OS.
 - Keep a mouse-first desktop with keyboard accessibility and common widgets.
 - New functionality must satisfy a concrete OS scenario in docs/OS_SCENARIOS.md,
   with positive, negative and recovery tests and unchanged footprint guard.
+
+- Every graphical acceptance scenario must retain real emulator screenshots
+  and serial logs as CI artifacts, including failure evidence when available.
+  Never substitute mockups for screenshots or claim visual inspection without
+  actually inspecting the captured image.

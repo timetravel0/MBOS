@@ -23,6 +23,13 @@ jobs:
       - run: python3 native/acceptance.py
       - run: bash native/build.sh workspace
       - run: python3 native/workspace_acceptance.py
+      - name: Preserve real desktop screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbos-native-ui-evidence
+          path: native/target/ui-evidence/
+          if-no-files-found: warn
       - name: Compare native footprint with parent
         run: |
           baseline="$RUNNER_TEMP/mbos-parent"

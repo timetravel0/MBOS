@@ -130,3 +130,10 @@ See ../docs/OS_SCENARIOS.md for the OS-first acceptance contract. Budget,
 project progress and engineering pass/fail are fixtures for the model engine,
 not intended desktop applications. The next user-facing slice is a persistent
 note/object explorer and editor with shared authorized object access.
+
+Graphical acceptance saves actual QEMU framebuffer screenshots as PNG in
+`native/target/ui-evidence/`, alongside serial logs. Captures cover initial
+ desktop, live/pinned/history views, window operations, denied commit, review,
+ successful commits, direct input, abandoned draft and restart. CI uploads
+ `mbos-native-ui-evidence` even on failures; failure screenshot is best effort
+ if the emulator remains reachable. No new guest code or dependency.

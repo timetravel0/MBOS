@@ -2,6 +2,20 @@
 import json,os,pathlib,socket,subprocess,tempfile,time,struct,zlib
 root=pathlib.Path(__file__).resolve().parent
 measurements=[]
+evidence=root/"target"/"ui-evidence"
+evidence.mkdir(parents=True,exist_ok=True)
+
+def png_from_ppm(raw):
+    magic,dimensions,depth,pixels=raw.split(b'\n',3)
+    assert magic==b'P6' and depth==b'255'
+    width,height=map(int,dimensions.split())
+    assert len(pixels)==width*height*3
+    def chunk(kind,data):
+        return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+    stride=width*3
+    scanlines=b''.join(b'\0'+pixels[i:i+stride] for i in range(0,len(pixels),stride))
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(scanlines))+chunk(b'IEND',b'')
+
 def session(base,disk,rev,value,edit):
     serial=base/"serial.log";qmp=base/"qmp.sock";qmp.unlink(missing_ok=True)
     with serial.open("wb") as log:
@@ -35,8 +49,18 @@ def session(base,disk,rev,value,edit):
                     cmd("human-monitor-command",{"command-line":"sendkey "+k})
                     time.sleep(.2)
                 shot=base/f"workspace-{rev}.ppm"
-                cmd("screendump",{"filename":str(shot)})
-                raw=shot.read_bytes()
+                def capture(name):
+                    # Wait for the desktop to finish rendering after an input.
+                    # Two identical frames avoid saving a partially drawn screen.
+                    previous=None
+                    for _ in range(12):
+                        cmd("screendump",{"filename":str(shot)})
+                        raw=shot.read_bytes()
+                        if raw==previous:break
+                        previous=raw;time.sleep(.08)
+                    (evidence/f"r{rev}-{name}.png").write_bytes(png_from_ppm(raw))
+                    return raw
+                raw=capture("01-desktop")
                 assert raw.startswith(b"P6\n640 480\n255\n"),raw[:80]
                 assert len(raw)==len(b"P6\n640 480\n255\n")+640*480*3
                 # Nonblank framebuffer; serial/keyboard assertions verify behavior.
@@ -46,9 +70,8 @@ def session(base,disk,rev,value,edit):
                 markers=["MBOS APP START report principal=2","MBOS APP PREEMPT report slice=1","MBOS APP RESUME report","MBOS APP YIELD report",f"MBOS APP EXIT report live={value} write_denied"]
                 assert [log_text.index(m) for m in markers]==sorted(log_text.index(m) for m in markers)
                 assert "MBOS APP BUDGET EXHAUSTED" not in log_text
-                cmd("screendump",{"filename":str(shot)})
-                assert shot.read_bytes()!=raw
-                key("tab");key("h");key("equal");key("tab")
+                assert capture("02-live-view")!=raw
+                key("tab");capture("03-pinned-view");key("h");key("equal");capture("04-history");key("tab")
                 if edit:
                     # Pointer starts at 320,240. Move in bounded relative steps.
                     pos=[320,240]
@@ -64,25 +87,25 @@ def session(base,disk,rev,value,edit):
                     click(80,154);wait("MBOS MOUSE VIEW 1")
                     click(80,120);wait("MBOS MOUSE VIEW 0")
                     # Maximize and restore inspector with the titlebar control.
-                    click(590,76);wait("MBOS WINDOW MAXIMIZE id=1")
+                    click(590,76);wait("MBOS WINDOW MAXIMIZE id=1");capture("05-maximized")
                     click(600,62);wait("MBOS WINDOW UNMAXIMIZE id=1")
                     # Enlarge inspector vertically by 20 pixels, then shrink back.
                     move(623,415);button(True);move(623,435);button(False)
-                    wait("MBOS WINDOW RESIZE id=1 w=430 h=374")
+                    wait("MBOS WINDOW RESIZE id=1 w=430 h=374");capture("06-resized")
                     move(623,435);button(True);move(623,415);button(False)
                     wait("MBOS WINDOW RESIZE id=1 w=430 h=354")
                     # Drag inspector title 18px left, 16px down.
                     move(300,76);button(True);move(282,92);button(False)
-                    wait("MBOS WINDOW MOVE id=1 x=180 y=82")
+                    wait("MBOS WINDOW MOVE id=1 x=180 y=82");capture("07-moved")
                     # Close inspector, then restore it from taskbar.
-                    click(598,92);wait("MBOS WINDOW CLOSE id=1")
-                    click(240,468);wait("MBOS WINDOW RESTORE id=1")
+                    click(598,92);wait("MBOS WINDOW CLOSE id=1");capture("08-closed")
+                    click(240,468);wait("MBOS WINDOW RESTORE id=1");capture("09-restored")
                     # Actual mouse + and commit before preview (must deny).
                     click(270,410);wait("MBOS MOUSE ACTION 1")
                     click(470,410);wait("MBOS MOUSE ACTION 4")
-                    wait("MBOS WORKSPACE COMMIT DENIED")
+                    wait("MBOS WORKSPACE COMMIT DENIED");capture("10-denied")
                     # Review and commit continue with the existing keyboard oracle.
-                    key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
+                    key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=51000");capture("11-review")
                     # Change invalidates the reviewed value.
                     key("equal");key("ret")
                     end=time.monotonic()+5
@@ -91,24 +114,41 @@ def session(base,disk,rev,value,edit):
                     key("p");wait("MBOS WORKSPACE PREVIEW base=1 draft=52000")
                     key("esc");key("equal");key("p")
                     wait("MBOS WORKSPACE PREVIEW base=1 draft=51000")
-                    click(470,410);wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000")
+                    click(470,410);wait("MBOS WORKSPACE COMMITTED revision=2 live=51000 pinned=50000");capture("12-committed")
                     click(410,323)
                     for k in ("7","2","5","0","1","backspace","0","ret"):key(k)
-                    wait("MBOS WORKSPACE DRAFT INPUT 72500")
+                    wait("MBOS WORKSPACE DRAFT INPUT 72500");capture("13-direct-input")
                     click(365,410);wait("MBOS WORKSPACE PREVIEW base=2 draft=72500")
                     started_commit=time.monotonic()
-                    click(470,410);wait("MBOS WORKSPACE COMMITTED revision=3 live=72500 pinned=50000")
+                    click(470,410);wait("MBOS WORKSPACE COMMITTED revision=3 live=72500 pinned=50000");capture("14-second-commit")
                     measurement["mouse_to_commit_observed_ms"]=round((time.monotonic()-started_commit)*1000)
                 if edit:
                     # Prepare but do not approve a change; exiting must not commit.
                     click(410,323)
                     for k in ("9","9","9","9","9","9","9","9","9","9","ret"):key(k)
                     wait("MBOS WORKSPACE DRAFT INPUT 999999999")
-                    click(365,410);wait("MBOS WORKSPACE PREVIEW base=3 draft=999999999")
+                    click(365,410);wait("MBOS WORKSPACE PREVIEW base=3 draft=999999999");capture("15-abandoned-preview")
                 key("h");key("equal");key("q");wait("MBOS WORKSPACE EXIT")
             assert p.wait(timeout=10)==33
+        except Exception:
+            # Reconnect rather than relying on a possibly closed QMP stream.
+            if p.poll() is None and qmp.exists():
+                try:
+                    with socket.socket(socket.AF_UNIX) as rescue:
+                        rescue.settimeout(3);rescue.connect(str(qmp))
+                        stream=rescue.makefile("rwb");json.loads(stream.readline())
+                        for request in ({"execute":"qmp_capabilities"},{"execute":"screendump","arguments":{"filename":str(base/"failed.ppm")}}):
+                            stream.write(json.dumps(request).encode()+b"\n");stream.flush()
+                            while True:
+                                response=json.loads(stream.readline())
+                                if "error" in response:raise RuntimeError(response)
+                                if "return" in response:break
+                        (evidence/f"r{rev}-failure.png").write_bytes(png_from_ppm((base/"failed.ppm").read_bytes()))
+                except Exception as e:print("Failure screenshot unavailable:",e)
+            raise
         finally:
             if p.poll() is None:p.kill();p.wait()
+            (evidence/f"r{rev}-serial.log").write_bytes(serial.read_bytes())
             print(serial.read_text(errors="replace"))
 with tempfile.TemporaryDirectory() as d:
     base=pathlib.Path(d);disk=base/"workspace.img"
