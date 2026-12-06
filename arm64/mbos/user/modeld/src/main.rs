@@ -95,6 +95,7 @@ struct Conn {
 
 /// Most bytes of appended parts held for all channels together.
 const MAX_DRAFTS: usize = 8 * 1024 * 1024;
+const MAX_PRINCIPAL_DRAFTS: usize = 2 * MAX_TEXT;
 
 struct Pending {
     who:Who,
@@ -387,6 +388,7 @@ impl Service {
         req: Request,
         draft: &mut alloc::string::String,
         staged: usize,
+        principal_staged: usize,
     ) -> Result<Reply, Error> {
         // Parts belong to the very next request only.
         let mut parts = core::mem::take(draft);
@@ -397,6 +399,7 @@ impl Service {
         if self.failed {
             return Err(Error::Unavailable);
         }
+        if !self.live(s) { return Err(Error::Denied); }
         let req = match req {
             Request::Append { offset, text } => {
                 if !self.writer(s) {
@@ -407,16 +410,21 @@ impl Service {
                 } else if offset as usize != parts.len() {
                     return Err(Error::Malformed);
                 }
-                let others = staged - parts.capacity();
+                let others = staged.saturating_sub(parts.capacity());
+                let principal_others = principal_staged.saturating_sub(parts.capacity());
                 // Too long a text is the request's fault, as for `Write`; too many held
                 // parts across channels is the service's limit.
                 if parts.len() + text.len() > MAX_TEXT {
                     return Err(Error::Malformed);
                 }
-                if others + parts.len() + text.len() > MAX_DRAFTS {
+                if others + parts.len() + text.len() > MAX_DRAFTS ||
+                    principal_others + parts.len() + text.len() > MAX_PRINCIPAL_DRAFTS {
                     return Err(Error::Exhausted);
                 }
-                parts.reserve_exact(text.len());
+                parts.try_reserve_exact(text.len()).map_err(|_|Error::Exhausted)?;
+                if others + parts.capacity() > MAX_DRAFTS || principal_others + parts.capacity() > MAX_PRINCIPAL_DRAFTS {
+                    return Err(Error::Exhausted);
+                }
                 parts.push_str(&text);
                 let len = parts.len() as u32;
                 *draft = parts;
@@ -444,8 +452,8 @@ impl Service {
                 if s.governance!=1 || !self.live(s) {return Err(Error::Denied);}
                 if !mbos_model::store::valid_name(&reason) {return Err(Error::Malformed);}
                 // One pending proposal per principal, at most 16 globally.
-                self.pending.retain(|_,p|p.who.session.principal!=s.session.principal);
-                if self.pending.len()>=16 {return Err(Error::Exhausted);}
+                let head=self.head;
+                self.pending.retain(|_,p|p.head==head);
                 let rec=Record{principal:s.session.principal,change:Change::Revise{id,base,text,restored_from:0}};
                 let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
                     s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
@@ -458,6 +466,8 @@ impl Service {
                 self.next_proposal=proposal.checked_add(1).ok_or(Error::Exhausted)?;
                 let pending=Pending{who:s,rec,reason,review,digest,head:self.head};
                 let reply=Self::proposal_reply(proposal,&pending)?;
+                if self.pending.len()>=16 && !self.pending.values().any(|p|p.who.session.principal==s.session.principal) {return Err(Error::Exhausted);}
+                self.pending.retain(|_,p|p.who.session.principal!=s.session.principal);
                 self.pending.insert(proposal,pending);
                 Ok(reply)
             }
@@ -465,6 +475,8 @@ impl Service {
                 if s.governance!=2 || !self.live(s) {return Err(Error::Denied);}
                 let p=self.pending.get(&proposal).ok_or(Error::NotFound)?;
                 if p.who.session.principal==s.session.principal {return Err(Error::Denied);}
+                if p.head!=self.head {return Err(Error::Conflict);}
+                if !self.live(p.who) {return Err(Error::Denied);}
                 Self::proposal_reply(proposal,p)
             }
             Request::ApproveProposal { proposal,digest } => {
@@ -632,13 +644,15 @@ impl Service {
             }
             Request::Restore { id, base, rev } => {
                 let current = self.current(s, id)?;
-                let text = self
-                    .store
-                    .get(id)
-                    .and_then(|o| o.at(rev))
-                    .ok_or(Error::NotFound)?
-                    .text
-                    .clone();
+                let object=self.store.get(id).ok_or(Error::NotFound)?;
+                let source=object.at(rev).ok_or(Error::NotFound)?;
+                if s.object.is_some() &&
+                    (source.properties!=object.latest().properties ||
+                    source.binding!=object.latest().binding ||
+                    source.schema!=object.latest().schema) {
+                    return Err(Error::Denied);
+                }
+                let text=source.text.clone();
                 self.write_check(
                     s,
                     Edit {
@@ -862,7 +876,7 @@ fn main() {
                 if let Some((seq,scope)) = delegation
                     && hs.is_empty()
                 {
-                    conns[i].draft.clear();
+                    conns[i].draft = Default::default();
                     let reply = delegate(&svc, who, scope, &mut conns);
                     let (bytes, mut out) = match reply {
                         Ok(h) => (Reply::Session.encode(seq), alloc::vec![h]),
@@ -874,20 +888,21 @@ fn main() {
                     continue;
                 }
                 let staged = conns.iter().map(|c| c.draft.capacity()).sum();
+                let principal_staged=conns.iter().filter(|c|c.who.session.principal==who.session.principal).map(|c|c.draft.capacity()).sum();
                 let draft = &mut conns[i].draft;
                 let (seq, reply, changed) = match Request::decode(&buf) {
                     // A client never sends handles; any it does are closed with `hs`.
-                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req, draft, staged) {
+                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req, draft, staged, principal_staged) {
                         Ok(r @ Reply::Committed { id, rev }) => (seq, r, Some((id, rev))),
                         Ok(r) => (seq, r, None),
                         Err(e) => (seq, Reply::Failed(e), None),
                     },
                     Ok((seq, _)) => {
-                        draft.clear();
+                        *draft = Default::default();
                         (seq, Reply::Failed(Error::Malformed), None)
                     }
                     Err(_) => {
-                        draft.clear();
+                        *draft = Default::default();
                         (0, Reply::Failed(Error::Malformed), None)
                     }
                 };

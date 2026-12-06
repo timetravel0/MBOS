@@ -73,3 +73,11 @@ principal and policy generation; reject stale approval. Never reveal hidden
 vertices through trace or impact. Never treat pinned edges as live updates.
 See docs/MODEL_ENGINE_CONTRACT.md for acceptance requirements; ROADMAP records
 verified evidence only. Do not claim traceability from revision history alone.
+
+## Stabilization freeze (owner decision)
+
+Do not expand functionality (including Model Inspector, new semantic operations,
+AI integrations or transactions) until current behavior is consolidated. Fix
+integrity, authorization, recovery, resource bounds and regression defects first.
+Require full green native/host CI and independent review of trust boundaries;
+record residual risks explicitly. Never confuse a mitigation with full closure.

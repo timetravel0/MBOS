@@ -218,6 +218,15 @@ pub fn valid_name(name: &str) -> bool {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Store {
     pub objects: BTreeMap<u64, Object>,
+    projected_bytes: usize,
+}
+
+// Conservative payload budget; fixed per-revision allowance covers typical metadata,
+// not a precise allocator measurement. Prevent tiny records amplifying large text clones.
+const MAX_PROJECTED_BYTES:usize=96*1024*1024;
+fn revision_cost(text:usize, properties:&Properties, schema:Option<&Schema>)->usize {
+    512+text+properties.iter().map(|(key,v)| 128+key.len()+match v {semantic::Value::Text(s)=>s.len(),_=>0}).sum::<usize>()+
+        schema.map_or(0,|s|s.keys().map(|k|128+k.len()).sum::<usize>())
 }
 
 impl Store {
@@ -294,12 +303,40 @@ impl Store {
                 }
             }
         }
+        let cost=self.cost(&rec.change)?;
+        if self.projected_bytes.checked_add(cost).is_none_or(|n|n>MAX_PROJECTED_BYTES) {
+            return Err(Error::Exhausted);
+        }
         Ok(())
+    }
+
+    fn cost(&self,change:&Change)->Result<usize,Error> {
+        let cost=match change {
+            Change::Create{text,..}=>512+MAX_NAME*2+text.len(),
+            Change::Set{..}=>0, // bounded replacement of name/collection, charged at creation
+            Change::Revise{id,text,restored_from,..}=>{
+                let o=self.get(*id).ok_or(Error::NotFound)?;
+                let rev=if *restored_from==0 {o.latest()} else {o.at(*restored_from).ok_or(Error::NotFound)?};
+                revision_cost(text.len(),&rev.properties,rev.schema.as_ref())
+            }
+            Change::ApprovedText{id,text,..}=>{
+                let rev=self.get(*id).ok_or(Error::NotFound)?.latest();
+                revision_cost(text.len(),&rev.properties,rev.schema.as_ref())+MAX_NAME+64
+            }
+            Change::Properties{id,properties,..}|Change::BindSchema{id,properties,..}=>{
+                revision_cost(self.get(*id).ok_or(Error::NotFound)?.latest().text.len(),properties,None)
+            }
+            Change::DefineSchema{id,schema,..}=>{
+                revision_cost(self.get(*id).ok_or(Error::NotFound)?.latest().text.len(),&Properties::new(),Some(schema))
+            }
+        };
+        Ok(cost)
     }
 
     /// Checks and applies `rec`; returns the object and its new revision.
     pub fn apply(&mut self, rec: Record) -> Result<(u64, u64), Error> {
         self.check(&rec)?;
+        self.projected_bytes+=self.cost(&rec.change)?;
         let principal = rec.principal;
         Ok(match rec.change {
             Change::Create { id, name, text } => {
@@ -491,6 +528,19 @@ mod tests {
         let o = s.get(1).unwrap();
         assert!(o.matches("meet") && o.matches("MINUTES") && o.matches(""));
         assert!(!o.matches("caffè"), "only the current revision is searched");
+    }
+
+    #[test]
+    fn projection_budget_rejects_before_mutation() {
+        let mut s=Store::default();
+        s.apply(create(1,"large","text")).unwrap();
+        s.projected_bytes=MAX_PROJECTED_BYTES-1;
+        let before=s.get(1).unwrap().clone();
+        let rec=Record{principal:2,change:Change::Properties{id:1,base:1,properties:Properties::new()}};
+        assert_eq!(s.check(&rec),Err(Error::Exhausted));
+        assert_eq!(s.apply(rec),Err(Error::Exhausted));
+        assert_eq!(s.get(1),Some(&before));
+        assert_eq!(s.projected_bytes,MAX_PROJECTED_BYTES-1);
     }
 
     #[test]

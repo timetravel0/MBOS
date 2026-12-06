@@ -171,3 +171,5 @@ Open findings, accepted for this slice and tracked for the next:
 - Not protected, as for the secret store: the disk image on the host (no encryption at
   rest), old copy-on-write blocks, and a kernel without this patch booted on the disk.
   The hash chain detects partial tampering, not a full rewrite with recomputed digests.
+
+Stabilization H1: staged text is now subject to an additional 2 MiB per-principal retained capacity cap; malformed messages release capacity. Revision projection has a conservative 96 MiB payload budget to stop small semantic records cloning huge texts until OOM; this is not an exact heap bound and may refuse older oversized journals. Scoped restore cannot modify semantic properties or schema binding. These changes mitigate specific risks; reply queues, atomic restore and durable policy remain open. See ROADMAP for acceptance evidence.

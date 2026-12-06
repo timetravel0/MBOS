@@ -665,7 +665,9 @@ fn governance(t:&mut T,ctl:&Control) {
     let Ok((id,1))=a.create("Governed note","before") else {t.check(false,"governed object created");return;};
     let ask=|c:&mut Client,base|c.call(&Request::ProposeText{id,base,text:"after".into(),reason:"reviewed change".into()});
     let Ok(Reply::Proposal{proposal,digest,..})=ask(&mut proposer,1) else {t.check(false,"proposal prepared");return;};
-    t.check(denied(&proposer.call(&Request::Write{id,base:1,text:"bypass".into()})) &&
+    t.check(ask(&mut proposer,0)==Err(Failure::Service(E::Conflict)) &&
+        matches!(approver.call(&Request::ReviewProposal{proposal}),Ok(Reply::Proposal{..})) &&
+        denied(&proposer.call(&Request::Write{id,base:1,text:"bypass".into()})) &&
         denied(&self_approver.call(&Request::ApproveProposal{proposal,digest})) &&
         denied(&a.call(&Request::ApproveProposal{proposal,digest})) &&
         denied(&proposer.call(&Request::ApproveProposal{proposal,digest})) &&
@@ -709,7 +711,8 @@ fn semantic_graph(t:&mut T,ctl:&Control) {
     let mut scoped=Client::from_handle(a.delegate_object(dependent,true).unwrap());
     t.check(scoped.properties(dependent,0)==Err(Failure::Service(E::Denied)) &&
         scoped.write_properties(dependent,2,Properties::new())==Err(Failure::Service(E::Denied)) &&
-        scoped.trace(Reference{id:dependent,revision:0},false)==Ok(Vec::new()),
+        scoped.trace(Reference{id:dependent,revision:0},false)==Ok(Vec::new()) &&
+        denied(&scoped.call(&Request::Restore{id:dependent,base:2,rev:1})),
         "restricted channel cannot read hidden references or erase them");
     t.check(a.preview_text(target,1,"new").is_ok_and(|(_,v)|v==alloc::vec![Impact{id:dependent,distance:1}]) &&
         a.write(target,1,"new")==Ok(2),
