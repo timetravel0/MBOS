@@ -70,6 +70,13 @@ impl Control {
         client.into_handle().duplicate(CLIENT_RIGHTS)
     }
 
+    /// Trusted control channel only. Neither role has direct write access.
+    pub fn bind_governance(&self,principal:u32,approve:bool)->Result<Handle> {
+        let (client,server)=Channel::create()?;
+        self.0.write(&Ctl::BindGovernance{principal,approve}.encode(),&mut alloc::vec![server.into_handle()])?;
+        client.into_handle().duplicate(CLIENT_RIGHTS)
+    }
+
     pub fn revoke(&self, principal: u32) -> Result<()> {
         self.0
             .write(&Ctl::Revoke { principal }.encode(), &mut Vec::new())

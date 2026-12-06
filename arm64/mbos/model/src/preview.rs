@@ -18,7 +18,7 @@ pub struct Preview {
 fn target(change: &Change) -> u64 {
     match change {
         Change::Create{id,..}|Change::Revise{id,..}|Change::Set{id,..}|
-        Change::Properties{id,..}|Change::DefineSchema{id,..}|Change::BindSchema{id,..} => *id,
+        Change::Properties{id,..}|Change::DefineSchema{id,..}|Change::BindSchema{id,..}|Change::ApprovedText{id,..} => *id,
     }
 }
 

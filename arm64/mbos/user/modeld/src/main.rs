@@ -82,6 +82,8 @@ struct Who {
     backup: bool,
     /// None only for launcher-bound or unrestricted legacy delegated channels.
     object: Option<u64>,
+    // 0 normal, 1 propose-only, 2 approve-only; never delegated.
+    governance:u8,
 }
 
 struct Conn {
@@ -94,7 +96,17 @@ struct Conn {
 /// Most bytes of appended parts held for all channels together.
 const MAX_DRAFTS: usize = 8 * 1024 * 1024;
 
+struct Pending {
+    who:Who,
+    rec:Record,
+    reason:alloc::string::String,
+    review:mbos_model::preview::Preview,
+    digest:Digest,
+    head:Digest,
+}
 struct Service {
+    pending:BTreeMap<u64,Pending>,
+    next_proposal:u64,
     file: File,
     store: Store,
     head: Digest,
@@ -110,6 +122,7 @@ struct Service {
 impl Service {
     fn open(file: File) -> Service {
         let mut s = Service {
+            pending:BTreeMap::new(),next_proposal:1,
             file,
             store: Store::default(),
             head: [0; 32],
@@ -332,6 +345,7 @@ impl Service {
 
     fn commit(&mut self, rec: Record) -> Result<(u64, u64), Error> {
         self.store.check(&rec)?;
+        if let Change::ApprovedText{baseline,..}=&rec.change { if *baseline!=self.head {return Err(Error::Conflict);} }
         let (bytes, head) = journal::frame(&self.head, &rec);
         if !journal_room(self.end, bytes.len()) {
             println!("modeld: the journal is full ({} bytes); refused", self.end);
@@ -426,6 +440,48 @@ impl Service {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
             Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } => Err(Error::Malformed),
+            Request::ProposeText { id,base,text,reason } => {
+                if s.governance!=1 || !self.live(s) {return Err(Error::Denied);}
+                if !mbos_model::store::valid_name(&reason) {return Err(Error::Malformed);}
+                // One pending proposal per principal, at most 16 globally.
+                self.pending.retain(|_,p|p.who.session.principal!=s.session.principal);
+                if self.pending.len()>=16 {return Err(Error::Exhausted);}
+                let rec=Record{principal:s.session.principal,change:Change::Revise{id,base,text,restored_from:0}};
+                let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
+                    s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
+                    |id|self.may(s,id,Operation::Read))?;
+                if review.impact.len()>MAX_ENTRIES {return Err(Error::Exhausted);}
+                let mut bytes=rec.encode();
+                bytes.extend_from_slice(reason.as_bytes());
+                let digest=journal::digest(&self.head,&bytes);
+                let proposal=self.next_proposal;
+                self.next_proposal=proposal.checked_add(1).ok_or(Error::Exhausted)?;
+                let pending=Pending{who:s,rec,reason,review,digest,head:self.head};
+                let reply=Self::proposal_reply(proposal,&pending)?;
+                self.pending.insert(proposal,pending);
+                Ok(reply)
+            }
+            Request::ReviewProposal { proposal } => {
+                if s.governance!=2 || !self.live(s) {return Err(Error::Denied);}
+                let p=self.pending.get(&proposal).ok_or(Error::NotFound)?;
+                if p.who.session.principal==s.session.principal {return Err(Error::Denied);}
+                Self::proposal_reply(proposal,p)
+            }
+            Request::ApproveProposal { proposal,digest } => {
+                if s.governance!=2 || !self.live(s) {return Err(Error::Denied);}
+                let p=self.pending.get(&proposal).ok_or(Error::NotFound)?;
+                if p.who.session.principal==s.session.principal {return Err(Error::Denied);}
+                if p.digest!=digest {return Err(Error::Conflict);}
+                let p=self.pending.remove(&proposal).ok_or(Error::NotFound)?;
+                if !self.live(p.who) {return Err(Error::Denied);}
+                mbos_model::preview::recheck(&p.review,&self.store,self.head,p.who.session.generation,
+                    p.who.session.principal,&p.rec,|id|self.may(p.who,id,Operation::Read),
+                    |id|self.may(p.who,id,Operation::Read))?;
+                let Change::Revise{id,base,text,..}=p.rec.change else {return Err(Error::Malformed);};
+                let (id,rev)=self.commit(Record{principal:p.rec.principal,
+                    change:Change::ApprovedText{id,base,text,approver:s.session.principal,reason:p.reason,baseline:p.head}})?;
+                Ok(Reply::Committed{id,rev})
+            }
             Request::ReadProperties { id, rev } => {
                 if !self.may(s,id,Operation::Read) { return Err(Error::Denied); }
                 let (rev,value)=mbos_model::semantic::resolve(&self.store,
@@ -638,6 +694,12 @@ impl Service {
             .ok_or(Error::NotFound)
     }
 
+    fn proposal_reply(proposal:u64,p:&Pending)->Result<Reply,Error> {
+        let Change::Revise{id,base,text,..}=&p.rec.change else {return Err(Error::Malformed);};
+        Ok(Reply::Proposal{proposal,id:*id,base:*base,principal:p.rec.principal,text:text.clone(),
+            reason:p.reason.clone(),digest:p.digest,impact:p.review.impact.clone()})
+    }
+
     fn control(&mut self, c: Control, handles: &mut Vec<Handle>, conns: &mut Vec<Conn>) {
         match c {
             Control::Bind {
@@ -668,11 +730,23 @@ impl Service {
                         write,
                         backup,
                         object: None,
+                        governance:0,
                     },
                     draft: Default::default(),
                 });
             }
+            Control::BindGovernance { principal,approve } => {
+                let Some(h)=handles.pop() else {return;};
+                if !h.info().is_ok_and(|i|i.obj_type==obj::CHANNEL && i.rights&SERVED==SERVED) ||
+                    room(conns,principal).is_err() {return;}
+                let g=self.grants.entry(principal).or_insert(Grants{live:false,generation:1});
+                g.live=true;
+                conns.push(Conn{ch:Channel::from_handle(h),who:Who{
+                    session:Session{principal,generation:g.generation},write:false,backup:false,
+                    object:None,governance:if approve {2}else{1}},draft:Default::default()});
+            }
             Control::Revoke { principal } => {
+                self.pending.retain(|_,p|p.who.session.principal!=principal);
                 if let Some(g) = self.grants.get_mut(&principal) {
                     g.live = false;
                     g.generation += 1;
@@ -708,6 +782,7 @@ fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut 
         return Err(Error::Denied);
     }
     if svc.failed { return Err(Error::Unavailable); }
+    if who.governance!=0 {return Err(Error::Denied);}
     if let Some((id, write)) = scope {
         if !svc.may(who,id,Operation::Read) || (write && !svc.may(who,id,Operation::Write)) {
             return Err(Error::Denied);

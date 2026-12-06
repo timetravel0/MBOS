@@ -57,6 +57,9 @@ pub enum Request {
     List,
     Trace { reference: Reference, incoming: bool },
     Impact { id: u64 },
+    ProposeText { id:u64, base:u64, text:String, reason:String },
+    ReviewProposal { proposal:u64 },
+    ApproveProposal { proposal:u64, digest:[u8;32] },
     ReadProperties { id: u64, rev: u64 },
     WriteProperties { id: u64, base: u64, properties: Properties },
     /// Attenuate a delegated channel to one existing object, optionally read-only.
@@ -148,6 +151,7 @@ pub struct RevInfo {
 pub enum Reply {
     Listing(Vec<Entry>),
     Trace(Vec<Edge>),
+    Proposal { proposal:u64, id:u64, base:u64, principal:u32, text:String, reason:String, digest:[u8;32], impact:Vec<Impact> },
     Properties { rev: u64, properties: Properties, binding: Option<Reference> },
     Impact(Vec<Impact>),
     Preview { head: [u8; 32], impact: Vec<Impact> },
@@ -212,6 +216,9 @@ impl Request {
             Request::List => w.u8(1),
             Request::Trace { reference, incoming } => w.u8(14).u64(reference.id).u64(reference.revision).u8(*incoming as u8),
             Request::Impact { id } => w.u8(15).u64(*id),
+            Request::ProposeText { id,base,text,reason } => w.u8(20).u64(*id).u64(*base).str(text).str(reason),
+            Request::ReviewProposal { proposal } => w.u8(21).u64(*proposal),
+            Request::ApproveProposal { proposal,digest } => w.u8(22).u64(*proposal).bytes(digest),
             Request::ReadProperties { id, rev } => w.u8(18).u64(*id).u64(*rev),
             Request::WriteProperties { id, base, properties } => {
                 w.u8(19).u64(*id).u64(*base);
@@ -247,6 +254,9 @@ impl Request {
             1 => Request::List,
             14 => Request::Trace { reference: Reference { id: r.u64()?, revision: r.u64()? }, incoming: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
             15 => Request::Impact { id: r.u64()? },
+            20 => Request::ProposeText { id:r.u64()?,base:r.u64()?,text:r.str(CHUNK)?,reason:r.str(MAX_NAME)? },
+            21 => Request::ReviewProposal { proposal:r.u64()? },
+            22 => Request::ApproveProposal { proposal:r.u64()?,digest:r.bytes(32)?.try_into().map_err(|_|Error::Malformed)? },
             18 => Request::ReadProperties { id:r.u64()?,rev:r.u64()? },
             19 => Request::WriteProperties { id:r.u64()?,base:r.u64()?,properties:semantic::decode(&mut r)? },
             16 => Request::PreviewText { id: r.u64()?, base: r.u64()?, text: r.str(CHUNK)? },
@@ -321,6 +331,10 @@ impl Reply {
         let mut w = Writer::default();
         w.u32(seq);
         match self {
+            Reply::Proposal { proposal,id,base,principal,text,reason,digest,impact } => {
+                w.u8(16).u64(*proposal).u64(*id).u64(*base).u32(*principal).str(text).str(reason).bytes(digest);
+                encode_impact(&mut w,impact);
+            }
             Reply::Trace(edges) => {
                 w.u8(12).u32(edges.len() as u32);
                 for e in edges {
@@ -504,6 +518,9 @@ impl Reply {
                 };
                 Reply::Properties { rev, binding, properties:semantic::decode(&mut r)? }
             }
+            16 => Reply::Proposal { proposal:r.u64()?,id:r.u64()?,base:r.u64()?,principal:r.u32()?,
+                text:r.str(CHUNK)?,reason:r.str(MAX_NAME)?,digest:r.bytes(32)?.try_into().map_err(|_|Error::Malformed)?,
+                impact:decode_impact(&mut r)? },
             13 => Reply::Impact(decode_impact(&mut r)?),
             14 => Reply::Preview { head: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?, impact: decode_impact(&mut r)? },
             _ => return Err(Error::Malformed),
@@ -526,6 +543,8 @@ pub enum Control {
     },
     /// Ends the principal's access: its sessions fail on their next request.
     Revoke { principal: u32 },
+    /// Trusted launcher only: proposal-only or approval-only channel.
+    BindGovernance { principal:u32, approve:bool },
 }
 
 impl Control {
@@ -541,6 +560,7 @@ impl Control {
                 .u32(*principal)
                 .u8(*write as u8 | (*backup as u8) << 1),
             Control::Revoke { principal } => w.u8(2).u32(*principal),
+            Control::BindGovernance { principal,approve } => w.u8(3).u32(*principal).u8(*approve as u8),
         };
         w.0
     }
@@ -563,6 +583,7 @@ impl Control {
                     backup,
                 }
             }
+            3 => Control::BindGovernance { principal:r.u32()?,approve:match r.u8()? {0=>false,1=>true,_=>return Err(Error::Malformed)} },
             2 => Control::Revoke {
                 principal: r.u32()?,
             },
@@ -575,6 +596,7 @@ impl Control {
                 principal: 0 | crate::SYSTEM,
                 ..
             }
+            | Control::BindGovernance { principal:0 | crate::SYSTEM,.. }
             | Control::Revoke { principal: 0 } => Err(Error::Malformed),
             c => Ok(c),
         }

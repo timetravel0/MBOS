@@ -128,6 +128,9 @@ fn replay_until(bytes: &[u8], baseline: Option<&Digest>) -> Result<Replay, Corru
             return Err(corrupt(Error::Malformed));
         }
         let rec = Record::decode(body).map_err(corrupt)?;
+        if let crate::store::Change::ApprovedText{baseline,..}=&rec.change {
+            if *baseline!=r.head { return Err(corrupt(Error::Conflict)); }
+        }
         r.store.apply(rec).map_err(corrupt)?;
         r.head = rest[8..HEADER].try_into().unwrap();
         off += end;

@@ -37,6 +37,7 @@ pub enum Change {
     Properties { id: u64, base: u64, properties: Properties },
     DefineSchema { id: u64, base: u64, schema: Schema },
     BindSchema { id: u64, base: u64, binding: Reference, properties: Properties },
+    ApprovedText { id:u64, base:u64, text:String, approver:u32, reason:String, baseline:[u8;32] },
 }
 
 /// An object attribute other than its text.
@@ -86,6 +87,7 @@ const SET: u8 = 3;
 const PROPERTIES: u8 = 4;
 const DEFINE_SCHEMA: u8 = 5;
 const BIND_SCHEMA: u8 = 6;
+const APPROVED_TEXT:u8=7;
 
 impl Record {
     pub fn encode(&self) -> Vec<u8> {
@@ -104,6 +106,8 @@ impl Record {
                 .u64(*base)
                 .u64(*restored_from)
                 .str(text),
+            Change::ApprovedText { id,base,text,approver,reason,baseline } =>
+                w.u8(APPROVED_TEXT).u64(*id).u64(*base).str(text).u32(*approver).str(reason).bytes(baseline),
             Change::DefineSchema { id, base, schema } => {
                 w.u8(DEFINE_SCHEMA).u64(*id).u64(*base);
                 schema::encode(schema, &mut w);
@@ -146,6 +150,7 @@ impl Record {
                     text: r.str(MAX_TEXT)?,
                 }
             }
+            APPROVED_TEXT => Change::ApprovedText { id:r.u64()?,base:r.u64()?,text:r.str(crate::proto::CHUNK)?,approver:r.u32()?,reason:r.str(MAX_NAME)?,baseline:r.bytes(32)?.try_into().map_err(|_|Error::Malformed)? },
             DEFINE_SCHEMA => Change::DefineSchema { id: r.u64()?, base: r.u64()?, schema: schema::decode(&mut r)? },
             BIND_SCHEMA => Change::BindSchema { id: r.u64()?, base: r.u64()?, binding: Reference { id: r.u64()?, revision: r.u64()? }, properties: semantic::decode(&mut r)? },
             PROPERTIES => Change::Properties { id: r.u64()?, base: r.u64()?, properties: semantic::decode(&mut r)? },
@@ -161,8 +166,12 @@ impl Record {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval { pub approver:u32, pub reason:String, pub baseline:[u8;32] }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Revision {
     pub principal: u32,
+    pub approval: Option<Approval>,
     pub restored_from: u64,
     pub text: String,
     pub properties: Properties,
@@ -249,6 +258,12 @@ impl Store {
                     return Err(Error::Malformed);
                 }
             }
+            Change::ApprovedText { id,base,text,approver,reason,.. } => {
+                if *approver==0 || *approver==crate::SYSTEM || *approver==rec.principal ||
+                    !valid_name(reason) || text.len()>crate::proto::CHUNK { return Err(Error::Malformed); }
+                let o=self.get(*id).ok_or(Error::NotFound)?;
+                if *base!=o.revision() { return Err(Error::Conflict); }
+            }
             Change::Properties { id, base, properties } => {
                 let o = self.get(*id).ok_or(Error::NotFound)?;
                 if *base != o.revision() { return Err(Error::Conflict); }
@@ -290,6 +305,7 @@ impl Store {
             Change::Create { id, name, text } => {
                 let revisions = alloc::vec![Revision {
                     principal,
+                    approval:None,
                     restored_from: 0,
                     text,
                     properties: Properties::new(),
@@ -315,27 +331,35 @@ impl Store {
             } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let source = if restored_from == 0 { o.latest() } else { o.at(restored_from).ok_or(Error::NotFound)? };
-                let revision = Revision { principal, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding };
+                let revision = Revision { principal, approval:None, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding };
                 o.revisions.push(revision);
                 (id, o.revision())
+            }
+            Change::ApprovedText { id,text,approver,reason,baseline,.. } => {
+                let o=self.objects.get_mut(&id).ok_or(Error::NotFound)?;
+                let old=o.latest();
+                let revision=Revision {principal,approval:Some(Approval{approver,reason,baseline}),restored_from:0,
+                    text,properties:old.properties.clone(),schema:old.schema.clone(),binding:old.binding};
+                o.revisions.push(revision);
+                (id,o.revision())
             }
             Change::Properties { id, properties, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
                 let binding = o.latest().binding;
-                o.revisions.push(Revision { principal, restored_from: 0, text, properties, schema: None, binding });
+                o.revisions.push(Revision { principal, approval:None, restored_from: 0, text, properties, schema: None, binding });
                 (id, o.revision())
             }
             Change::DefineSchema { id, schema, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
-                o.revisions.push(Revision { principal, restored_from: 0, text, properties: Properties::new(), schema: Some(schema), binding: None });
+                o.revisions.push(Revision { principal, approval:None, restored_from: 0, text, properties: Properties::new(), schema: Some(schema), binding: None });
                 (id, o.revision())
             }
             Change::BindSchema { id, binding, properties, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
-                o.revisions.push(Revision { principal, restored_from: 0, text, properties, schema: None, binding: Some(binding) });
+                o.revisions.push(Revision { principal, approval:None, restored_from: 0, text, properties, schema: None, binding: Some(binding) });
                 (id, o.revision())
             }
             Change::Set { id, field } => {

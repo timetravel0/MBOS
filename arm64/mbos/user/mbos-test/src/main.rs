@@ -652,8 +652,40 @@ fn first(t: &mut T, ctl: &Control) {
     malformed(t, ctl.bind(USER, true).unwrap());
     // Real graph across native client channels, persisted before backup/restart.
     semantic_graph(t,ctl);
+    governance(t,ctl);
     // Last: a restore stops the service, so every channel above closes.
     backups(t, ctl);
+}
+
+fn governance(t:&mut T,ctl:&Control) {
+    let mut a=Client::from_handle(ctl.bind(USER,true).unwrap());
+    let mut proposer=Client::from_handle(ctl.bind_governance(3001,false).unwrap());
+    let mut approver=Client::from_handle(ctl.bind_governance(3002,true).unwrap());
+    let mut self_approver=Client::from_handle(ctl.bind_governance(3001,true).unwrap());
+    let Ok((id,1))=a.create("Governed note","before") else {t.check(false,"governed object created");return;};
+    let ask=|c:&mut Client,base|c.call(&Request::ProposeText{id,base,text:"after".into(),reason:"reviewed change".into()});
+    let Ok(Reply::Proposal{proposal,digest,..})=ask(&mut proposer,1) else {t.check(false,"proposal prepared");return;};
+    t.check(denied(&proposer.call(&Request::Write{id,base:1,text:"bypass".into()})) &&
+        denied(&self_approver.call(&Request::ApproveProposal{proposal,digest})) &&
+        denied(&a.call(&Request::ApproveProposal{proposal,digest})) &&
+        denied(&proposer.call(&Request::ApproveProposal{proposal,digest})) &&
+        doc(&mut a,id,0)==Some((1,"before".into())),
+        "proposal-only authority and independent approval");
+    t.check(a.write(id,1,"concurrent")==Ok(2) &&
+        approver.call(&Request::ApproveProposal{proposal,digest})==Err(Failure::Service(E::Conflict)),
+        "stale governed proposal rejected");
+    let Ok(Reply::Proposal{proposal,digest,..})=ask(&mut proposer,2) else {t.check(false,"new proposal prepared");return;};
+    t.check(matches!(approver.call(&Request::ReviewProposal{proposal}),Ok(Reply::Proposal{principal:3001,..})) &&
+        approver.call(&Request::ApproveProposal{proposal,digest:[0;32]})==Err(Failure::Service(E::Conflict)) &&
+        approver.call(&Request::ApproveProposal{proposal,digest})==Ok(Reply::Committed{id,rev:3}) &&
+        approver.call(&Request::ApproveProposal{proposal,digest})==Err(Failure::Service(E::NotFound)),
+        "exact candidate independently approved and consumed once");
+    t.check(doc(&mut a,id,0)==Some((3,"after".into())), "approved text committed");
+    let mut backup=Client::from_handle(ctl.bind_backup(USER).unwrap());
+    t.check(backup.backup().ok().and_then(|b|journal::replay(&b).ok()).is_some_and(|r|
+        r.store.get(id).is_some_and(|o|o.latest().principal==3001 &&
+            o.latest().approval.as_ref().is_some_and(|a|a.approver==3002&&a.reason=="reviewed change"))),
+        "approval and change share a single durable record");
 }
 
 fn semantic_graph(t:&mut T,ctl:&Control) {
