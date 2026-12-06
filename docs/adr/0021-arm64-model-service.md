@@ -117,10 +117,17 @@ failed is reported as "outcome unknown" and the service refuses further requests
 
 Open findings, accepted for this slice and tracked for the next:
 
-- Replies are charged to modeld's 4 MiB channel budget. A granted app that sends requests
-  without reading the replies can exhaust it, and replies to other clients then fail
-  (their channels are closed). Per-connection flow control needs a queue-depth signal or a
-  per-reply credit in the protocol.
+- H3 adds a 64 KiB kernel-accounted unread-byte cap per recipient endpoint, including
+  transferred handles, alongside the existing 64-message queue cap and 4 MiB process
+  aggregate cap. A full endpoint loses `WRITABLE`, receives `SHOULD_WAIT`, and regains
+  writability as its queue drains; queued charges release on dequeue or destruction.
+  Oversized single messages receive `LIMIT`. With modeld's existing 16-connection
+  per-principal limit, one principal can retain at most 1 MiB across its channels.
+  Local QEMU acceptance confirms one non-reading client was disconnected after 73
+  requests while a second principal's List completed in 3,593 μs. This is one TCG
+  observation, not a comparative benchmark. Same-principal multi-connection flood,
+  notification stress, revocation with queued replies, full CI and independent review
+  remain open; this mitigation is not yet H3 closure.
 - Documents hold at most 1 MiB of text (decision 10); larger files are refused at import.
   The 32 KiB limit of the first slice was the first one met in real use (a 40 KB thesis
   chapter). A granted app can hold up to 1 MiB of parts per channel, 8 MiB in all.

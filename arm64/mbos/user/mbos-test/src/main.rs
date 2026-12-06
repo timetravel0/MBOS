@@ -33,6 +33,7 @@ use mbos_client::model::{Error as E, MAX_JOURNAL, MAX_TEXT, journal};
 use mbos_client::{Client, Control, Failure};
 use vibe_rt::abi::rights;
 use vibe_rt::channel::Channel;
+use vibe_rt::handle::AsHandle;
 use vibe_rt::process::{self, Command};
 use vibe_rt::time::{Duration, Instant};
 use vibe_rt::{fs, println};
@@ -666,6 +667,47 @@ fn first(t: &mut T, ctl: &Control) {
         "another principal is still served at the quota",
     );
     drop(extra);
+
+    // A channel that never reads replies must exhaust only its own kernel-accounted
+    // recipient budget; the service closes it and keeps serving another principal.
+    let stalled = Channel::from_handle(ctl.bind(QUOTA, false).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut sent = 0usize;
+    let mut disconnected = false;
+    'flood: for seq in 1..4096u32 {
+        let bytes = Request::List.encode(seq);
+        loop {
+            match stalled.write(&bytes, &mut Vec::new()) {
+                Ok(()) => { sent += 1; break; }
+                Err(e) if e == vibe_rt::Error::SHOULD_WAIT => {
+                    match stalled.as_handle().wait(
+                        vibe_rt::abi::signals::WRITABLE | vibe_rt::abi::signals::PEER_CLOSED,
+                        Some(deadline),
+                    ) {
+                        Ok(s) if s & vibe_rt::abi::signals::PEER_CLOSED != 0 => {
+                            disconnected = true;
+                            break 'flood;
+                        }
+                        Ok(_) => continue,
+                        Err(_) => break 'flood,
+                    }
+                }
+                Err(e) if e == vibe_rt::Error::PEER_CLOSED => {
+                    disconnected = true;
+                    break 'flood;
+                }
+                Err(_) => break 'flood,
+            }
+        }
+    }
+    let latency_start = Instant::now();
+    let responsive = matches!(y.call(&Request::List), Ok(Reply::Listing(_)));
+    let latency_us = latency_start.elapsed().as_micros();
+    println!("MBOS H3 responsive-client latency: {} us after {} stalled requests", latency_us, sent);
+    t.check(
+        sent > 0 && disconnected && responsive && latency_us < 1_000_000,
+        "a non-reading client is disconnected at its endpoint budget; another principal remains responsive",
+    );
 
     malformed(t, ctl.bind(USER, true).unwrap());
     // Real graph across native client channels, persisted before backup/restart.
