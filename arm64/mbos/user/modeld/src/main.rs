@@ -106,7 +106,7 @@ struct Pending {
     head:Digest,
 }
 struct Service {
-    // Exclusive MODEL_STORE resource, no duplicate/transfer rights.
+    // MODEL_STORE resource moved by init; no duplicate right. TRANSFER is required by spawn.
     resource: Handle,
     pending:BTreeMap<u64,Pending>,
     next_proposal:u64,

@@ -999,7 +999,7 @@ index 00d11ba..ba5ba6d 100644
 +    fn spawn(&mut self, root: &Option<Handle>) -> bool {
 +        let store = root
 +            .as_ref()
-+            .and_then(|r| r.duplicate(rights::MODEL_STORE).ok());
++            .and_then(|r| r.duplicate(rights::TRANSFER | rights::MODEL_STORE).ok());
 +        let (Some(store), Ok(service)) = (store, self.service.duplicate(rights::SAME)) else {
 +            println!("init: cannot hand /bin/modeld its handles");
 +            return false;
