@@ -188,7 +188,7 @@ mod tests {
             (r.records, r.valid, r.torn),
             (4, *ends.last().unwrap() as u64, 0)
         );
-        assert_eq!(r.store.get(1).unwrap().latest().text, "v4");
+        assert_eq!(r.store.get(1).unwrap().latest().text.as_str(), "v4");
         assert_eq!(replay(&[]).unwrap().records, 0);
     }
 

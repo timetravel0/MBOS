@@ -140,8 +140,8 @@ mod tests {
         assert!(o.at(1).unwrap().properties.is_empty());
         assert_eq!(o.at(2).unwrap().properties, refs());
         assert_eq!(o.latest().properties, refs());
-        assert_eq!(resolve(&store, Reference { id: 1, revision: 0 }).unwrap().1.text, "new");
-        assert_eq!(resolve(&store, Reference { id: 1, revision: 1 }).unwrap().1.text, "old");
+        assert_eq!(resolve(&store, Reference { id: 1, revision: 0 }).unwrap().1.text.as_str(), "new");
+        assert_eq!(resolve(&store, Reference { id: 1, revision: 1 }).unwrap().1.text.as_str(), "old");
         assert_eq!(direct_impact(&store, 1).collect::<alloc::vec::Vec<_>>(), alloc::vec![2]);
         store.apply(record(Change::Properties { id: 2, base: 3, properties: Properties::from([
             ("pinned".into(), Value::Reference(Reference { id: 1, revision: 1 })),

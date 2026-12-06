@@ -173,3 +173,5 @@ Open findings, accepted for this slice and tracked for the next:
   The hash chain detects partial tampering, not a full rewrite with recomputed digests.
 
 Stabilization H1: staged text is now subject to an additional 2 MiB per-principal retained capacity cap; malformed messages release capacity. Revision projection has a conservative 96 MiB payload budget to stop small semantic records cloning huge texts until OOM; this is not an exact heap bound and may refuse older oversized journals. Scoped restore cannot modify semantic properties or schema binding. These changes mitigate specific risks; reply queues, atomic restore and durable policy remain open. See ROADMAP for acceptance evidence.
+
+H2a: immutable text allocations are shared across metadata-only revisions in memory; the journal remains unchanged and the projection budget charges new text allocations rather than shared payloads. Properties/schema still clone; the budget remains an estimate. Atomic restore is still open.

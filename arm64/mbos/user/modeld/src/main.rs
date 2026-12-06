@@ -652,7 +652,7 @@ impl Service {
                     source.schema!=object.latest().schema) {
                     return Err(Error::Denied);
                 }
-                let text=source.text.clone();
+                let text=source.text.as_ref().clone();
                 self.write_check(
                     s,
                     Edit {

@@ -125,7 +125,7 @@ mod tests {
         let source=Reference{id:5,revision:0};
         let (rev,value)=resolve_property(&store,source,"ref0", |_|true).unwrap();
         assert_eq!(rev,1);
-        assert_eq!(value.text,"Text 1");
+        assert_eq!(value.text.as_str(), "Text 1");
         assert_eq!(resolve_property(&store,source,"ref0", |id|id!=1),Err(Error::Denied));
         assert_eq!(resolve_property(&store,source,"ref0", |id|id!=5),Err(Error::Denied));
         assert_eq!(resolve_property(&store,Reference{id:2,revision:1},"ref0", |_|true),Err(Error::NotFound));

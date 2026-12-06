@@ -7,6 +7,7 @@
 //! history; a trashed object is only hidden from ordinary views and can be put back.
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
@@ -173,7 +174,7 @@ pub struct Revision {
     pub principal: u32,
     pub approval: Option<Approval>,
     pub restored_from: u64,
-    pub text: String,
+    pub text: Rc<String>,
     pub properties: Properties,
     pub schema: Option<Schema>,
     pub binding: Option<Reference>,
@@ -263,7 +264,7 @@ impl Store {
                 if text.len() > MAX_TEXT || base.checked_add(1).is_none() {
                     return Err(Error::Malformed);
                 }
-                if *restored_from != 0 && o.at(*restored_from).is_none_or(|r| r.text != *text || r.schema.is_some() != o.latest().schema.is_some() || r.binding.map(|b| b.id) != o.latest().binding.map(|b| b.id)) {
+                if *restored_from != 0 && o.at(*restored_from).is_none_or(|r| r.text.as_str() != text.as_str() || r.schema.is_some() != o.latest().schema.is_some() || r.binding.map(|b| b.id) != o.latest().binding.map(|b| b.id)) {
                     return Err(Error::Malformed);
                 }
             }
@@ -317,17 +318,17 @@ impl Store {
             Change::Revise{id,text,restored_from,..}=>{
                 let o=self.get(*id).ok_or(Error::NotFound)?;
                 let rev=if *restored_from==0 {o.latest()} else {o.at(*restored_from).ok_or(Error::NotFound)?};
-                revision_cost(text.len(),&rev.properties,rev.schema.as_ref())
+                revision_cost(if rev.text.as_str()==text.as_str(){0}else{text.len()},&rev.properties,rev.schema.as_ref())
             }
             Change::ApprovedText{id,text,..}=>{
                 let rev=self.get(*id).ok_or(Error::NotFound)?.latest();
-                revision_cost(text.len(),&rev.properties,rev.schema.as_ref())+MAX_NAME+64
+                revision_cost(if rev.text.as_str()==text.as_str(){0}else{text.len()},&rev.properties,rev.schema.as_ref())+MAX_NAME+64
             }
-            Change::Properties{id,properties,..}|Change::BindSchema{id,properties,..}=>{
-                revision_cost(self.get(*id).ok_or(Error::NotFound)?.latest().text.len(),properties,None)
+            Change::Properties{properties,..}|Change::BindSchema{properties,..}=>{
+                revision_cost(0,properties,None)
             }
-            Change::DefineSchema{id,schema,..}=>{
-                revision_cost(self.get(*id).ok_or(Error::NotFound)?.latest().text.len(),&Properties::new(),Some(schema))
+            Change::DefineSchema{schema,..}=>{
+                revision_cost(0,&Properties::new(),Some(schema))
             }
         };
         Ok(cost)
@@ -344,7 +345,7 @@ impl Store {
                     principal,
                     approval:None,
                     restored_from: 0,
-                    text,
+                    text: Rc::new(text),
                     properties: Properties::new(),
                     schema: None,
                     binding: None,
@@ -368,6 +369,7 @@ impl Store {
             } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let source = if restored_from == 0 { o.latest() } else { o.at(restored_from).ok_or(Error::NotFound)? };
+                let text=if source.text.as_str()==text.as_str() {Rc::clone(&source.text)} else {Rc::new(text)};
                 let revision = Revision { principal, approval:None, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding };
                 o.revisions.push(revision);
                 (id, o.revision())
@@ -376,7 +378,7 @@ impl Store {
                 let o=self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let old=o.latest();
                 let revision=Revision {principal,approval:Some(Approval{approver,reason,baseline}),restored_from:0,
-                    text,properties:old.properties.clone(),schema:old.schema.clone(),binding:old.binding};
+                    text:if old.text.as_str()==text.as_str(){Rc::clone(&old.text)}else{Rc::new(text)},properties:old.properties.clone(),schema:old.schema.clone(),binding:old.binding};
                 o.revisions.push(revision);
                 (id,o.revision())
             }
@@ -468,7 +470,7 @@ mod tests {
         assert_eq!(s.apply(revise(1, 2, "one", 1)), Ok((1, 3)));
         assert_eq!(s.apply(revise(2, 0, "none", 0)), Err(Error::NotFound));
         let o = s.get(1).unwrap();
-        assert_eq!(o.at(1).unwrap().text, "one");
+        assert_eq!(o.at(1).unwrap().text.as_str(), "one");
         assert_eq!(o.latest().restored_from, 1);
         assert_eq!(o.at(2).unwrap().principal, 2);
         assert_eq!(s.next_id(), 2);
@@ -557,5 +559,31 @@ mod tests {
             Err(Error::Malformed)
         );
         assert_eq!(s.check(&create(1, &"é".repeat(MAX_NAME / 2), "")), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod shared_payload_tests {
+    use super::*;
+    #[test]
+    fn property_revisions_share_text_and_replay_preserves_sharing() {
+        let mut store=Store::default();
+        let create=Record{principal:2,change:Change::Create{id:1,name:"Note".into(),text:"x".repeat(128*1024)}};
+        let (mut bytes,mut head)=crate::journal::frame(&[0;32],&create);
+        store.apply(create).unwrap();
+        for base in 1..=128 {
+            let rec=Record{principal:2,change:Change::Properties{id:1,base,properties:Properties::new()}};
+            let (frame,next)=crate::journal::frame(&head,&rec);
+            bytes.extend(frame);head=next;
+            store.apply(rec).unwrap();
+        }
+        let replay=crate::journal::replay(&bytes).unwrap();
+        assert_eq!(replay.store,store);
+        for projection in [&store,&replay.store] {
+            let obj=projection.get(1).unwrap();
+            assert_eq!(obj.revision(),129);
+            assert!(obj.revisions.iter().all(|r|Rc::ptr_eq(&r.text,&obj.at(1).unwrap().text)));
+            assert!(projection.projected_bytes<256*1024);
+        }
     }
 }
