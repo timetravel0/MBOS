@@ -71,6 +71,16 @@ pub struct Corrupt {
 }
 
 pub fn replay(bytes: &[u8]) -> Result<Replay, Corrupt> {
+    replay_until(bytes, None)
+}
+
+/// Reconstruct the exact verified prefix identified by its chain head.
+/// A missing baseline is an error, never a fallback to the latest state.
+pub fn replay_at(bytes: &[u8], head: &Digest) -> Result<Replay, Corrupt> {
+    replay_until(bytes, Some(head))
+}
+
+fn replay_until(bytes: &[u8], baseline: Option<&Digest>) -> Result<Replay, Corrupt> {
     let mut r = Replay {
         store: Store::default(),
         head: [0; 32],
@@ -79,6 +89,7 @@ pub fn replay(bytes: &[u8]) -> Result<Replay, Corrupt> {
         torn: 0,
     };
     let mut off = 0usize;
+    if baseline == Some(&r.head) { return Ok(r); }
     while off < bytes.len() {
         let rest = &bytes[off..];
         let torn = |r: &mut Replay| r.torn = rest.len() as u64;
@@ -122,7 +133,9 @@ pub fn replay(bytes: &[u8]) -> Result<Replay, Corrupt> {
         off += end;
         r.valid = off as u64;
         r.records += 1;
+        if baseline == Some(&r.head) { return Ok(r); }
     }
+    if baseline.is_some() { return Err(Corrupt { offset: r.valid, error: Error::NotFound }); }
     Ok(r)
 }
 

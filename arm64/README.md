@@ -105,3 +105,9 @@ references; pinned references and schema bindings do not propagate changes.
 Traversal is iterative, deduplicated and cycle-safe. Callers must provide a
 trusted read predicate; hidden vertices are not traversed. Property resolution
 checks both endpoints. No persistent graph index or expression evaluation.
+
+Traceability and preventive impact: see docs/MODEL_ENGINE_CONTRACT.md.
+Core helpers `journal::replay_at`, `trace::{incoming,outgoing}` and
+`preview::{prepare,recheck}` share the existing store and journal. The preview
+must be held by the trusted service, not accepted from an untrusted client;
+service integration and independently authenticated approval remain required.

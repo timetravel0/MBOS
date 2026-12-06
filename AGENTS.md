@@ -61,3 +61,15 @@ platform. Reuse upstream kernel/runtime/graphics rather than duplicate them.
 Keep upstream revision pinned and license notices intact. Never put real
 secrets in the experimental OS. Upstream test success is not MBOS acceptance;
 protect the authoritative journal from direct VFS access before exposing it.
+
+## Model-native invariants (owner priority)
+
+ASOT, Traceability and Impact Analysis are mandatory OS-level capabilities.
+Every semantic change must have attributable provenance, immutable revision
+history, bidirectional typed dependencies and reproducible historical baselines.
+Before a governed commit, validate the exact candidate and preview direct and
+transitive impact. Bind approval to candidate, journal head, authenticated
+principal and policy generation; reject stale approval. Never reveal hidden
+vertices through trace or impact. Never treat pinned edges as live updates.
+See docs/MODEL_ENGINE_CONTRACT.md for acceptance requirements; ROADMAP records
+verified evidence only. Do not claim traceability from revision history alone.

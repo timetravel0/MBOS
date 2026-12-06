@@ -18,6 +18,8 @@ pub mod store;
 pub mod semantic;
 pub mod schema;
 pub mod graph;
+pub mod trace;
+pub mod preview;
 
 use capability::{Grant, Operation, Request, permits};
 

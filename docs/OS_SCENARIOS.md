@@ -27,3 +27,6 @@ names/collections and search. No new database, business application,
 generalized ontology editor or additional driver before a real need.
 Keep existing scalar fixtures in acceptance as regression coverage.
 Do not mark a scenario complete without executable end-to-end evidence.
+
+| OS15 | Trace information | Follow a model's sources and consumers in both directions; reconstruct an exact historical baseline; deny hidden endpoints |
+| OS16 | Review a change | Preview direct/transitive live impact before commit, preserve pins, refuse stale or altered approvals, record attributable outcome |
