@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
 use crate::store::Field;
+use crate::{graph::Impact, semantic::{Reference, MAX_KEY}, trace::{Edge, Relation}};
 use crate::{Error, MAX_NAME};
 
 /// Most bytes of text in one message.
@@ -54,6 +55,9 @@ pub fn fit(v: &mut Vec<Entry>) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     List,
+    Trace { reference: Reference, incoming: bool },
+    Impact { id: u64 },
+    PreviewText { id: u64, base: u64, text: String },
     /// `rev` 0: the current revision; the text from byte `offset` on (a character boundary).
     Read {
         id: u64,
@@ -139,6 +143,9 @@ pub struct RevInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Listing(Vec<Entry>),
+    Trace(Vec<Edge>),
+    Impact(Vec<Impact>),
+    Preview { head: [u8; 32], impact: Vec<Impact> },
     /// The part of revision `rev`'s text that starts at the requested offset; `total` is
     /// the text's whole length in bytes.
     Document {
@@ -198,6 +205,9 @@ impl Request {
         w.u32(seq);
         match self {
             Request::List => w.u8(1),
+            Request::Trace { reference, incoming } => w.u8(14).u64(reference.id).u64(reference.revision).u8(*incoming as u8),
+            Request::Impact { id } => w.u8(15).u64(*id),
+            Request::PreviewText { id, base, text } => w.u8(16).u64(*id).u64(*base).str(text),
             Request::Read { id, rev, offset } => w.u8(2).u64(*id).u64(*rev).u32(*offset),
             Request::History { id } => w.u8(3).u64(*id),
             Request::Create { name, text } => w.u8(4).str(name).str(text),
@@ -223,6 +233,9 @@ impl Request {
         let seq = r.u32()?;
         let req = match r.u8()? {
             1 => Request::List,
+            14 => Request::Trace { reference: Reference { id: r.u64()?, revision: r.u64()? }, incoming: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
+            15 => Request::Impact { id: r.u64()? },
+            16 => Request::PreviewText { id: r.u64()?, base: r.u64()?, text: r.str(CHUNK)? },
             2 => Request::Read {
                 id: r.u64()?,
                 rev: r.u64()?,
@@ -271,11 +284,42 @@ impl Request {
     }
 }
 
+fn encode_impact(w: &mut Writer, impact: &[Impact]) {
+    w.u32(impact.len() as u32);
+    for e in impact { w.u64(e.id).u64(e.distance as u64); }
+}
+fn decode_impact(r: &mut Reader) -> Result<Vec<Impact>, Error> {
+    let n = r.u32()? as usize;
+    if n > MAX_ENTRIES { return Err(Error::Malformed); }
+    let mut impact = Vec::with_capacity(n);
+    for _ in 0..n {
+        let id = r.u64()?;
+        let distance = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?;
+        if id == 0 || distance == 0 { return Err(Error::Malformed); }
+        impact.push(Impact { id, distance });
+    }
+    Ok(impact)
+}
+
 impl Reply {
     pub fn encode(&self, seq: u32) -> Vec<u8> {
         let mut w = Writer::default();
         w.u32(seq);
         match self {
+            Reply::Trace(edges) => {
+                w.u8(12).u32(edges.len() as u32);
+                for e in edges {
+                    w.u64(e.source.id).u64(e.source.revision).u64(e.target.id)
+                        .u64(e.target.revision).u64(e.resolved_revision).u32(e.principal);
+                    match &e.relation {
+                        Relation::Property(key) => w.u8(1).str(key),
+                        Relation::Schema => w.u8(2),
+                        Relation::RestoredFrom => w.u8(3),
+                    };
+                }
+            }
+            Reply::Impact(impact) => { w.u8(13); encode_impact(&mut w, impact); }
+            Reply::Preview { head, impact } => { w.u8(14).bytes(head); encode_impact(&mut w, impact); }
             Reply::Listing(v) => {
                 w.u8(1).u32(v.len() as u32);
                 for e in v {
@@ -412,6 +456,25 @@ impl Reply {
                 bytes: r.bytes(CHUNK)?.into(),
             },
             11 => Reply::Restored { records: r.u64()? },
+            12 => {
+                let n = count(&mut r)?;
+                let mut edges = Vec::with_capacity(n);
+                for _ in 0..n {
+                    edges.push(Edge {
+                        source: Reference { id: r.u64()?, revision: r.u64()? },
+                        target: Reference { id: r.u64()?, revision: r.u64()? },
+                        resolved_revision: r.u64()?, principal: r.u32()?,
+                        relation: match r.u8()? {
+                            1 => Relation::Property(r.str(MAX_KEY)?),
+                            2 => Relation::Schema, 3 => Relation::RestoredFrom,
+                            _ => return Err(Error::Malformed),
+                        },
+                    });
+                }
+                Reply::Trace(edges)
+            }
+            13 => Reply::Impact(decode_impact(&mut r)?),
+            14 => Reply::Preview { head: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?, impact: decode_impact(&mut r)? },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -713,5 +776,33 @@ mod tests {
         for p in all {
             assert_eq!(Reply::decode(&p.encode(9)), Ok((9, p.clone())));
         }
+    }
+}
+
+#[cfg(test)]
+mod semantic_wire_tests {
+    use super::*;
+    #[test]
+    fn semantic_messages_round_trip_and_reject_trailing_bytes() {
+        let reference = Reference { id: 4, revision: 2 };
+        for req in [Request::Trace { reference, incoming:true }, Request::Impact { id:4 },
+            Request::PreviewText { id:4,base:2,text:"new".into() }] {
+            let mut b=req.encode(7);
+            assert_eq!(Request::decode(&b),Ok((7,req)));
+            b.push(0);
+            assert_eq!(Request::decode(&b),Err(Error::Malformed));
+        }
+        for reply in [
+            Reply::Trace(alloc::vec![Edge { source:reference, target:Reference{id:1,revision:0},
+                resolved_revision:3,principal:7,relation:Relation::Property("ref".into()) }]),
+            Reply::Impact(alloc::vec![Impact{id:4,distance:2}]),
+            Reply::Preview{head:[7;32],impact:alloc::vec![Impact{id:4,distance:1}]},
+        ] {
+            let mut b=reply.encode(7);
+            assert_eq!(Reply::decode(&b),Ok((7,reply)));
+            b.push(0);
+            assert_eq!(Reply::decode(&b),Err(Error::Malformed));
+        }
+        assert_eq!(Reply::decode(&Reply::Impact(alloc::vec![Impact{id:1,distance:1};MAX_ENTRIES+1]).encode(7)),Err(Error::Malformed));
     }
 }

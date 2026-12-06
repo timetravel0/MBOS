@@ -111,3 +111,5 @@ Core helpers `journal::replay_at`, `trace::{incoming,outgoing}` and
 `preview::{prepare,recheck}` share the existing store and journal. The preview
 must be held by the trusted service, not accepted from an untrusted client;
 service integration and independently authenticated approval remain required.
+
+Native clients can call Client::trace, Client::impact and Client::preview_text through modeld. Reports with more than 256 entries are refused, not silently truncated. Preview is informational and bounded to 48 KiB; it does not approve or commit a change. Trace is at the current journal snapshot; historical source revisions are selectable, historical baseline IPC is not yet implemented. Current launcher grants remain principal-wide.

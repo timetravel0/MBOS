@@ -124,6 +124,27 @@ impl Client {
         self.exchange(req).map(|(r, _)| r)
     }
 
+    /// Read-only trace at the current service snapshot.
+    pub fn trace(&mut self, reference: model::semantic::Reference, incoming: bool)
+        -> core::result::Result<Vec<model::trace::Edge>, Failure> {
+        match self.call(&Request::Trace{reference,incoming})? {
+            Reply::Trace(v)=>Ok(v), _=>Err(Failure::Protocol)
+        }
+    }
+    pub fn impact(&mut self, id:u64) -> core::result::Result<Vec<model::graph::Impact>,Failure> {
+        match self.call(&Request::Impact{id})? {
+            Reply::Impact(v)=>Ok(v), _=>Err(Failure::Protocol)
+        }
+    }
+    /// Informational only: no permission, approval or commit.
+    pub fn preview_text(&mut self,id:u64,base:u64,text:&str)
+        -> core::result::Result<([u8;32],Vec<model::graph::Impact>),Failure> {
+        if text.len()>CHUNK { return Err(Failure::Service(model::Error::Malformed)); }
+        match self.call(&Request::PreviewText{id,base,text:text.into()})? {
+            Reply::Preview{head,impact}=>Ok((head,impact)), _=>Err(Failure::Protocol)
+        }
+    }
+
     /// Revision `rev` (0: the current one) of `id`, its whole text.
     pub fn read(&mut self, id: u64, rev: u64) -> core::result::Result<Doc, Failure> {
         let mut doc: Option<Doc> = None;

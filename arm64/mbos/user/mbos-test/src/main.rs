@@ -528,6 +528,21 @@ fn first(t: &mut T, ctl: &Control) {
         doc(&mut a, id, 0) == Some((5, "Agenda: one".into())),
         "restored text",
     );
+    let source=mbos_client::model::semantic::Reference{id,revision:5};
+    let edges=r.trace(source,false);
+    t.check(edges.as_ref().is_ok_and(|v|v.len()==1 &&
+        v[0].source==source && v[0].target.id==id && v[0].resolved_revision==1 &&
+        v[0].principal==USER && v[0].relation==mbos_client::model::trace::Relation::RestoredFrom),
+        "read-only native client traces restored revision");
+    t.check(r.trace(mbos_client::model::semantic::Reference{id,revision:1},true)==edges,
+        "incoming trace matches outgoing provenance");
+    let used=a.usage();
+    t.check(r.impact(id)==Ok(Vec::new()) &&
+        a.preview_text(id,5,"proposed").is_ok_and(|(_,v)|v.is_empty()) &&
+        r.preview_text(id,5,"proposed")==Err(Failure::Service(E::Denied)) &&
+        a.preview_text(id,4,"stale")==Err(Failure::Service(E::Conflict)) &&
+        a.usage()==used && doc(&mut a,id,0)==Some((5,"Agenda: one".into())),
+        "mediated impact and preview: read-only denial, stale denial, no commit");
     let h = history(&mut a, id);
     t.check(
         h.len() == 5 && h[4] == (5, USER, 1) && h[0] == (1, USER, 0),
@@ -565,7 +580,10 @@ fn first(t: &mut T, ctl: &Control) {
     );
     t.check(
         cut(&set(&mut x, id, Field::Name("no".into())))
-            && cut(&x.call(&Request::Search { query: "a".into() })),
+            && cut(&x.call(&Request::Search { query: "a".into() }))
+            && cut(&x.call(&Request::Trace { reference:source,incoming:false }))
+            && cut(&x.call(&Request::Impact { id }))
+            && cut(&x.call(&Request::PreviewText { id,base:5,text:"no".into() })),
         "revoked channel cannot organize or search",
     );
     t.check(

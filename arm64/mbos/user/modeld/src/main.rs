@@ -423,6 +423,30 @@ impl Service {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
             Request::Delegate | Request::Append { .. } => Err(Error::Malformed),
+            Request::Trace { reference, incoming } => {
+                let readable = |id| self.may(s, id, Operation::Read);
+                let edges = if incoming {
+                    mbos_model::trace::incoming(&self.store, reference, readable)?
+                } else {
+                    mbos_model::trace::outgoing(&self.store, reference, readable)?
+                };
+                if edges.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
+                Ok(Reply::Trace(edges))
+            }
+            Request::Impact { id } => {
+                let impact = mbos_model::graph::impact(&self.store,id, |id|self.may(s,id,Operation::Read))?;
+                if impact.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
+                Ok(Reply::Impact(impact))
+            }
+            Request::PreviewText { id, base, text } => {
+                let rec=Record { principal:s.session.principal,
+                    change:Change::Revise { id,base,text,restored_from:0 } };
+                let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
+                    s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
+                    |id|self.may(s,id,Operation::Write))?;
+                if review.impact.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
+                Ok(Reply::Preview { head:self.head, impact:review.impact })
+            }
             Request::Usage => Ok(Reply::Usage {
                 used: self.end,
                 limit: MAX_JOURNAL,
