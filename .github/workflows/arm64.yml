@@ -87,19 +87,27 @@ jobs:
           mkdir -p target/mbos-evidence
           set -o pipefail
           cargo test --locked -p mbos-model -p vibe-wm -p vibe-abi --lib 2>&1 | tee target/mbos-evidence/host-tests.log
-      - name: Upstream self-tests on the patched kernel and userspace
+      - name: Compile native host acceptance harness
+        id: harness
         if: success() || failure()
+        working-directory: arm64/.stage
+        run: |
+          mkdir -p target/mbos-evidence
+          set -o pipefail
+          cargo check --locked -p xtask 2>&1 | tee target/mbos-evidence/host-harness.log
+      - name: Upstream self-tests on the patched kernel and userspace
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         working-directory: arm64/.stage
         run: |
           set -o pipefail
           cargo xtask test --release --tcg --timeout 360 2>&1 | tee target/mbos-evidence/selftest.log
       - name: Model service acceptance (isolation, identity, races, malformed input, damage, power cuts)
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         run: |
           set -o pipefail
           python3 arm64/model-test.py "$STAGE" 2>&1 | tee "$STAGE/target/mbos-evidence/model-acceptance.log"
       - name: Desktop e2e on the patched tree, including the MBOS vertical slice
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         working-directory: arm64/.stage
         run: |
           set -o pipefail

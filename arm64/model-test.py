@@ -79,7 +79,11 @@ check(f"modeld: ready, {want} records" in text, f"second boot: {want} records re
 check("guide documents" not in text, "second boot: the guide is not added again")
 
 journal = os.path.join(out, "journal.orig")
-check(xtask("disk", "--image", img, "get", "/.model/journal", journal).returncode == 0, "host copy of the journal")
+copied = xtask("disk", "--image", img, "get", "/.model/journal", journal)
+check(copied.returncode == 0 and os.path.isfile(journal), "host copy of the journal")
+if copied.returncode != 0 or not os.path.isfile(journal):
+    print(copied.stderr, file=sys.stderr)
+    sys.exit(1)
 data = bytearray(open(journal, "rb").read())
 bad = os.path.join(out, "journal.damaged")
 data[len(data) // 2] ^= 0x20

@@ -732,7 +732,7 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
             o.name == A_TEXT
                 && !o.trashed
                 && o.revisions.len() == 1
-                && o.latest().text == A_TEXT
+                && o.latest().text.as_str() == A_TEXT
                 && o.latest().principal == 1000
         }),
         || "journal: the imported copy".into(),
@@ -740,7 +740,7 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
     let report = report_text();
     r.check(
         rp.store.get(ID + 2).is_some_and(|o| {
-            o.name == REPORT && o.revisions.len() == 1 && o.latest().text == report
+            o.name == REPORT && o.revisions.len() == 1 && o.latest().text.as_str() == report.as_str()
         }),
         || format!("journal: the {} byte report", report.len()),
     );
@@ -761,7 +761,7 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
     });
     for (i, (rev, (text, from))) in o.revisions.iter().zip(want).enumerate() {
         r.check(
-            rev.text == text && rev.restored_from == from && rev.principal == 1000,
+            rev.text.as_str() == text && rev.restored_from == from && rev.principal == 1000,
             || {
                 format!(
                     "journal revision {}: {:?} from {} by {}",
