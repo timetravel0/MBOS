@@ -947,6 +947,47 @@ fn damaged(t: &mut T, ctl: &Control) {
     );
 }
 
+const RESTORE_TARGET:&str="/data/restore-target.mbos";
+const RESTORE_OLD:&str="/data/restore-old.mbos";
+
+fn restore_prepare(t:&mut T,ctl:&Control) {
+    let mut c=Client::from_handle(ctl.bind_backup(USER).unwrap());
+    // Use a large target to make staging observable; the active journal later diverges.
+    let text=long_text(900*1024);
+    let Ok((id,1))=c.create("Restore crash test",&text) else {t.check(false,"restore fixture created");return;};
+    for base in 1..=3 {
+        let next=format!("version {base}\n{text}");
+        if c.write(id,base,&next)!=Ok(base+1) {t.check(false,"restore fixture revised");return;}
+    }
+    let target=c.backup().unwrap_or_default();
+    t.check(journal::replay(&target).is_ok_and(|r|r.torn==0) &&
+        fs::write(RESTORE_TARGET,&target).is_ok(),"complete restore target saved");
+    // Modify an existing object after saving target so both images are distinguishable.
+    t.check(c.write(id,4,"active state differs")==Ok(5),"active journal diverges from target");
+    let old=c.backup().unwrap_or_default();
+    t.check(old!=target && journal::replay(&old).is_ok_and(|r|r.torn==0) &&
+        fs::write(RESTORE_OLD,&old).is_ok(),"complete old journal saved");
+}
+
+fn restore_crash(t:&mut T,ctl:&Control) {
+    let mut c=Client::from_handle(ctl.bind_backup(USER).unwrap());
+    let Some(head)=fs::read(RESTORE_TARGET).ok().and_then(|b|journal::replay(&b).ok()).map(|r|r.head)
+        else {t.check(false,"restore target readable");return;};
+    t.check(matches!(restore(&mut c,RESTORE_TARGET,head),Ok(Reply::Restored{..})),"restore acknowledged");
+    println!("MBOS RESTORE ACKNOWLEDGED");
+}
+
+fn restore_verify(t:&mut T,ctl:&Control) {
+    let mut c=Client::from_handle(ctl.bind_backup(USER).unwrap());
+    let current=c.backup().unwrap_or_default();
+    let old=fs::read(RESTORE_OLD).unwrap_or_default();
+    let target=fs::read(RESTORE_TARGET).unwrap_or_default();
+    t.check(!current.is_empty() && (current==old || current==target) &&
+        journal::replay(&current).is_ok_and(|r|r.torn==0),"exact old or target journal after cut");
+    println!("MBOS RESTORE RECOVERED {}",if current==target {"target"} else {"old"});
+    t.check(find(&mut c,"Restore crash test").is_some(),"restored service usable");
+}
+
 fn hammer(ctl: &Control) {
     let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
     let (id, mut rev) = find(&mut a, "Power").unwrap_or_else(|| {
@@ -1021,6 +1062,9 @@ fn main() -> i32 {
         "damaged" => damaged(&mut t, &ctl),
         "hammer" => hammer(&ctl),
         "verify" => verify(&mut t, &ctl),
+        "restore-prepare" => restore_prepare(&mut t,&ctl),
+        "restore-crash" => restore_crash(&mut t,&ctl),
+        "restore-verify" => restore_verify(&mut t,&ctl),
         _ => t.check(false, "unknown phase"),
     }
     if t.failed == 0 {

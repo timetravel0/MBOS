@@ -183,7 +183,7 @@ new file mode 100644
 index 0000000..df8bc67
 --- /dev/null
 +++ b/kernel/src/fs/model_store.rs
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,67 @@
 +//! MBOS patch: the model store, one journal file in [`vfs::MODEL_DIR`] at the root of the
 +//! data volume. Path-taking calls never reach it ([`super::UserPath`] refuses the directory
 +//! and everything below it, listings leave it out), exactly as for the secret store. The only
@@ -224,7 +224,8 @@ index 0000000..df8bc67
 +    // `create` returns an existing entry as is; only a regular file comes back registered
 +    // as open, which the `File` pairs with its close.
 +    let name = if staged { STAGED } else { JOURNAL };
-+    if staged {
++    // Discard an abandoned staging file at startup or before a fresh restore.
++    {
 +        match fs.unlink(&*dir, STAGED) {
 +            Ok(()) | Err(Error::NOT_FOUND) => {},
 +            Err(e) => return Err(e),
@@ -247,6 +248,7 @@ index 0000000..df8bc67
 +    if dir.kind() != vfs::KIND_DIR { return Err(Error::NOT_DIR); }
 +    fs.sync()?;
 +    fs.rename(&*dir, STAGED, &*dir, JOURNAL)?;
++    crate::info!("fs: model restore renamed");
 +    fs.sync()
 +}
 diff --git a/kernel/src/proc/mod.rs b/kernel/src/proc/mod.rs

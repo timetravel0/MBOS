@@ -11,7 +11,7 @@ Boots the staged tree (arm64/stage.sh) several times on one scratch data disk:
            recovered, volume fsck clean (MBOS MODEL VERIFY PASS)
 Serial logs go to target/mbos-evidence/model-*.log. Usage: model-test.py STAGE_DIR
 """
-import os, re, signal, subprocess, sys, time
+import os, re, signal, subprocess, sys, time, shutil
 
 stage = sys.argv[1]
 out = os.path.join(stage, "target", "mbos-evidence")
@@ -32,7 +32,7 @@ def xtask(*args):
     return subprocess.run(["cargo", "xtask", *args], cwd=stage, capture_output=True, text=True)
 
 
-def boot(phase, tag=None, kill_after=None, timeout=900):
+def boot(phase, tag=None, kill_after=None, timeout=900, marker=None):
     tag = tag or phase
     cmd = ["cargo", "xtask", "run", "--release", "--tcg", "--headless", "--no-net", "--gpu", "none",
            "--disk", img, "--append", f"run=/bin/mbos-test runarg={phase}", "--timeout", str(timeout)]
@@ -43,6 +43,10 @@ def boot(phase, tag=None, kill_after=None, timeout=900):
         for line in p.stdout:
             log.write(line)
             lines.append(line.rstrip("\r\n"))
+            if marker and marker in line:
+                os.killpg(p.pid, signal.SIGKILL)
+                killed = True
+                break
             m = re.search(r"MBOS COMMITTED (\d+)", line)
             if m:
                 committed = int(m.group(1))
@@ -106,6 +110,57 @@ for i, cut in enumerate([3, 5, 8]):
     check(rec >= acked, f"verify {i}: recovered revision {rec} >= acknowledged {acked}")
     torn = re.search(r"modeld: recovered: dropped (\d+) bytes", text)
     print(f"     cut {i}: {'torn append of ' + torn.group(1) + ' bytes dropped' if torn else 'no torn append'}")
+
+# Independent images for every restore cut: do not let a previous cut change the fixture.
+# Whole-file comparison on the host *before boot* rules out a partial journal being
+# truncated by replay. The guest then proves it can serve that exact state.
+append_img = img
+img = os.path.join(out,"restore-fixture.img")
+shutil.copyfile(append_img,img)
+phase("restore-prepare")
+old_path=os.path.join(out,"restore-old.bin")
+target_path=os.path.join(out,"restore-target.bin")
+for name,path in [("old",old_path),("target",target_path)]:
+    got=xtask("disk","--image",img,"get",f"/restore-{name}.mbos",path)
+    check(got.returncode==0 and os.path.isfile(path),f"restore {name} snapshot extracted")
+if not os.path.isfile(old_path) or not os.path.isfile(target_path):
+    sys.exit(1)
+with open(old_path,"rb") as f: old=f.read()
+with open(target_path,"rb") as f: target=f.read()
+check(bool(old) and bool(target) and old!=target,"distinct nonempty complete restore snapshots")
+fixture=img
+for i,(marker,allowed) in enumerate([
+    ("modeld: restore staging write started", ("old","target")),
+    ("modeld: restore staging durable", ("old","target")),
+    ("modeld: restore publishing", ("old","target")),
+    ("fs: model restore renamed", ("old","target")),
+    ("MBOS RESTORE ACKNOWLEDGED", ("target",)),
+]):
+    img=os.path.join(out,"restore-cut.img")
+    shutil.copyfile(fixture,img)
+    log,_,killed=boot("restore-crash",f"restore-cut-{i}",marker=marker)
+    check(killed and marker in log,f"restore cut {i}: observed {marker}")
+    check(xtask("disk","--image",img,"fsck").returncode==0,f"restore cut {i}: filesystem consistent")
+    actual_path=os.path.join(out,"restore-actual.bin")
+    if os.path.exists(actual_path): os.remove(actual_path)
+    got=xtask("disk","--image",img,"get","/.model/journal",actual_path)
+    actual=None
+    if got.returncode==0 and os.path.isfile(actual_path):
+        with open(actual_path,"rb") as f: actual=f.read()
+    state="old" if actual==old else "target" if actual==target else "invalid"
+    check(state in allowed,f"restore cut {i}: exact journal before reboot = {state}")
+    log,_,_=boot("restore-verify",f"restore-verify-{i}")
+    check("MBOS MODEL RESTORE-VERIFY PASS" in log and
+          f"MBOS RESTORE RECOVERED {state}" in log,f"restore cut {i}: same state served after boot")
+    # Boot cleanup must remove the protected staging file if any.
+    leftover=xtask("disk","--image",img,"get","/.model/journal.next",actual_path)
+    check(leftover.returncode!=0 and "NotFound" in leftover.stderr,
+          f"restore cut {i}: no abandoned staging file")
+    os.remove(img)
+os.remove(fixture)
+for path in [old_path,target_path,actual_path]:
+    if os.path.exists(path): os.remove(path)
+img=append_img
 
 if failures:
     print(f"MBOS MODEL ACCEPTANCE FAIL ({len(failures)})")

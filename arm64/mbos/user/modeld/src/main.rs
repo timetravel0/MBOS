@@ -283,11 +283,17 @@ impl Service {
         };
         // Keep the active journal untouched until a complete staging file is durable.
         let staged = File::model_stage(&self.resource).map_err(|_|Error::Unavailable)?;
-        staged.write_all_at(&bytes,0).and_then(|()|staged.sync_all())
-            .map_err(|_|Error::Unavailable)?;
+        // Bounded chunks also give crash tests an observable in-progress write boundary.
+        for (i,chunk) in bytes.chunks(CHUNK).enumerate() {
+            staged.write_all_at(chunk,(i*CHUNK) as u64).map_err(|_|Error::Unavailable)?;
+            if i==0 { println!("modeld: restore staging write started"); }
+        }
+        staged.sync_all().map_err(|_|Error::Unavailable)?;
         drop(staged);
+        println!("modeld: restore staging durable");
         // After attempting publication, do not serve using the old open inode.
         self.stop=true;
+        println!("modeld: restore publishing");
         if File::model_publish(&self.resource).is_err() {
             println!("modeld: restore publication outcome unknown; restarting");
             return Err(Error::Unavailable);
