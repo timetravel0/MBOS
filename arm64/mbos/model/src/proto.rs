@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
 use crate::store::Field;
-use crate::{graph::Impact, semantic::{Reference, MAX_KEY}, trace::{Edge, Relation}};
+use crate::{graph::Impact, semantic::{self, Properties, Reference, MAX_KEY}, trace::{Edge, Relation}};
 use crate::{Error, MAX_NAME};
 
 /// Most bytes of text in one message.
@@ -57,6 +57,8 @@ pub enum Request {
     List,
     Trace { reference: Reference, incoming: bool },
     Impact { id: u64 },
+    ReadProperties { id: u64, rev: u64 },
+    WriteProperties { id: u64, base: u64, properties: Properties },
     /// Attenuate a delegated channel to one existing object, optionally read-only.
     DelegateObject { id: u64, write: bool },
     PreviewText { id: u64, base: u64, text: String },
@@ -146,6 +148,7 @@ pub struct RevInfo {
 pub enum Reply {
     Listing(Vec<Entry>),
     Trace(Vec<Edge>),
+    Properties { rev: u64, properties: Properties, binding: Option<Reference> },
     Impact(Vec<Impact>),
     Preview { head: [u8; 32], impact: Vec<Impact> },
     /// The part of revision `rev`'s text that starts at the requested offset; `total` is
@@ -209,6 +212,12 @@ impl Request {
             Request::List => w.u8(1),
             Request::Trace { reference, incoming } => w.u8(14).u64(reference.id).u64(reference.revision).u8(*incoming as u8),
             Request::Impact { id } => w.u8(15).u64(*id),
+            Request::ReadProperties { id, rev } => w.u8(18).u64(*id).u64(*rev),
+            Request::WriteProperties { id, base, properties } => {
+                w.u8(19).u64(*id).u64(*base);
+                semantic::encode(properties,&mut w);
+                &mut w
+            }
             Request::PreviewText { id, base, text } => w.u8(16).u64(*id).u64(*base).str(text),
             Request::Read { id, rev, offset } => w.u8(2).u64(*id).u64(*rev).u32(*offset),
             Request::History { id } => w.u8(3).u64(*id),
@@ -238,6 +247,8 @@ impl Request {
             1 => Request::List,
             14 => Request::Trace { reference: Reference { id: r.u64()?, revision: r.u64()? }, incoming: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
             15 => Request::Impact { id: r.u64()? },
+            18 => Request::ReadProperties { id:r.u64()?,rev:r.u64()? },
+            19 => Request::WriteProperties { id:r.u64()?,base:r.u64()?,properties:semantic::decode(&mut r)? },
             16 => Request::PreviewText { id: r.u64()?, base: r.u64()?, text: r.str(CHUNK)? },
             2 => Request::Read {
                 id: r.u64()?,
@@ -321,6 +332,14 @@ impl Reply {
                         Relation::RestoredFrom => w.u8(3),
                     };
                 }
+            }
+            Reply::Properties { rev, properties, binding } => {
+                w.u8(15).u64(*rev);
+                match binding {
+                    Some(b) => { w.u8(1).u64(b.id).u64(b.revision); }
+                    None => { w.u8(0); }
+                }
+                semantic::encode(properties,&mut w);
             }
             Reply::Impact(impact) => { w.u8(13); encode_impact(&mut w, impact); }
             Reply::Preview { head, impact } => { w.u8(14).bytes(head); encode_impact(&mut w, impact); }
@@ -476,6 +495,14 @@ impl Reply {
                     });
                 }
                 Reply::Trace(edges)
+            }
+            15 => {
+                let rev=r.u64()?;
+                let binding=match r.u8()? {
+                    0=>None, 1=>Some(Reference{id:r.u64()?,revision:r.u64()?}),
+                    _=>return Err(Error::Malformed),
+                };
+                Reply::Properties { rev, binding, properties:semantic::decode(&mut r)? }
             }
             13 => Reply::Impact(decode_impact(&mut r)?),
             14 => Reply::Preview { head: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?, impact: decode_impact(&mut r)? },

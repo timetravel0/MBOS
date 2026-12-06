@@ -426,6 +426,32 @@ impl Service {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
             Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } => Err(Error::Malformed),
+            Request::ReadProperties { id, rev } => {
+                if !self.may(s,id,Operation::Read) { return Err(Error::Denied); }
+                let (rev,value)=mbos_model::semantic::resolve(&self.store,
+                    mbos_model::semantic::Reference{id,revision:rev})?;
+                // A restricted reader must not obtain hidden IDs through properties.
+                // Refuse the entire snapshot rather than return a lossy editable map.
+                if value.binding.is_some_and(|b|!self.may(s,b.id,Operation::Read)) ||
+                    value.properties.values().any(|v| matches!(v,mbos_model::semantic::Value::Reference(r)
+                        if !self.may(s,r.id,Operation::Read))) {
+                    return Err(Error::Denied);
+                }
+                Ok(Reply::Properties { rev, properties:value.properties.clone(),binding:value.binding })
+            }
+            Request::WriteProperties { id, base, properties } => {
+                // Only broad writer channels may change the graph in this increment.
+                // An object editor cannot erase hidden edges via whole-map replacement.
+                if s.object.is_some() || !self.may(s,id,Operation::Write) { return Err(Error::Denied); }
+                let rec=Record { principal:s.session.principal,change:Change::Properties{id,base,properties} };
+                // Reuse the preventive check: both endpoint visibility and schema validation.
+                // This is not an independently approved commit yet.
+                mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
+                    s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
+                    |id|self.may(s,id,Operation::Write))?;
+                let (id,rev)=self.commit(rec)?;
+                Ok(Reply::Committed{id,rev})
+            }
             Request::Trace { reference, incoming } => {
                 let readable = |id| self.may(s, id, Operation::Read);
                 let edges = if incoming {

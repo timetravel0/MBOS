@@ -650,8 +650,44 @@ fn first(t: &mut T, ctl: &Control) {
     drop(extra);
 
     malformed(t, ctl.bind(USER, true).unwrap());
+    // Real graph across native client channels, persisted before backup/restart.
+    semantic_graph(t,ctl);
     // Last: a restore stops the service, so every channel above closes.
     backups(t, ctl);
+}
+
+fn semantic_graph(t:&mut T,ctl:&Control) {
+    use mbos_client::model::{semantic::{Properties,Reference,Value},graph::Impact};
+    let mut a=Client::from_handle(ctl.bind(USER,true).unwrap());
+    let mut b=Client::from_handle(ctl.bind(READER,false).unwrap());
+    let Ok((target,1))=a.create("Semantic source","old") else {t.check(false,"semantic source created");return;};
+    let Ok((dependent,1))=a.create("Semantic dependent","links") else {t.check(false,"semantic dependent created");return;};
+    let properties=Properties::from([
+        ("live".into(),Value::Reference(Reference{id:target,revision:0})),
+        ("pinned".into(),Value::Reference(Reference{id:target,revision:1})),
+        ("enabled".into(),Value::Boolean(true)),
+    ]);
+    t.check(a.write_properties(dependent,1,properties.clone())==Ok(2) &&
+        b.properties(dependent,0)==Ok((2,properties.clone(),None)),
+        "native typed properties visible across channels");
+    t.check(b.write_properties(dependent,2,Properties::new())==Err(Failure::Service(E::Denied)) &&
+        a.write_properties(dependent,1,Properties::new())==Err(Failure::Service(E::Conflict)) &&
+        a.write_properties(dependent,2,Properties::from([("bad".into(),Value::Reference(Reference{id:u64::MAX,revision:0}))]))==Err(Failure::Service(E::NotFound)),
+        "semantic write rejects read-only, stale and dangling requests");
+    let mut scoped=Client::from_handle(a.delegate_object(dependent,true).unwrap());
+    t.check(scoped.properties(dependent,0)==Err(Failure::Service(E::Denied)) &&
+        scoped.write_properties(dependent,2,Properties::new())==Err(Failure::Service(E::Denied)) &&
+        scoped.trace(Reference{id:dependent,revision:0},false)==Ok(Vec::new()),
+        "restricted channel cannot read hidden references or erase them");
+    t.check(a.preview_text(target,1,"new").is_ok_and(|(_,v)|v==alloc::vec![Impact{id:dependent,distance:1}]) &&
+        a.write(target,1,"new")==Ok(2),
+        "native preview identifies real live dependent");
+    t.check(b.trace(Reference{id:dependent,revision:0},false).is_ok_and(|v|
+        v.len()==2 && v[0].resolved_revision==2 && v[1].resolved_revision==1) &&
+        b.impact(target)==Ok(alloc::vec![Impact{id:dependent,distance:1}]),
+        "native live and pinned trace resolves exact revisions");
+    t.check(b.properties(dependent,1)==Ok((1,Properties::new(),None)),
+        "prior property snapshot unchanged");
 }
 
 /// Waits (10 s at most) until the restarted service answers a new channel.
@@ -789,6 +825,12 @@ fn second(t: &mut T, ctl: &Control) {
         entry(&mut a, id).is_some_and(|e| e.collection == "Work" && !e.trashed),
         "collection and trash state after reboot",
     );
+    let graph = find(&mut a,"Semantic source").zip(find(&mut a,"Semantic dependent"));
+    t.check(graph.is_some_and(|((source,_),(dependent,_))|
+        a.impact(source)==Ok(alloc::vec![mbos_client::model::graph::Impact{id:dependent,distance:1}]) &&
+        a.trace(mbos_client::model::semantic::Reference{id:dependent,revision:0},false)
+            .is_ok_and(|v|v.len()==2 && v[0].resolved_revision==2 && v[1].resolved_revision==1)),
+        "semantic graph survives reboot");
     let big = long_text(300 * 1024);
     t.check(
         find(&mut a, THESIS)

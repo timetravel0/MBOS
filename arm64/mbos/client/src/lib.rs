@@ -124,6 +124,28 @@ impl Client {
         self.exchange(req).map(|(r, _)| r)
     }
 
+    /// Read a complete typed property snapshot, or fail if an endpoint is hidden.
+    pub fn properties(&mut self,id:u64,rev:u64)
+        -> core::result::Result<(u64,model::semantic::Properties,Option<model::semantic::Reference>),Failure> {
+        match self.call(&Request::ReadProperties{id,rev})? {
+            Reply::Properties{rev,properties,binding}=>Ok((rev,properties,binding)),
+            _=>Err(Failure::Protocol)
+        }
+    }
+    pub fn write_properties(&mut self,id:u64,base:u64,properties:model::semantic::Properties)
+        -> core::result::Result<u64,Failure> {
+        // Prevent oversize requests before encoding; service checks all values again.
+        if properties.len()>model::semantic::MAX_PROPERTIES ||
+            properties.iter().any(|(k,v)|k.len()>model::semantic::MAX_KEY ||
+                matches!(v,model::semantic::Value::Text(s) if s.len()>model::semantic::MAX_VALUE)) {
+            return Err(Failure::Service(model::Error::Malformed));
+        }
+        match self.call(&Request::WriteProperties{id,base,properties})? {
+            Reply::Committed{id:actual,rev} if actual==id=>Ok(rev),
+            _=>Err(Failure::Protocol)
+        }
+    }
+
     /// Read-only trace at the current service snapshot.
     pub fn trace(&mut self, reference: model::semantic::Reference, incoming: bool)
         -> core::result::Result<Vec<model::trace::Edge>, Failure> {
