@@ -183,7 +183,7 @@ new file mode 100644
 index 0000000..df8bc67
 --- /dev/null
 +++ b/kernel/src/fs/model_store.rs
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,65 @@
 +//! MBOS patch: the model store, one journal file in [`vfs::MODEL_DIR`] at the root of the
 +//! data volume. Path-taking calls never reach it ([`super::UserPath`] refuses the directory
 +//! and everything below it, listings leave it out), exactly as for the secret store. The only
@@ -200,13 +200,14 @@ index 0000000..df8bc67
 +use crate::sync::Mutex;
 +
 +pub const JOURNAL: &str = "journal";
++const STAGED: &str = "journal.next";
 +/// Rights of the returned handle: no `DUPLICATE`, `TRANSFER` or `MAP`.
 +pub const RIGHTS: u32 = rights::READ | rights::WRITE | rights::WAIT;
 +
 +static LOCK: Mutex<()> = Mutex::new(());
 +
 +/// Opens the journal on `fs` (mount `fs_id`), creating it and its directory if missing.
-+pub fn open(fs: Arc<dyn FileSystem>, fs_id: u64) -> KResult<Arc<File>> {
++pub fn open(fs: Arc<dyn FileSystem>, fs_id: u64, staged: bool) -> KResult<Arc<File>> {
 +    let _g = LOCK.lock();
 +    if fs.read_only() {
 +        return Err(Error::READ_ONLY);
@@ -222,13 +223,31 @@ index 0000000..df8bc67
 +    }
 +    // `create` returns an existing entry as is; only a regular file comes back registered
 +    // as open, which the `File` pairs with its close.
-+    let node = fs.create(&*dir, JOURNAL, vfs::KIND_FILE, false)?;
++    let name = if staged { STAGED } else { JOURNAL };
++    if staged {
++        match fs.unlink(&*dir, STAGED) {
++            Ok(()) | Err(Error::NOT_FOUND) => {},
++            Err(e) => return Err(e),
++        }
++    }
++    let node = fs.create(&*dir, name, vfs::KIND_FILE, staged)?;
 +    if node.kind() != vfs::KIND_FILE {
 +        return Err(Error::IS_DIR);
 +    }
 +    let file = File::open(Resolved { node, fs: fs.clone(), fs_id }, &[], false);
 +    fs.sync()?;
 +    Ok(file)
++}
++
++/// Publish a fully written, closed staging file using the filesystem's atomic rename.
++/// Both names are protected. A failed sync means the outcome is unknown to the caller.
++pub fn publish(fs: Arc<dyn FileSystem>) -> KResult<()> {
++    let _g = LOCK.lock();
++    let dir = fs.root().lookup(vfs::MODEL_DIR)?;
++    if dir.kind() != vfs::KIND_DIR { return Err(Error::NOT_DIR); }
++    fs.sync()?;
++    fs.rename(&*dir, STAGED, &*dir, JOURNAL)?;
++    fs.sync()
 +}
 diff --git a/kernel/src/proc/mod.rs b/kernel/src/proc/mod.rs
 index 072aa44..a2b52b4 100644
@@ -256,37 +275,44 @@ index b5849df..2cc4610 100644
              secrets::note("removed", &name, proc::current().pid());
              Ok(0)
          }
-+        sys::MODEL_STORE_OPEN => model_store_open(a[0]),
++        sys::MODEL_STORE_OPEN => model_store_open(a[0], a[1]),
          sys::FILE_SET_TIMES => {
              let f = file(a[0], rights::WRITE)?;
              let now = crate::drivers::rtc::wall_ns().unwrap_or_else(crate::time::now_ns);
-@@ -200,3 +201,17 @@ fn secret_write(res: u64, name: u64, len: u64, buf: u64, n: u64) -> SysResult {
+@@ -200,3 +201,23 @@ fn secret_write(res: u64, name: u64, len: u64, buf: u64, n: u64) -> SysResult {
      secrets::note("replaced", &name, proc::current().pid());
      Ok(0)
  }
 +
 +/// MBOS patch: the model journal, for a resource with `MODEL_STORE` only.
-+fn model_store_open(res: u64) -> SysResult {
++fn model_store_open(res: u64, mode: u64) -> SysResult {
 +    let res = u32::try_from(res).map_err(|_| Error::BAD_HANDLE)?;
 +    let p = proc::current();
 +    p.get::<Resource>(res, rights::MODEL_STORE)?;
++    if mode > 2 { return Err(Error::INVALID); }
++    if mode == 2 {
++        let (vol, _) = fs::protected_volume().ok_or(Error::NOT_FOUND)?;
++        crate::fs::model_store::publish(vol)?;
++        return Ok(0);
++    }
 +    if !p.with_handles(|t| t.has_room(1)) {
 +        return Err(Error::LIMIT);
 +    }
 +    let (vol, id) = fs::protected_volume().ok_or(Error::NOT_FOUND)?;
-+    let file = crate::fs::model_store::open(vol, id)?;
-+    crate::info!("fs: model store opened by pid {}", p.pid());
++    let file = crate::fs::model_store::open(vol, id, mode == 1)?;
++    if mode == 0 { crate::info!("fs: model store opened by pid {}", p.pid()); }
 +    p.add_handle(file, crate::fs::model_store::RIGHTS).map(u64::from)
 +}
 diff --git a/libs/abi/src/lib.rs b/libs/abi/src/lib.rs
 index d2cb209..75247d8 100644
 --- a/libs/abi/src/lib.rs
 +++ b/libs/abi/src/lib.rs
-@@ -263,6 +263,12 @@ pub mod sys {
+@@ -263,6 +263,13 @@ pub mod sys {
      /// `secret_remove(resource_h, name, name_len) -> 0`. Removes the record and commits the
      /// volume (**blocks**). Errors: `NOT_FOUND`, `READ_ONLY`, `IO`.
      pub const SECRET_REMOVE: u64 = 85;
-+    /// `model_store_open(resource_h) -> file_h` (MBOS patch). Needs a `RESOURCE` handle with
++    /// `model_store_open(resource_h, mode)`: 0 opens journal, 1 creates fresh staging,
++    /// 2 atomically publishes closed staging (returns 0). Needs a `RESOURCE` handle with
 +    /// `rights::MODEL_STORE`. Opens (creating it and its directory if missing, committed) the
 +    /// model journal `/data/.model/journal`, which no path-taking call reaches. The handle has
 +    /// `READ | WRITE | WAIT` only: it can be neither duplicated nor transferred. Errors as
@@ -295,7 +321,7 @@ index d2cb209..75247d8 100644
  
      /// First and last numbers of the filesystem range (`NOSYS` for unassigned ones).
      pub const FS_FIRST: u64 = 70;
-@@ -585,6 +591,9 @@ pub mod rights {
+@@ -585,6 +592,9 @@ pub mod rights {
      /// (`SECRET_READ`, `SECRET_WRITE`, `SECRET_REMOVE`), nothing else. Not implied by
      /// `MANAGE`.
      pub const SECRETS: u32 = 1 << 10;
@@ -305,7 +331,7 @@ index d2cb209..75247d8 100644
      /// `HANDLE_DUPLICATE`: keep the same rights.
      pub const SAME: u32 = u32::MAX;
      pub const BASIC: u32 = DUPLICATE | TRANSFER | WAIT;
-@@ -655,6 +664,11 @@ pub mod fs {
+@@ -655,6 +665,11 @@ pub mod fs {
      /// The protected secret store: a directory of this name at the root of the data volume
      /// (`/data/.secrets`), reached only through `sys::SECRET_*`.
      pub const SECRETS_DIR: &str = ".secrets";
@@ -321,7 +347,7 @@ diff --git a/libs/rt/src/fs.rs b/libs/rt/src/fs.rs
 index d7a3e6e..4958d2f 100644
 --- a/libs/rt/src/fs.rs
 +++ b/libs/rt/src/fs.rs
-@@ -343,6 +343,13 @@ impl File {
+@@ -343,6 +343,21 @@ impl File {
          File(h)
      }
  
@@ -329,7 +355,15 @@ index d7a3e6e..4958d2f 100644
 +    /// handle can be neither duplicated nor transferred.
 +    pub fn model_store(resource: &Handle) -> Result<File> {
 +        // SAFETY: fresh handle owned by us.
-+        sys::model_store_open(resource.raw()).map(|h| File(unsafe { Handle::from_raw(h as u32) }))
++        sys::model_store_open(resource.raw(), 0).map(|h| File(unsafe { Handle::from_raw(h as u32) }))
++    }
++
++    pub fn model_stage(resource: &Handle) -> Result<File> {
++        sys::model_store_open(resource.raw(), 1).map(|h| File(unsafe { Handle::from_raw(h as u32) }))
++    }
++
++    pub fn model_publish(resource: &Handle) -> Result<()> {
++        sys::model_store_open(resource.raw(), 2).map(|_| ())
 +    }
 +
      fn h(&self) -> u32 {
@@ -345,8 +379,8 @@ index e058bde..1bfdc09 100644
  }
 +
 +/// MBOS patch: `MODEL_STORE_OPEN` (see `vibe_abi::sys`).
-+pub fn model_store_open(resource: u32) -> Result<u64> {
-+    ret(raw(sys::MODEL_STORE_OPEN, resource as u64, 0, 0, 0, 0, 0))
++pub fn model_store_open(resource: u32, mode: u64) -> Result<u64> {
++    ret(raw(sys::MODEL_STORE_OPEN, resource as u64, mode, 0, 0, 0, 0))
 +}
 diff --git a/libs/wm/src/apps.rs b/libs/wm/src/apps.rs
 index 84846e8..6cc37e0 100644
@@ -965,7 +999,7 @@ index 00d11ba..ba5ba6d 100644
 +    fn spawn(&mut self, root: &Option<Handle>) -> bool {
 +        let store = root
 +            .as_ref()
-+            .and_then(|r| r.duplicate(rights::BASIC | rights::MODEL_STORE).ok());
++            .and_then(|r| r.duplicate(rights::MODEL_STORE).ok());
 +        let (Some(store), Ok(service)) = (store, self.service.duplicate(rights::SAME)) else {
 +            println!("init: cannot hand /bin/modeld its handles");
 +            return false;

@@ -106,6 +106,8 @@ struct Pending {
     head:Digest,
 }
 struct Service {
+    // Exclusive MODEL_STORE resource, no duplicate/transfer rights.
+    resource: Handle,
     pending:BTreeMap<u64,Pending>,
     next_proposal:u64,
     file: File,
@@ -121,8 +123,9 @@ struct Service {
 }
 
 impl Service {
-    fn open(file: File) -> Service {
+    fn open(file: File, resource: Handle) -> Service {
         let mut s = Service {
+            resource,
             pending:BTreeMap::new(),next_proposal:1,
             file,
             store: Store::default(),
@@ -278,16 +281,15 @@ impl Service {
                 return Err(Error::Malformed);
             }
         };
-        // From here the journal is being replaced: whatever happens, start again from what
-        // is on disk (a cut leaves a prefix of the backup, which replays as such).
-        self.stop = true;
-        let written = self
-            .file
-            .set_len(0)
-            .and_then(|()| self.file.write_all_at(&bytes, 0))
-            .and_then(|()| self.file.sync_all());
-        if written.is_err() {
-            println!("modeld: restoring {} failed; restarting", path);
+        // Keep the active journal untouched until a complete staging file is durable.
+        let staged = File::model_stage(&self.resource).map_err(|_|Error::Unavailable)?;
+        staged.write_all_at(&bytes,0).and_then(|()|staged.sync_all())
+            .map_err(|_|Error::Unavailable)?;
+        drop(staged);
+        // After attempting publication, do not serve using the old open inode.
+        self.stop=true;
+        if File::model_publish(&self.resource).is_err() {
+            println!("modeld: restore publication outcome unknown; restarting");
             return Err(Error::Unavailable);
         }
         println!(
@@ -843,8 +845,7 @@ fn main() {
             vibe_rt::process::exit(EXIT_NOTHING_TO_SERVE);
         }
     };
-    drop(store);
-    let mut svc = Service::open(file);
+    let mut svc = Service::open(file, store);
     let mut conns: Vec<Conn> = Vec::new();
     let mut items = Vec::new();
     loop {
