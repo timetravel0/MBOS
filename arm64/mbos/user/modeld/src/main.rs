@@ -80,6 +80,8 @@ struct Who {
     write: bool,
     /// May take a backup of the whole journal and (with `write`) restore one.
     backup: bool,
+    /// None only for launcher-bound or unrestricted legacy delegated channels.
+    object: Option<u64>,
 }
 
 struct Conn {
@@ -212,7 +214,7 @@ impl Service {
 
     /// Up to one message of the journal's bytes from `offset`.
     fn backup(&self, who: Who, offset: u64) -> Result<Reply, Error> {
-        if !who.backup || !self.live(who) {
+        if who.object.is_some() || !who.backup || !self.live(who) {
             return Err(Error::Denied);
         }
         if offset > self.end {
@@ -234,7 +236,7 @@ impl Service {
 
     /// Replaces the journal with the backup at `path` once it replays completely to `head`.
     fn restore_backup(&mut self, who: Who, path: &str, head: &Digest) -> Result<Reply, Error> {
-        if !who.backup || !self.writer(who) {
+        if who.object.is_some() || !who.backup || !self.writer(who) {
             return Err(Error::Denied);
         }
         let file = File::open(path).map_err(|_| Error::NotFound)?;
@@ -282,6 +284,7 @@ impl Service {
     }
 
     fn may(&self, who: Who, id: u64, op: Operation) -> bool {
+        if who.object.is_some_and(|allowed| allowed != id) { return false; }
         let session = who.session;
         let Some(g) = self.grants.get(&session.principal) else {
             return false;
@@ -422,7 +425,7 @@ impl Service {
         match req {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
-            Request::Delegate | Request::Append { .. } => Err(Error::Malformed),
+            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } => Err(Error::Malformed),
             Request::Trace { reference, incoming } => {
                 let readable = |id| self.may(s, id, Operation::Read);
                 let edges = if incoming {
@@ -439,6 +442,7 @@ impl Service {
                 Ok(Reply::Impact(impact))
             }
             Request::PreviewText { id, base, text } => {
+                if s.object.is_some() { return Err(Error::Denied); }
                 let rec=Record { principal:s.session.principal,
                     change:Change::Revise { id,base,text,restored_from:0 } };
                 let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
@@ -447,10 +451,10 @@ impl Service {
                 if review.impact.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
                 Ok(Reply::Preview { head:self.head, impact:review.impact })
             }
-            Request::Usage => Ok(Reply::Usage {
-                used: self.end,
-                limit: MAX_JOURNAL,
-            }),
+            Request::Usage => {
+                if s.object.is_some() || !self.live(s) { return Err(Error::Denied); }
+                Ok(Reply::Usage { used: self.end, limit: MAX_JOURNAL })
+            }
             Request::Backup { offset } => self.backup(s, offset),
             Request::RestoreBackup { .. } => Err(Error::Malformed),
             Request::List => Ok(self.listing(s, "")),
@@ -505,6 +509,7 @@ impl Service {
                 Ok(Reply::History { id, revisions })
             }
             Request::Create { name, text } => {
+                if s.object.is_some() { return Err(Error::Denied); }
                 let id = self.store.next_id();
                 self.write_check(
                     s,
@@ -636,6 +641,7 @@ impl Service {
                         },
                         write,
                         backup,
+                        object: None,
                     },
                     draft: Default::default(),
                 });
@@ -666,7 +672,7 @@ fn room(conns: &[Conn], principal: u32) -> Result<(), Error> {
 }
 
 /// A new channel bound to the same principal, grant generation and access as `who`.
-fn delegate(svc: &Service, who: Who, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
+fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
     let s = who.session;
     let live = svc
         .grants
@@ -675,6 +681,16 @@ fn delegate(svc: &Service, who: Who, conns: &mut Vec<Conn>) -> Result<Handle, Er
     if !live {
         return Err(Error::Denied);
     }
+    if svc.failed { return Err(Error::Unavailable); }
+    if let Some((id, write)) = scope {
+        if !svc.may(who,id,Operation::Read) || (write && !svc.may(who,id,Operation::Write)) {
+            return Err(Error::Denied);
+        }
+        if svc.store.get(id).is_none() { return Err(Error::NotFound); }
+        who.object = Some(id);
+        who.write = write;
+    }
+    // Legacy delegation from a scoped parent retains its exact scope and rights.
     room(conns, s.principal)?;
     let (client, server) = Channel::create().map_err(|_| Error::Exhausted)?;
     let h = client
@@ -737,11 +753,16 @@ fn main() {
                     continue;
                 }
                 let who = conns[i].who;
-                if let Ok((seq, Request::Delegate)) = Request::decode(&buf)
+                let delegation = match Request::decode(&buf) {
+                    Ok((seq, Request::Delegate)) => Some((seq,None)),
+                    Ok((seq, Request::DelegateObject{id,write})) => Some((seq,Some((id,write)))),
+                    _ => None,
+                };
+                if let Some((seq,scope)) = delegation
                     && hs.is_empty()
                 {
                     conns[i].draft.clear();
-                    let reply = delegate(&svc, who, &mut conns);
+                    let reply = delegate(&svc, who, scope, &mut conns);
                     let (bytes, mut out) = match reply {
                         Ok(h) => (Reply::Session.encode(seq), alloc::vec![h]),
                         Err(e) => (Reply::Failed(e).encode(seq), Vec::new()),

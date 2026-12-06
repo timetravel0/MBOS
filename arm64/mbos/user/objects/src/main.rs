@@ -3,7 +3,7 @@
 //! Lists the model documents the app's principal may read, creates new ones, shows a
 //! document's revision history with a read-only view of any revision, restores an earlier
 //! revision as a new one (after a confirmation), and opens a document in the Editor with a
-//! delegated client channel (`Request::Delegate`): both apps then edit the same
+//! object-scoped delegated client channel (`Request::DelegateObject`): both apps then edit the same
 //! authoritative object, never a copy. Changes committed elsewhere arrive as notices and
 //! refresh the view. It holds no document state of its own besides what it shows.
 //!
@@ -927,7 +927,7 @@ impl Explorer {
 
     fn open(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
-        let h = match self.client.as_mut().map(|c| c.delegate()) {
+        let h = match self.client.as_mut().map(|c| c.delegate_object(id,true)) {
             Some(Ok(h)) => h,
             Some(Err(f)) => return self.say(ui, &describe(f)),
             None => return,

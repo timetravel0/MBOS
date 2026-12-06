@@ -143,3 +143,5 @@ modeld restarts, planted journal from an unpatched kernel, backups as plain unen
 and unsigned files (a restore trusts the backup's records, principals included, once the user
 confirms; the restore path is opened with modeld's own file access, so its answers reveal
 whether a file exists), no encryption at rest.
+
+ARM64 object channel attenuation: the trusted service stores the scope per connection, not in client requests. A delegated object channel cannot widen its scope or write right, including legacy redelegation; backup authority is stripped. List/search, notifications and graph endpoints use the same scope check. Trusted launcher bindings remain principal-wide, and revocation remains principal-wide. No persistent ACL or per-object revocation claim. Preview head and timing are possible global-state side channels; do not expose global preview digests to restricted clients.

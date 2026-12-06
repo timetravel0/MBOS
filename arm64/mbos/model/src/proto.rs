@@ -57,6 +57,8 @@ pub enum Request {
     List,
     Trace { reference: Reference, incoming: bool },
     Impact { id: u64 },
+    /// Attenuate a delegated channel to one existing object, optionally read-only.
+    DelegateObject { id: u64, write: bool },
     PreviewText { id: u64, base: u64, text: String },
     /// `rev` 0: the current revision; the text from byte `offset` on (a character boundary).
     Read {
@@ -214,6 +216,7 @@ impl Request {
             Request::Write { id, base, text } => w.u8(5).u64(*id).u64(*base).str(text),
             Request::Restore { id, base, rev } => w.u8(6).u64(*id).u64(*base).u64(*rev),
             Request::Delegate => w.u8(7),
+            Request::DelegateObject { id, write } => w.u8(17).u64(*id).u8(*write as u8),
             Request::Set { id, field } => {
                 w.u8(8).u64(*id);
                 field.encode(&mut w);
@@ -257,6 +260,7 @@ impl Request {
                 rev: r.u64()?,
             },
             7 => Request::Delegate,
+            17 => Request::DelegateObject { id: r.u64()?, write: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
             8 => Request::Set {
                 id: r.u64()?,
                 field: Field::decode(&mut r)?,
@@ -785,7 +789,7 @@ mod semantic_wire_tests {
     #[test]
     fn semantic_messages_round_trip_and_reject_trailing_bytes() {
         let reference = Reference { id: 4, revision: 2 };
-        for req in [Request::Trace { reference, incoming:true }, Request::Impact { id:4 },
+        for req in [Request::Trace { reference, incoming:true }, Request::Impact { id:4 }, Request::DelegateObject { id:4, write:false },
             Request::PreviewText { id:4,base:2,text:"new".into() }] {
             let mut b=req.encode(7);
             assert_eq!(Request::decode(&b),Ok((7,req)));

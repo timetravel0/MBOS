@@ -260,6 +260,14 @@ impl Client {
         }
     }
 
+    /// Delegate a channel restricted to exactly one object and at most the parent's rights.
+    pub fn delegate_object(&mut self,id:u64,write:bool) -> core::result::Result<Handle,Failure> {
+        match self.exchange(&Request::DelegateObject{id,write})? {
+            (Reply::Session,mut hs) if hs.len()==1 => Ok(hs.pop().unwrap()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
     fn exchange(&mut self, req: &Request) -> core::result::Result<(Reply, Vec<Handle>), Failure> {
         self.seq = self.seq.wrapping_add(1).max(1);
         let seq = self.seq;

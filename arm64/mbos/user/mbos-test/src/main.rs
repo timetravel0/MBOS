@@ -477,6 +477,33 @@ fn first(t: &mut T, ctl: &Control) {
         "read-only principal can search",
     );
     large(t, &mut a, &mut b, &mut r);
+    // A guide object is present but outside the delegated document scope.
+    let other=1u64;
+    let mut scoped=Client::from_handle(a.delegate_object(id,true).unwrap());
+    t.check(doc(&mut scoped,id,0).is_some() &&
+        matches!(scoped.call(&Request::List),Ok(Reply::Listing(v)) if v.len()==1 && v[0].id==id) &&
+        denied(&scoped.call(&Request::Read{id:other,rev:0,offset:0})) &&
+        denied(&scoped.call(&Request::History{id:other})) &&
+        denied(&scoped.call(&Request::Write{id:other,base:1,text:"no".into()})) &&
+        denied(&scoped.call(&Request::Create{name:"no".into(),text:"".into()})) &&
+        denied(&scoped.call(&Request::Usage)) &&
+        denied(&scoped.call(&Request::Backup{offset:0})) &&
+        denied(&scoped.call(&Request::Impact{id:other})) &&
+        denied(&scoped.call(&Request::Trace{reference:mbos_client::model::semantic::Reference{id:other,revision:0},incoming:false})),
+        "object scope mediates read, history, listing, write, create, backup, usage and graph");
+    t.check(matches!(scoped.delegate_object(other,false),Err(Failure::Service(E::Denied))) &&
+        matches!(r.delegate_object(id,true),Err(Failure::Service(E::Denied))),
+        "object scope and read-only rights cannot be widened");
+    let mut child=Client::from_handle(scoped.delegate().unwrap());
+    t.check(doc(&mut child,id,0).is_some() &&
+        denied(&child.call(&Request::Read{id:other,rev:0,offset:0})),
+        "legacy redelegation preserves scope");
+    let mut readonly=Client::from_handle(scoped.delegate_object(id,false).unwrap());
+    t.check(doc(&mut readonly,id,0).is_some() &&
+        denied(&readonly.call(&Request::Write{id,base:2,text:"no".into()})) &&
+        matches!(readonly.delegate_object(id,true),Err(Failure::Service(E::Denied))),
+        "attenuated read-only child cannot write or elevate");
+    drop((scoped,child,readonly));
 
     let mut d = r.delegate().map(Client::from_handle);
     t.check(
