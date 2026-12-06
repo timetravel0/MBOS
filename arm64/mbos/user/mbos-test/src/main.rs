@@ -232,6 +232,7 @@ fn journal_unreachable(t: &mut T) {
     for p in [
         "/data/.model",
         "/data/.model/journal",
+        "/data/.model/journal.next",
         "/data/./.model/journal",
         "/data/x/../.model/journal",
         "//data//.model",
@@ -272,8 +273,25 @@ fn journal_unreachable(t: &mut T) {
     );
     let listed = fs::read_dir("/data").map(|d| d.flatten().any(|e| e.name == ".model"));
     t.check(listed == Ok(false), "/data listing hides the store");
-    let fake = vibe_rt::sys::model_store_open(0);
-    t.check(fake.is_err(), "MODEL_STORE_OPEN without a resource refused");
+    for mode in [0, 1, 2] {
+        t.check(
+            vibe_rt::sys::model_store_open(0, mode).is_err(),
+            &format!("MODEL_STORE_OPEN mode {mode} without a resource refused"),
+        );
+    }
+    let (fake, _peer) = Channel::create().unwrap();
+    let fake = fake.into_handle();
+    for mode in [0, 1, 2] {
+        t.check(
+            vibe_rt::sys::model_store_open(fake.raw(), mode).is_err(),
+            &format!("MODEL_STORE_OPEN mode {mode} with a channel refused"),
+        );
+    }
+    t.check(
+        fs::remove_file("/data/.model/journal.next").is_err()
+            && fs::rename("/data/decoy", "/data/.model/journal.next").is_err(),
+        "staged journal protected from unlink and replacement",
+    );
 }
 
 fn malformed(t: &mut T, h: vibe_rt::Handle) {
