@@ -95,10 +95,14 @@ ARM64 channel writes are bounded by the existing 64-message queue and 4 MiB per-
 unread-message budget, plus a 64 KiB unread budget for each recipient endpoint. Payloads
 and transferred handles count toward that endpoint budget. When the recipient queue cannot
 accept a message, a write returns `SHOULD_WAIT` and the writer's `WRITABLE` signal clears;
-draining or closing the receiving endpoint releases queued capacity. A single message larger
-than the endpoint budget returns `LIMIT`. Writers should wait for `WRITABLE` after
-`SHOULD_WAIT`, or close the connection when its peer is no longer usable, rather than retrying
-in a busy loop. The Model Service also closes clients that stop consuming responses. These
+draining or closing the receiving endpoint releases queued capacity. An empty endpoint
+accepts any message the ABI allows (up to 64 KiB of data and 16 handles), so a valid message
+is never refused outright; at most one such message exceeds the budget. Writers should wait
+for `WRITABLE` after `SHOULD_WAIT`, or close the connection when its peer is no longer usable,
+rather than retrying in a busy loop. The Model Service stops reading a client whose reply does
+not fit until the client reads again; `Changed` notices that do not fit are dropped, so a
+client that falls behind should re-read the objects it shows. A revoked client's channels are
+refused but keep the client's service slots until it closes them. These
 limits bound retained IPC memory; they do not replace service authorization or transaction
 checks. See [ADR-0021](adr/0021-arm64-model-service.md) for the service boundary and remaining
 acceptance requirements.

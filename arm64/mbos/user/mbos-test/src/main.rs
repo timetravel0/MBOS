@@ -44,6 +44,9 @@ const USER: u32 = 1000;
 const READER: u32 = 2000;
 const REVOKED: u32 = 3000;
 const QUOTA: u32 = 4000;
+const FLOOD: u32 = 5000;
+const WATCHER: u32 = 6000;
+const LATE: u32 = 7000;
 const NAME: &str = "Meeting notes";
 const THESIS: &str = "Thesis";
 
@@ -668,46 +671,7 @@ fn first(t: &mut T, ctl: &Control) {
     );
     drop(extra);
 
-    // A channel that never reads replies must exhaust only its own kernel-accounted
-    // recipient budget; the service closes it and keeps serving another principal.
-    let stalled = Channel::from_handle(ctl.bind(QUOTA, false).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut sent = 0usize;
-    let mut disconnected = false;
-    'flood: for seq in 1..4096u32 {
-        let bytes = Request::List.encode(seq);
-        loop {
-            match stalled.write(&bytes, &mut Vec::new()) {
-                Ok(()) => { sent += 1; break; }
-                Err(e) if e == vibe_rt::Error::SHOULD_WAIT => {
-                    match stalled.as_handle().wait(
-                        vibe_rt::abi::signals::WRITABLE | vibe_rt::abi::signals::PEER_CLOSED,
-                        Some(deadline),
-                    ) {
-                        Ok(s) if s & vibe_rt::abi::signals::PEER_CLOSED != 0 => {
-                            disconnected = true;
-                            break 'flood;
-                        }
-                        Ok(_) => continue,
-                        Err(_) => break 'flood,
-                    }
-                }
-                Err(e) if e == vibe_rt::Error::PEER_CLOSED => {
-                    disconnected = true;
-                    break 'flood;
-                }
-                Err(_) => break 'flood,
-            }
-        }
-    }
-    let latency_start = Instant::now();
-    let responsive = matches!(y.call(&Request::List), Ok(Reply::Listing(_)));
-    let latency_us = latency_start.elapsed().as_micros();
-    println!("MBOS H3 responsive-client latency: {} us after {} stalled requests", latency_us, sent);
-    t.check(
-        sent > 0 && disconnected && responsive && latency_us < 1_000_000,
-        "a non-reading client is disconnected at its endpoint budget; another principal remains responsive",
-    );
+    ipc_isolation(t, ctl, &mut a, &mut y, id);
 
     malformed(t, ctl.bind(USER, true).unwrap());
     // Real graph across native client channels, persisted before backup/restart.
@@ -715,6 +679,182 @@ fn first(t: &mut T, ctl: &Control) {
     governance(t,ctl);
     // Last: a restore stops the service, so every channel above closes.
     backups(t, ctl);
+}
+
+/// Writes `List` requests without reading the replies until the service takes no more for
+/// 3 s (or closes the channel). Returns how many it took.
+fn flood(ch: &Channel) -> usize {
+    use vibe_rt::abi::signals::{PEER_CLOSED, WRITABLE};
+    let mut sent = 0;
+    for seq in 1..4096u32 {
+        let bytes = Request::List.encode(seq);
+        loop {
+            match ch.write(&bytes, &mut Vec::new()) {
+                Ok(()) => break sent += 1,
+                Err(e) if e == vibe_rt::Error::SHOULD_WAIT => {
+                    let until = Some(Instant::now() + Duration::from_secs(3));
+                    match ch.as_handle().wait(WRITABLE | PEER_CLOSED, until) {
+                        Ok(s) if s & PEER_CLOSED == 0 => {}
+                        _ => return sent,
+                    }
+                }
+                Err(_) => return sent,
+            }
+        }
+    }
+    sent
+}
+
+/// The service still holds its end (a closed channel would release what it pins).
+fn held(ch: &Channel) -> bool {
+    let now = Some(Instant::now());
+    ch.as_handle().wait(vibe_rt::abi::signals::PEER_CLOSED, now).is_err()
+}
+
+/// `List` for `c`, and how long it took (µs).
+fn timed_list(c: &mut Client) -> (bool, u64) {
+    let t0 = Instant::now();
+    let ok = matches!(c.call(&Request::List), Ok(Reply::Listing(_)));
+    (ok, t0.elapsed().as_micros() as u64)
+}
+
+/// H3: clients that stop reading pin only their own kernel-accounted endpoint budgets, held
+/// in their principal's slots until closed; other principals stay served.
+fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u64) {
+    // One stalled channel.
+    let stalled = Channel::from_handle(ctl.bind(QUOTA, false).unwrap());
+    let sent = flood(&stalled);
+    let (ok, us) = timed_list(y);
+    println!("MBOS H3 responsive-client latency: {} us after {} stalled requests", us, sent);
+    t.check(
+        sent > 0 && held(&stalled) && ok && us < 1_000_000,
+        "a non-reading channel is held at its endpoint budget; another principal remains responsive",
+    );
+    drop(stalled);
+
+    // Every slot of one principal stalled: the principal cannot get past its 16 slots by
+    // letting channels be dropped and asking for new ones, its live channel and other
+    // principals are still served, and closing the stalled channels frees the slots.
+    let mut live = Client::from_handle(ctl.bind(FLOOD, false).unwrap());
+    let mut stalled = Vec::new();
+    for _ in 0..15 {
+        match live.delegate() {
+            Ok(h) => stalled.push(Channel::from_handle(h)),
+            Err(_) => break,
+        }
+    }
+    let sent: usize = stalled.iter().map(flood).sum();
+    let all_held = stalled.len() == 15 && stalled.iter().all(held);
+    let refused = matches!(live.delegate(), Err(Failure::Service(E::Exhausted)));
+    let (own, _) = timed_list(&mut live);
+    let (ok, us) = timed_list(y);
+    let read = doc(y, id, 0).is_some();
+    println!("MBOS H3 same-principal flood: {} channels held after {} requests; other principal List {} us", stalled.len(), sent, us);
+    t.check(
+        all_held && refused && own && ok && read && us < 1_000_000,
+        "15 stalled channels of one principal are held in its quota; its live channel and another principal are served",
+    );
+    drop(stalled);
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut again = live.delegate();
+    while again.is_err() && Instant::now() < end {
+        vibe_rt::time::sleep(Duration::from_millis(20));
+        again = live.delegate();
+    }
+    t.check(
+        again.is_ok_and(|h| timed_list(&mut Client::from_handle(h)).0),
+        "closing the stalled channels returns the principal's slots",
+    );
+    drop(live);
+
+    // Notification pressure: a watcher that never reads while another principal commits
+    // more changes than its queue holds. Commits stay prompt, notices beyond the queue are
+    // dropped (best effort), and a request the watcher sends with its queue still full is
+    // answered once it reads (the reply waits in the service, the channel stays open).
+    let watcher = Channel::from_handle(ctl.bind(WATCHER, false).unwrap());
+    let (nid, mut rev) = a.create("H3 notices", "0").unwrap();
+    let mut slowest = 0;
+    let mut committed = 0;
+    for i in 1..=80 {
+        let t0 = Instant::now();
+        match a.write(nid, rev, &format!("{i}")) {
+            Ok(r) => {
+                rev = r;
+                committed += 1;
+            }
+            Err(_) => break,
+        }
+        slowest = slowest.max(t0.elapsed().as_micros() as u64);
+    }
+    let (ok, us) = timed_list(y);
+    println!("MBOS H3 notification pressure: {} commits, slowest {} us; other principal List {} us", committed, slowest, us);
+    t.check(
+        committed == 80 && slowest < 1_000_000 && ok && us < 1_000_000,
+        "commits and other principals are not slowed by a watcher that does not read",
+    );
+    watcher.write(&Request::List.encode(1), &mut Vec::new()).unwrap();
+    // Let the service answer while the watcher's queue is still full.
+    vibe_rt::time::sleep(Duration::from_millis(500));
+    let (mut notices, mut mine, mut answered) = (0, true, false);
+    let end = Some(Instant::now() + Duration::from_secs(5));
+    while !answered {
+        let (mut buf, mut hs) = (Vec::new(), Vec::new());
+        if watcher.recv(&mut buf, &mut hs, end).is_err() {
+            break;
+        }
+        match Reply::decode(&buf) {
+            Ok((0, Reply::Changed { id, .. })) => {
+                notices += 1;
+                mine &= id == nid;
+            }
+            Ok((1, Reply::Listing(_))) => answered = true,
+            _ => break,
+        }
+    }
+    println!("MBOS H3 notification pressure: watcher read {} notices, then its reply: {}", notices, answered);
+    t.check(
+        notices == vibe_rt::abi::limits::CHANNEL_QUEUE_MAX && mine && answered,
+        "a watcher with a full queue of notices holds one queue and is answered once it reads",
+    );
+    let mut w = Client::from_handle(watcher.into_handle());
+    t.check(
+        doc(&mut w, nid, 0).is_some_and(|(r, s)| r == rev && s == "80"),
+        "the watcher is served the latest revision",
+    );
+    drop(w);
+
+    // Revocation with replies queued: one channel with an unread reply, one stalled.
+    let first = Channel::from_handle(ctl.bind(LATE, false).unwrap());
+    first.write(&Request::List.encode(1), &mut Vec::new()).unwrap();
+    let readable = first
+        .as_handle()
+        .wait(vibe_rt::abi::signals::READABLE, Some(Instant::now() + Duration::from_secs(5)))
+        .is_ok();
+    let stalled = Channel::from_handle(ctl.bind(LATE, false).unwrap());
+    let sent = flood(&stalled);
+    ctl.revoke(LATE).unwrap();
+    let (mut buf, mut hs) = (Vec::new(), Vec::new());
+    let queued = first.read(&mut buf, &mut hs).is_ok()
+        && matches!(Reply::decode(&buf), Ok((1, Reply::Listing(_))));
+    let mut first = Client::from_handle(first.into_handle());
+    // The revocation travels on the control channel, which may be read after this request.
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut refused = false;
+    while !refused && Instant::now() < end {
+        refused = cut(&first.call(&Request::List));
+    }
+    refused &= cut(&first.call(&Request::Read { id: nid, rev: 0, offset: 0 }));
+    let (ok, us) = timed_list(y);
+    let mut regranted = Client::from_handle(ctl.bind(LATE, false).unwrap());
+    println!("MBOS H3 revoke with queued replies: {} stalled requests; other principal List {} us (readable {} queued {} held {} refused {} served {})", sent, us, readable, queued, held(&stalled), refused, ok);
+    t.check(
+        readable && queued && sent > 0 && held(&stalled) && refused && ok && us < 1_000_000,
+        "after revocation, replies queued earlier stay readable, nothing new is served, other principals are",
+    );
+    t.check(
+        doc(&mut regranted, nid, 0).is_some(),
+        "a re-granted principal is served on a new channel",
+    );
 }
 
 fn governance(t:&mut T,ctl:&Control) {

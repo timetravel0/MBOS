@@ -111,23 +111,33 @@ Independent review of the first increment (findings fixed): the service serves a
 `WAIT_MANY_MAX - 1` channels, 16 per principal, and only channels carrying
 `READ | WRITE | WAIT`; a failed wait stops it instead of spinning; write access belongs
 to each channel (a later bind of the same principal does not change it); revocation
-closes the principal's channels; a zeroed frame header is a torn tail only when what
+refuses the principal's channels (H3: they keep their slots until the client closes them,
+see below); a zeroed frame header is a torn tail only when what
 follows fits in one append, otherwise the journal is damaged; an append whose undo also
 failed is reported as "outcome unknown" and the service refuses further requests.
 
 Open findings, accepted for this slice and tracked for the next:
 
-- H3 adds a 64 KiB kernel-accounted unread-byte cap per recipient endpoint, including
-  transferred handles, alongside the existing 64-message queue cap and 4 MiB process
-  aggregate cap. A full endpoint loses `WRITABLE`, receives `SHOULD_WAIT`, and regains
-  writability as its queue drains; queued charges release on dequeue or destruction.
-  Oversized single messages receive `LIMIT`. With modeld's existing 16-connection
-  per-principal limit, one principal can retain at most 1 MiB across its channels.
-  Local QEMU acceptance confirms one non-reading client was disconnected after 73
-  requests while a second principal's List completed in 3,593 μs. This is one TCG
-  observation, not a comparative benchmark. Same-principal multi-connection flood,
-  notification stress, revocation with queued replies, full CI and independent review
-  remain open; this mitigation is not yet H3 closure.
+- H3 (IPC resource isolation). Kernel: a 64 KiB unread-byte budget per recipient
+  endpoint, payload and transferred handles included, beside the 64-message queue cap and
+  the writer's 4 MiB process budget. A full endpoint clears the writer's `WRITABLE` and
+  returns `SHOULD_WAIT`; dequeue or endpoint destruction releases the charge. An empty
+  endpoint accepts any message the ABI allows, so no valid message is refused (the first
+  version returned `LIMIT` for 64 KiB of data plus a handle).
+  modeld: replies stay charged to modeld until read or until the client end closes, also
+  after modeld drops its end. Dropping stalled or revoked channels at once therefore let a
+  principal pin 64 KiB per cycle (stall, get dropped, delegate again) until modeld's budget
+  was gone. Now a reply that does not fit becomes the channel's one pending reply, the
+  channel is not read until it is queued (the client reads again) or the client closes it,
+  and stalled and revoked channels keep their principal's slots until then. Every queued
+  reply therefore sits behind a server end in modeld's table: at most 63 × 64 KiB
+  = 4,032 KiB, under the 4 MiB budget (checked at compile time), plus one pending reply
+  per channel in modeld's memory. `Changed` notices are best effort: dropped when they do
+  not fit or a reply is pending. Residual: a revoked app that keeps its channels open
+  keeps up to 16 slots and 1 MiB of modeld's budget, and a re-grant to the same principal
+  shares those 16 slots until it closes them; a write failing with an error other than
+  `SHOULD_WAIT` (a closed client, `NO_MEMORY` when the kernel's global budget is gone)
+  still drops the channel.
 - Documents hold at most 1 MiB of text (decision 10); larger files are refused at import.
   The 32 KiB limit of the first slice was the first one met in real use (a 40 KB thesis
   chapter). A granted app can hold up to 1 MiB of parts per channel, 8 MiB in all.

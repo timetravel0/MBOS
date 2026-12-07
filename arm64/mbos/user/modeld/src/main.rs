@@ -54,6 +54,13 @@ vibe_rt::entry!(main);
 const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - 1;
 /// Most channels of one principal, so one app cannot take every slot.
 const MAX_PER_PRINCIPAL: usize = 16;
+// Every reply modeld has queued waits at a client end whose server end is still in `conns`
+// (a channel leaves only when its client closes it, or after a write fails other than with
+// `SHOULD_WAIT`). Each end holds at most `CHANNEL_BYTES_PER_ENDPOINT` of replies (none is
+// larger), so modeld's unread replies never reach its process budget: one principal cannot
+// make replies to another fail. Beyond that, each channel holds at most one pending reply
+// in modeld's own memory (`Conn::pending`).
+const _: () = assert!(MAX_CLIENTS * limits::CHANNEL_BYTES_PER_ENDPOINT <= limits::CHANNEL_BYTES_PER_PROCESS);
 /// Rights a bound channel needs to be served (a channel without `WAIT` would make every
 /// `wait_many` fail).
 const SERVED: u32 = rights::READ | rights::WRITE | rights::WAIT;
@@ -91,6 +98,10 @@ struct Conn {
     who: Who,
     /// Text parts appended for the next `Create` or `Write` (`Request::Append`).
     draft: alloc::string::String,
+    /// A reply the client's end had no room for (`SHOULD_WAIT`). Until it is queued the
+    /// channel is not read, so a client that stops reading stops being served, keeps only its
+    /// own slot and endpoint budget, and is served again as soon as it reads.
+    pending: Option<(Vec<u8>, Vec<Handle>)>,
 }
 
 /// Most bytes of appended parts held for all channels together.
@@ -755,6 +766,7 @@ impl Service {
                         governance:0,
                     },
                     draft: Default::default(),
+                    pending: None,
                 });
             }
             Control::BindGovernance { principal,approve } => {
@@ -765,7 +777,7 @@ impl Service {
                 g.live=true;
                 conns.push(Conn{ch:Channel::from_handle(h),who:Who{
                     session:Session{principal,generation:g.generation},write:false,backup:false,
-                    object:None,governance:if approve {2}else{1}},draft:Default::default()});
+                    object:None,governance:if approve {2}else{1}},draft:Default::default(),pending:None});
             }
             Control::Revoke { principal } => {
                 self.pending.retain(|_,p|p.who.session.principal!=principal);
@@ -773,11 +785,25 @@ impl Service {
                     g.live = false;
                     g.generation += 1;
                 }
-                // Its channels can never be served again: free their slots now.
-                conns.retain(|c| c.who.session.principal != principal);
+                // Its channels are refused from now on (`live`) but keep their slots until
+                // closed: replies queued before the revocation stay charged to modeld until
+                // then, so dropping them here would let grant cycles pin modeld's budget.
                 println!("modeld: principal {} revoked", principal);
             }
         }
+    }
+}
+
+/// Queues `bytes` (and `hs`) for `c`'s client, or keeps them as its pending reply when its
+/// end is full. False when the channel must be closed (its client is gone).
+fn send(c: &mut Conn, bytes: Vec<u8>, mut hs: Vec<Handle>) -> bool {
+    match c.ch.write(&bytes, &mut hs) {
+        Ok(()) => true,
+        Err(vibe_rt::Error::SHOULD_WAIT) => {
+            c.pending = Some((bytes, hs));
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -829,6 +855,7 @@ fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut 
             ..who
         },
         draft: Default::default(),
+        pending: None,
     });
     Ok(h)
 }
@@ -858,7 +885,8 @@ fn main() {
         items.clear();
         items.push(wait_item(&control, signals::READABLE));
         for c in &conns {
-            items.push(wait_item(&c.ch, signals::READABLE | signals::PEER_CLOSED));
+            let wanted = if c.pending.is_some() { signals::WRITABLE } else { signals::READABLE };
+            items.push(wait_item(&c.ch, wanted | signals::PEER_CLOSED));
         }
         if let Err(e) = wait_many(&mut items, None) {
             // Every item is a channel checked to carry WAIT: this is a broken invariant.
@@ -868,6 +896,12 @@ fn main() {
         }
         let mut closed = Vec::new();
         for (i, it) in items[1..].iter().enumerate() {
+            if let Some((bytes, hs)) = conns[i].pending.take() {
+                if it.observed & signals::PEER_CLOSED != 0 || !send(&mut conns[i], bytes, hs) {
+                    closed.push(i);
+                }
+                continue;
+            }
             if it.observed & signals::READABLE != 0 {
                 let (mut buf, mut hs) = (Vec::new(), Vec::new());
                 if conns[i].ch.read(&mut buf, &mut hs).is_err() {
@@ -885,11 +919,11 @@ fn main() {
                 {
                     conns[i].draft = Default::default();
                     let reply = delegate(&svc, who, scope, &mut conns);
-                    let (bytes, mut out) = match reply {
+                    let (bytes, out) = match reply {
                         Ok(h) => (Reply::Session.encode(seq), alloc::vec![h]),
                         Err(e) => (Reply::Failed(e).encode(seq), Vec::new()),
                     };
-                    if conns[i].ch.write(&bytes, &mut out).is_err() {
+                    if !send(&mut conns[i], bytes, out) {
                         closed.push(i);
                     }
                     continue;
@@ -913,17 +947,16 @@ fn main() {
                         (0, Reply::Failed(Error::Malformed), None)
                     }
                 };
-                if conns[i]
-                    .ch
-                    .write(&reply.encode(seq), &mut Vec::new())
-                    .is_err()
-                {
+                if !send(&mut conns[i], reply.encode(seq), Vec::new()) {
                     closed.push(i);
                 }
                 if let Some((id, rev)) = changed {
                     let notice = Reply::Changed { id, rev }.encode(0);
                     for (j, c) in conns.iter().enumerate() {
-                        if j != i && svc.may(c.who, id, Operation::Read) {
+                        // Best effort: a notice that does not fit is dropped (a reply is
+                        // waiting for room, or the client is behind); never queued behind a
+                        // pending reply.
+                        if j != i && c.pending.is_none() && svc.may(c.who, id, Operation::Read) {
                             let _ = c.ch.write(&notice, &mut Vec::new());
                         }
                     }
