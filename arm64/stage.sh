@@ -16,11 +16,7 @@ git -C "$stage" reset -q --hard "$rev"
 git -C "$stage" clean -qfdx -e target
 for p in "$here"/patches/*.patch; do
   [ -e "$p" ] || continue
-  if [[ "$(basename "$p")" == 0002-ipc-resource-isolation.patch ]]; then
-    git -C "$stage" apply --unidiff-zero --whitespace=nowarn "$p"
-  else
-    git -C "$stage" apply --whitespace=nowarn "$p"
-  fi
+  git -C "$stage" apply --whitespace=nowarn "$p"
 done
 mkdir -p "$stage/mbos"
 for lib in model client; do

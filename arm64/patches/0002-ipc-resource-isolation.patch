@@ -1,12 +1,18 @@
 diff --git a/kernel/src/object/channel.rs b/kernel/src/object/channel.rs
-index 01e2c10..37d1eeb 100644
+index 01e2c10..f7fe543 100644
 --- a/kernel/src/object/channel.rs
 +++ b/kernel/src/object/channel.rs
-@@ -52,0 +53,16 @@ impl Charge {
+@@ -50,6 +50,25 @@ impl Charge {
+         self.bytes.load(Ordering::Relaxed)
+     }
+ 
++    /// An empty endpoint takes any valid message, so every message the ABI allows can be
++    /// delivered (at most `MSG_BYTES_MAX` + `MSG_HANDLES_MAX` handles over the budget, once);
++    /// otherwise the queued bytes stay within `CHANNEL_BYTES_PER_ENDPOINT`.
 +    fn try_charge_endpoint(&self, n: usize) -> bool {
 +        self.bytes.try_update(Ordering::AcqRel, Ordering::Relaxed, |b| {
 +            let next = b.checked_add(n)?;
-+            (next <= limits::CHANNEL_BYTES_PER_ENDPOINT).then_some(next)
++            (b == 0 || next <= limits::CHANNEL_BYTES_PER_ENDPOINT).then_some(next)
 +        }).is_ok()
 +    }
 +
@@ -19,63 +25,131 @@ index 01e2c10..37d1eeb 100644
 +        self.bytes.fetch_sub(n, Ordering::AcqRel);
 +    }
 +
-@@ -85,0 +102,2 @@ pub struct Message {
+     fn try_charge(&self, n: usize) -> bool {
+         self.bytes
+             .try_update(Ordering::AcqRel, Ordering::Relaxed, |b| {
+@@ -83,6 +102,8 @@ pub struct Message {
+     charge: Option<Arc<Charge>>,
+     /// Charged on top of `data.len()` (the minimum charge, [`Message::charge_handles`]).
+     extra: usize,
 +    /// The destination endpoint's queue budget, installed by `Channel::write`.
 +    recipient: Option<(Arc<Charge>, usize)>,
-@@ -106,0 +125 @@ impl Message {
+ }
+ 
+ impl Message {
+@@ -104,6 +125,7 @@ impl Message {
+             handles,
+             charge,
+             extra,
 +            recipient: None,
-@@ -143,0 +163,6 @@ impl Message {
+         })
+     }
+ 
+@@ -141,6 +163,12 @@ impl Message {
+         }
+         any
+     }
 +
 +    fn release_recipient(&mut self) {
 +        if let Some((c, n)) = self.recipient.take() {
 +            c.release_endpoint(n);
 +        }
 +    }
-@@ -151,0 +177 @@ impl Drop for Message {
+ }
+ 
+ impl Drop for Message {
+@@ -149,6 +177,7 @@ impl Drop for Message {
+             c.release(self.data.len() + self.extra);
+             GLOBAL.release(self.data.len() + self.extra);
+         }
 +        self.release_recipient();
-@@ -205,0 +232,2 @@ struct End {
+     }
+ }
+ 
+@@ -203,6 +232,8 @@ struct End {
+     /// Bumped (under `queue`'s lock) whenever a message carrying endpoints enters or leaves
+     /// the queue, so the collector can tell its snapshot of the queue is still current.
+     edges_ver: AtomicU64,
 +    /// Bytes queued here, independent of each sender's process aggregate.
 +    queued_bytes: Arc<Charge>,
-@@ -235,0 +264 @@ impl Channel {
+ }
+ 
+ struct Pair {
+@@ -233,6 +264,7 @@ impl Channel {
+             signals: SignalState::new(signals::WRITABLE),
+             closed: AtomicBool::new(false),
+             edges_ver: AtomicU64::new(0),
 +            queued_bytes: Arc::new(Charge::new()),
-@@ -279 +308 @@ impl Channel {
+         };
+         let pair = Arc::new(Pair {
+             ends: [end(), end()],
+@@ -276,7 +308,7 @@ impl Channel {
+     /// Queues `msg` on the peer. The checks and the enqueue are atomic with respect to other
+     /// writers; on error the message is handed back untouched so the caller can restore the
+     /// handles it carried.
 -    pub fn write(&self, msg: Message) -> Result<(), (Error, Message)> {
 +    pub fn write(&self, mut msg: Message) -> Result<(), (Error, Message)> {
-@@ -287,0 +317,10 @@ impl Channel {
+         let peer = self.peer();
+         let mut q = peer.queue.lock();
+         if peer.closed.load(Ordering::Acquire) {
+@@ -285,14 +317,24 @@ impl Channel {
+         if q.len() >= limits::CHANNEL_QUEUE_MAX {
+             return Err((Error::SHOULD_WAIT, msg));
+         }
 +        let charge = msg.data.len().max(MSG_MIN_CHARGE)
 +            + msg.handles.len() * HANDLE_CHARGE;
-+        if charge > limits::CHANNEL_BYTES_PER_ENDPOINT {
-+            return Err((Error::LIMIT, msg));
-+        }
 +        if !peer.queued_bytes.try_charge_endpoint(charge) {
 +            self.me().signals.update(signals::WRITABLE, 0);
 +            return Err((Error::SHOULD_WAIT, msg));
 +        }
 +        msg.recipient = Some((peer.queued_bytes.clone(), charge));
-@@ -288,0 +328,2 @@ impl Channel {
+         if q.try_reserve(1).is_err() {
 +            msg.recipient = None;
 +            peer.queued_bytes.release_endpoint(charge);
-@@ -295 +336,2 @@ impl Channel {
+             return Err((Error::NO_MEMORY, msg));
+         }
+         if msg.enter_queue() {
+             peer.edges_ver.fetch_add(1, Ordering::Release);
+         }
+         q.push_back(msg);
 -        let full = q.len() >= limits::CHANNEL_QUEUE_MAX;
 +        let full = q.len() >= limits::CHANNEL_QUEUE_MAX
 +            || !peer.queued_bytes.has_endpoint_room(MSG_MIN_CHARGE);
-@@ -327,2 +369 @@ impl Channel {
+         peer.signals.update(0, signals::READABLE);
+         if full {
+             self.me().signals.update(signals::WRITABLE, 0);
+@@ -324,17 +366,20 @@ impl Channel {
+             });
+         };
+         accept(front.data.len(), front.handles.len())?;
 -        let was_full = q.len() >= limits::CHANNEL_QUEUE_MAX;
 -        let msg = q.pop_front().expect("front exists");
 +        let mut msg = q.pop_front().expect("front exists");
-@@ -331,0 +373 @@ impl Channel {
+         if msg.leave_queue() {
+             me.edges_ver.fetch_add(1, Ordering::Release);
+         }
 +        msg.release_recipient();
-@@ -337 +379,4 @@ impl Channel {
+         if q.is_empty() {
+             me.signals.update(signals::READABLE, 0);
+         }
+         // Under the queue lock, so it cannot overtake a writer that just filled the queue
+         // again and cleared WRITABLE.
 -        if was_full && !self.peer_closed() {
 +        if !self.peer_closed()
 +            && q.len() < limits::CHANNEL_QUEUE_MAX
 +            && self.peer().queued_bytes.has_endpoint_room(MSG_MIN_CHARGE)
 +        {
+             self.peer().signals.update(0, signals::WRITABLE);
+         }
+         drop(q);
 diff --git a/kernel/src/object/tests.rs b/kernel/src/object/tests.rs
-index b108922..9a2907d 100644
+index b108922..9428f2f 100644
 --- a/kernel/src/object/tests.rs
 +++ b/kernel/src/object/tests.rs
-@@ -128,0 +129,42 @@ ktest!(
+@@ -126,6 +126,66 @@ ktest!(
+     }
+ );
+ 
 +ktest!(
 +    fn channel_unread_bytes_are_isolated_per_endpoint() {
 +        use super::channel::{HANDLE_CHARGE, MSG_MIN_CHARGE};
@@ -115,36 +189,80 @@ index b108922..9a2907d 100644
 +        let msg = Message::new(Vec::new(), vec![HandleEntry::new(v, rights::BASIC)], None).unwrap();
 +        assert_eq!(a.write(msg).unwrap_err().0, Error::SHOULD_WAIT);
 +        assert_eq!(b.queued(), count);
++
++        // Every message the ABI allows still reaches an empty endpoint (no LIMIT for a valid
++        // message), and nothing more is queued behind it until it is read.
++        let (a, b) = Channel::create();
++        let v = Vmo::new_anon(4096).unwrap();
++        let largest = || {
++            let hs = (0..limits::MSG_HANDLES_MAX)
++                .map(|_| HandleEntry::new(v.clone(), rights::BASIC))
++                .collect();
++            Message::new(vec![0u8; limits::MSG_BYTES_MAX], hs, None).unwrap()
++        };
++        a.write(largest()).map_err(|e| e.0).unwrap();
++        assert_eq!(a.signals().unwrap().get() & signals::WRITABLE, 0);
++        let small = Message::new(Vec::new(), Vec::new(), None).unwrap();
++        assert_eq!(a.write(small).unwrap_err().0, Error::SHOULD_WAIT);
++        b.read_if(|_, _| Ok(())).unwrap();
++        assert_ne!(a.signals().unwrap().get() & signals::WRITABLE, 0);
++        a.write(largest()).map_err(|e| e.0).unwrap();
 +    }
 +);
 +
-@@ -154 +196,4 @@ ktest!(
+ ktest!(
+     fn channel_deep_nesting_no_recursion() {
+         // 20000 channels nested in each other's queues: dropping the head must not overflow
+@@ -151,15 +211,21 @@ ktest!(
+ ktest!(
+     fn channel_charge_limits() {
+         let charge = Arc::new(super::channel::Charge::new());
 -        let (a, b) = Channel::create();
 +        let per_endpoint = limits::CHANNEL_BYTES_PER_ENDPOINT / limits::MSG_BYTES_MAX;
 +        let total = limits::CHANNEL_BYTES_PER_PROCESS / limits::MSG_BYTES_MAX;
 +        let mut writers = Vec::new();
 +        let mut readers = Vec::new();
-@@ -160,2 +205,4 @@ ktest!(
+         let big = || vec![0u8; limits::MSG_BYTES_MAX];
+         let mut n = 0;
+         loop {
+             match Message::new(big(), Vec::new(), Some(charge.clone())) {
+                 Ok(m) => {
 -                    if a.write(m).is_err() {
 -                        break;
 +                    if n % per_endpoint == 0 {
 +                        let (a, b) = Channel::create();
 +                        writers.push(a);
 +                        readers.push(b);
-@@ -162,0 +210 @@ ktest!(
+                     }
 +                    if writers[n / per_endpoint].write(m).is_err() { break; }
-@@ -171 +219 @@ ktest!(
+                     n += 1;
+                 }
+                 Err(e) => {
+@@ -168,9 +234,9 @@ ktest!(
+                 }
+             }
+         }
 -        assert_eq!(n, limits::CHANNEL_BYTES_PER_PROCESS / limits::MSG_BYTES_MAX);
 +        assert_eq!(n, total);
-@@ -173 +221 @@ ktest!(
+         assert_eq!(charge.bytes(), limits::CHANNEL_BYTES_PER_PROCESS);
 -        drop(b);
 +        drop(readers);
+         assert_eq!(
+             charge.bytes(),
+             0,
 diff --git a/libs/abi/src/lib.rs b/libs/abi/src/lib.rs
+index 77f9ef4..91abd7f 100644
 --- a/libs/abi/src/lib.rs
 +++ b/libs/abi/src/lib.rs
-@@ -1244,0 +1245,2 @@ pub mod limits {
+@@ -1242,6 +1242,8 @@ pub mod limits {
+     pub const CHANNEL_BYTES_PER_PROCESS: usize = 4 << 20;
+     pub const HANDLES_PER_PROCESS: usize = 1024;
+     pub const THREADS_PER_PROCESS: usize = 64;
 +    /// Unread message bytes queued for one channel endpoint, regardless of sender.
 +    pub const CHANNEL_BYTES_PER_ENDPOINT: usize = 64 << 10;
+     pub const PROCESSES_MAX: usize = 256;
+     pub const MAPPINGS_PER_PROCESS: usize = 4096;
+     pub const VMO_MAX: usize = 1 << 30;
 diff --git a/user/tests/src/t_chan.rs b/user/tests/src/t_chan.rs
 index 2d410ca..481b9b6 100644
 --- a/user/tests/src/t_chan.rs
@@ -160,3 +278,43 @@ index 2d410ca..481b9b6 100644
                  Err(e) => {
                      chans.push((a, b));
                      break 'outer e;
+diff --git a/user/tests/src/t_initctl.rs b/user/tests/src/t_initctl.rs
+index 9b9352d..9cce9d6 100644
+--- a/user/tests/src/t_initctl.rs
++++ b/user/tests/src/t_initctl.rs
+@@ -614,17 +614,30 @@ fn bad_clients() {
+     let bad = Client::connect(&cap).unwrap();
+     pump(&mut m, Duration::from_secs(5), |m| m.clients() == 2);
+     // Oversized messages and handles: strikes, then dropped.
++    // One oversized message fills init's end of the channel (the kernel's per-endpoint
++    // unread-byte budget): each further one waits for init to read, as any writer must.
+     let big = vec![0u8; vibe_rt::abi::limits::MSG_BYTES_MAX];
++    let mut waited = 0;
+     for i in 0..manager::CLIENT_STRIKES {
+-        if i % 2 == 0 {
+-            let _ = bad.channel().write(&big, &mut Vec::new());
++        let (data, mut hs) = if i % 2 == 0 {
++            (&big[..], Vec::new())
+         } else {
+             let v = Vmo::create(4096).unwrap();
+-            let _ = bad
+-                .channel()
+-                .write(&[initctl::RELOAD_SSHD], &mut vec![v.into_handle()]);
++            (&[initctl::RELOAD_SSHD][..], vec![v.into_handle()])
++        };
++        let end = Instant::after(Duration::from_secs(5));
++        loop {
++            match bad.channel().write(data, &mut hs) {
++                Err(Error::SHOULD_WAIT) => {
++                    check!(Instant::now() < end, "init never read malformed message {}", i);
++                    waited += 1;
++                    pump_for(&mut m, Duration::from_millis(10));
++                }
++                r => break check_eq!(r, Ok(())),
++            }
+         }
+     }
++    check!(waited > 0, "an oversized message did not fill the endpoint");
+     // Unknown operations are ignored, not strikes.
+     let _ = good.channel().write(&[200], &mut Vec::new());
+     pump(&mut m, Duration::from_secs(5), |m| m.clients() == 1);
