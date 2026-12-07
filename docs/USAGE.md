@@ -89,6 +89,20 @@ shortcuts. Start from a fresh data disk (`--disk new.img`) to see the whole guid
 and tests:
 [arm64/README.md](../arm64/README.md).
 
+### ARM64 channel backpressure
+
+ARM64 channel writes are bounded by the existing 64-message queue and 4 MiB per-process
+unread-message budget, plus a 64 KiB unread budget for each recipient endpoint. Payloads
+and transferred handles count toward that endpoint budget. When the recipient queue cannot
+accept a message, a write returns `SHOULD_WAIT` and the writer's `WRITABLE` signal clears;
+draining or closing the receiving endpoint releases queued capacity. A single message larger
+than the endpoint budget returns `LIMIT`. Writers should wait for `WRITABLE` after
+`SHOULD_WAIT`, or close the connection when its peer is no longer usable, rather than retrying
+in a busy loop. The Model Service also closes clients that stop consuming responses. These
+limits bound retained IPC memory; they do not replace service authorization or transaction
+checks. See [ADR-0021](adr/0021-arm64-model-service.md) for the service boundary and remaining
+acceptance requirements.
+
 ## Model-native documents
 
 Use a fresh guest database or unique object IDs:
