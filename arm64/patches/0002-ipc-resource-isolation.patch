@@ -145,3 +145,18 @@ diff --git a/libs/abi/src/lib.rs b/libs/abi/src/lib.rs
 @@ -1244,0 +1245,2 @@ pub mod limits {
 +    /// Unread message bytes queued for one channel endpoint, regardless of sender.
 +    pub const CHANNEL_BYTES_PER_ENDPOINT: usize = 64 << 10;
+diff --git a/user/tests/src/t_chan.rs b/user/tests/src/t_chan.rs
+index 2d410ca..481b9b6 100644
+--- a/user/tests/src/t_chan.rs
++++ b/user/tests/src/t_chan.rs
+@@ -261,6 +261,10 @@ fn flood() {
+         for _ in 0..limits::CHANNEL_QUEUE_MAX {
+             match a.write(&chunk, &mut Vec::new()) {
+                 Ok(()) => total += chunk.len(),
++                Err(Error::SHOULD_WAIT) => {
++                    chans.push((a, b));
++                    continue 'outer;
++                }
+                 Err(e) => {
+                     chans.push((a, b));
+                     break 'outer e;
