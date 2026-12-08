@@ -120,4 +120,52 @@ mod tests {
         }
         assert_eq!(store.apply(bind(0, 2, Properties::new())), Err(Error::Conflict));
     }
+    fn restore(id: u64, base: u64, from: u64) -> Record {
+        record(Change::Revise { id, base, text: "".into(), restored_from: from })
+    }
+    #[test]
+    fn type_identity_is_kept_across_restore_and_migration() {
+        let mut store = Store::default();
+        for rec in [
+            create(1), create(2), create(3),
+            record(Change::DefineSchema { id: 1, base: 1, schema: definition(false) }),
+            record(Change::DefineSchema { id: 3, base: 1, schema: definition(false) }),
+            bind(1, 2, Properties::new()),
+            record(Change::DefineSchema { id: 1, base: 2, schema: definition(true) }),
+            bind(2, 3, Properties::from([("email".into(), Value::Text("a@example.org".into()))])),
+        ] { store.apply(rec).unwrap(); }
+        // Negative: no change below may mutate either object.
+        for rec in [
+            restore(2, 3, 1),                                   // instance back to untyped
+            restore(1, 3, 1),                                   // schema back to plain object
+            record(Change::BindSchema { id: 2, base: 3, binding: Reference { id: 3, revision: 2 }, properties: Properties::new() }),
+            record(Change::DefineSchema { id: 2, base: 3, schema: definition(false) }),
+            record(Change::Properties { id: 1, base: 3, properties: Properties::new() }),
+            record(Change::BindSchema { id: 1, base: 3, binding: Reference { id: 3, revision: 2 }, properties: Properties::new() }),
+        ] {
+            assert_eq!(store.apply(rec), Err(Error::Malformed));
+            assert_eq!((store.get(1).unwrap().revision(), store.get(2).unwrap().revision()), (3, 3));
+        }
+        // Positive: restoring an earlier revision of the same type keeps its own pin.
+        assert_eq!(store.apply(restore(2, 3, 2)), Ok((2, 4)));
+        let rev = store.get(2).unwrap().latest();
+        assert_eq!(rev.binding, Some(Reference { id: 1, revision: 2 }));
+        assert!(rev.properties.is_empty());
+        assert_eq!(store.apply(restore(1, 3, 2)), Ok((1, 4)));
+        assert_eq!(store.get(1).unwrap().latest().schema, Some(definition(false)));
+    }
+    #[test]
+    fn replay_refuses_a_checksummed_record_that_breaks_its_schema() {
+        let mut head = [0; 32];
+        let mut bytes = alloc::vec::Vec::new();
+        for rec in [
+            create(1), create(2),
+            record(Change::DefineSchema { id: 1, base: 1, schema: definition(true) }),
+            bind(1, 2, Properties::new()), // required field missing, never committed
+        ] {
+            let (frame, next) = journal::frame(&head, &rec);
+            bytes.extend(frame); head = next;
+        }
+        assert!(journal::replay(&bytes).is_err());
+    }
 }
