@@ -13,6 +13,31 @@ works with them through the desktop applications, not through tests or IPC
 probes. Today on ARM64 the model core can do much of this, but no application
 exposes it.
 
+## Reference use case: a kitchen renovation
+
+Agreed with the owner as the first real-world use case; further use cases
+will be added later. Over three months a user collects a contractor's quote
+(PDF), a floor plan (photo), site-visit notes, two contractors with contact
+details and a decisions document. The quote is revised twice. Six months
+later there is a dispute: what exactly was agreed, and when?
+
+| # | User action | Today | Covered by |
+|---|---|---|---|
+| 1 | Import quote PDF and floor-plan photo | Refused: UTF-8 text ≤ 1 MiB only | Step 7 |
+| 2 | Create contractor "Mario Rossi" with phone/email | Plain text only; no schema IPC | Step 6 |
+| 3 | Decisions links accepted quote (pinned) and contractor (live) | Core only, no UI | Steps 1, 3 |
+| 4 | Revised quote imported as new revision of the same quote | Import always creates a new object | Step 7 |
+| 5 | What refers to this quote? | Trace IPC, no UI | Step 1 |
+| 6 | Budget changes: what is affected? | Impact IPC, no UI, unbounded traversal work | Step 4 |
+| 7 | Find everything about Mario Rossi | Name and current text only | Step 6 |
+| 8 | What did the decision say on 12 March? | Core replay only; revisions carry no time | Steps 2, 5 |
+| 9 | Who changed the quote link and why? | Principal only; no reason/time/source | Step 2 |
+| 10 | Share decisions read-only with a partner | Principal-wide grants; one desktop user | Later (P0 ACL, users) |
+| 11 | Back everything up | Works (A6) | none |
+
+The final acceptance of the project is this use case driven end to end in
+the emulator (rows 1–9 and 11), with screenshots, reboot and power cut.
+
 ## Where the project starts (2026-12-08, commit b2c16a8)
 
 - Documents (`arm64/mbos/user/objects`, ~1,100 lines) lists, searches,
@@ -123,7 +148,31 @@ the previous one is accepted.
   fields/links/used-by, follows a link, shows an older revision's links,
   survives reboot; hidden-target negative passes.
 
-### Step 2: edit fields and links (OS17, OS04)
+### Step 2: time and provenance on every revision (OS15, T04)
+
+Comes before any step that lets users create links or types, so that every
+semantic change made by users is dated and attributable.
+
+- New ADR (journal format, trust): each new record carries the commit time
+  from the kernel wall clock (`drivers/rtc.rs`), stamped by modeld, never
+  supplied by a client; an optional reason (bounded text) and source
+  (`desktop`, `import:<file name>`, `restore`, `backup-restore`). Times are
+  checked non-decreasing per journal at commit and replay; a clock set
+  backwards is refused or recorded explicitly (ADR decides), never silently
+  reordered.
+- Legacy records keep no time: shown as "time not recorded", never invented.
+- Trust statement: the RTC is the host clock under QEMU and settable by a
+  local administrator on hardware; it is attributable time, not a signed
+  timestamp.
+- Documents history shows who, when, source and reason; the save in
+  Documents and the Editor asks for an optional reason.
+- Negative: client-supplied time impossible by protocol; malformed and
+  decreasing times refused on replay; mixed legacy/new journal replays.
+- Recovery: power cut after commit → time and reason preserved.
+- Done when: e2e saves with a reason, history shows time/actor/reason,
+  reboot keeps it; replay matches; old journals still open.
+
+### Step 3: edit fields and links (OS17, OS04)
 
 - Add/change/remove a field of kind text, integer, true/false, or link.
   A link is chosen from a document picker (only readable documents) with a
@@ -148,7 +197,7 @@ the previous one is accepted.
 - Done when: e2e creates a link with the mouse, edits a field, hits a stale
   conflict from a second window, reboots and sees everything; replay matches.
 
-### Step 3: impact before saving (OS16)
+### Step 4: impact before saving (OS16)
 
 - Prerequisite (P1 hardening): bound `Trace`/`Impact` traversal work and
   allocations independently of store size; `Exhausted` instead of unbounded
@@ -165,7 +214,20 @@ the previous one is accepted.
 - Done when: e2e shows a diamond and a cycle impact list, a pinned dependant
   not counted, confirmation before save; hidden dependant not shown.
 
-### Step 4: types (schemas and typed entities) (OS17)
+### Step 5: view the past at a date (OS15, T02)
+
+- Documents gains "View as of…": the user picks a date and time; modeld
+  finds the last journal head at or before it and serves a read-only
+  snapshot (`replay_at`), with the same `may()` filtering; names, text,
+  fields and links as they were. Every view says "as of <time>, read-only".
+- A date before the first dated record is refused clearly ("no dated
+  history before …"), never mapped to the latest state.
+- New IPC request bounded in time and memory (replay of a prefix); ADR
+  amendment for the cost and for which grant may ask.
+- Done when: e2e changes the decisions document, views it at the earlier
+  time and sees the old text and old pinned link; reboot; replay matches.
+
+### Step 6: types (schemas and typed entities) (OS17)
 
 - New ADR (trust boundary): who may define/bind schemas (separate grant or
   any broad writer), IPC requests for `DefineSchema`/`BindSchema`, limits.
@@ -178,17 +240,21 @@ the previous one is accepted.
 - Negative: incompatible migration refused without mutation; schema object
   cannot get fields; restore across type identity refused (already core-
   tested, now through the UI).
+- Search by field and by link: "email contains rossi", "links to <object>"
+  (readable objects only, bounded results).
 - Done when: e2e defines "Person" with required "email", creates two
-  people, links a document to one, evolves the schema, migrates one entity,
-  reboots; replay matches.
+  people, links a document to one, finds it by field, evolves the schema,
+  migrates one entity, reboots; replay matches.
 
-### Step 5: files as model objects (OS12, OS17)
+### Step 7: files as model objects (OS12, OS17)
 
 - New ADR (journal format, limits, memory): binary content in the journal
   (new record kind, parts like `Append`), maximum size per object and total,
   memory of the projection (content must not be cloned per revision).
 - Documents imports any file from `/data` as an object with a content type;
   exports it back; text files keep working as today.
+- Import as a new revision of an existing object (quote v2 replaces v1,
+  same identity, pins to v1 unchanged), source recorded (step 2).
 - Which binary types the desktop can open: decision D3.
 - Recovery: power cut during a large import → either absent or complete;
   journal limit reached → clear refusal.
@@ -198,14 +264,15 @@ the previous one is accepted.
 ### Later (not in this project unless decided)
 
 Governed approval for field/link changes (extending R4); durable per-object
-ACL (P0); history of links across time ranges; AI proposals (OS13).
+ACL (P0) and real desktop users (use case row 10); history of links across
+time ranges; AI proposals (OS13).
 
 ## Open decisions for the owner
 
 - D1. Where the UI lives: A (Documents panel), B (Inspector app), C (Editor).
-- D2. Step 4 constraint scope: M3 subset only, or also link target type and
+- D2. Step 6 constraint scope: M3 subset only, or also link target type and
   cardinality, or also inheritance.
-- D3. Step 5 binary types: store and export only, or also open images
+- D3. Step 7 binary types: store and export only, or also open images
   (and which others).
 - D4. Freeze: lifted for this project only (recommended) or entirely.
 
