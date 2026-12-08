@@ -140,9 +140,11 @@ the previous one is accepted.
   existing guest tests for scoped channels (R1/R2) remain the evidence, and
   a UI-level hidden-target test waits for the durable ACL (P0). Recorded as
   residual risk, builder call (owner may override).
-- Fixture: the e2e creates linked documents through the existing guest
-  test client; the built-in guide is unchanged in step 1 (guide examples
-  are loaded by modeld and need link metadata; they move to step 3).
+- Fixture: the built-in guide declares fields and links (trailing `@field`
+  / `@link` lines, loaded by modeld on the first start as ordinary
+  `Properties` records by SYSTEM), so a fresh system shows a linked example
+  and the graphical e2e has links without a test client (the desktop e2e
+  has no model test client). No IPC or journal format change.
 - Done when: e2e opens Documents, selects a linked document, screenshots
   fields/links/used-by, follows a link, shows an older revision's links,
   survives reboot; hidden-target negative passes.
@@ -192,8 +194,6 @@ semantic change made by users is dated and attributable.
 - `WriteProperties` replaces the whole map: the form always starts from the
   full map read at the shown revision, so untouched fields are kept; the
   revision precondition refuses a map read from an older revision.
-- Built-in guide: modeld's guide loader gains link metadata so a fresh
-  system shows a small linked example (guide document about links).
 - Done when: e2e creates a link with the mouse, edits a field, hits a stale
   conflict from a second window, reboots and sees everything; replay matches.
 
