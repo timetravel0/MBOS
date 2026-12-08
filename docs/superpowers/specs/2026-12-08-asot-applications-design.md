@@ -1,8 +1,8 @@
 # Information as model objects in the applications (ARM64): project design
 
-Status: draft for owner approval. No implementation before approval of this
-document and of each step's definition below. ROADMAP remains the only place
-for verified status.
+Status: approved by the owner on 2026-12-08 with decisions D1–D5 below.
+Each step is implemented only after its detailed plan is written and agreed.
+ROADMAP remains the only place for verified status.
 
 ## Intent
 
@@ -76,8 +76,7 @@ the emulator (rows 1–9 and 11), with screenshots, reboot and power cut.
 
 - No business-domain application (PLM, finance, project management); those
   remain semantic test fixtures.
-- No general ontology editor with inheritance/cardinality in this project
-  unless the owner decides otherwise in step 6.
+- No ontology features beyond M3 (D2) and no file viewers (D3).
 - No second store or database; the journal stays the only authority.
 - No AI proposals in this project.
 - No change to the Linux profile.
@@ -101,7 +100,7 @@ the emulator (rows 1–9 and 11), with screenshots, reboot and power cut.
 - C. Inside the Editor. Same access problem as B and mixes text editing with
   graph editing.
 
-Owner choice: pending (see Open decisions, D1).
+Owner choice: A.
 
 ## Increments
 
@@ -115,9 +114,9 @@ the previous one is accepted.
 
 ### Step 0: decisions on record (docs only)
 
-- ROADMAP: owner lifts the freeze for this project only; P0 items (durable
-  ACL, mandatory governance) and the H3 review stay open and are listed as
-  residual risks.
+- AGENTS.md and ROADMAP: owner lifts the stabilization freeze entirely
+  (D4); P0 items (durable ACL, mandatory governance) and the H3 review stay
+  open and are listed as residual risks.
 - OS_SCENARIOS: add OS17 "Work with typed information" (see, link, type and
   change objects; see dependants and impact; deny hidden objects) and extend
   OS12 with "a file becomes a model object" for step 7.
@@ -157,17 +156,18 @@ semantic change made by users is dated and attributable.
   from the kernel wall clock (`drivers/rtc.rs`), stamped by modeld, never
   supplied by a client; an optional reason (bounded text) and source
   (`desktop`, `import:<file name>`, `restore`, `backup-restore`). Times are
-  checked non-decreasing per journal at commit and replay; a clock set
-  backwards is refused or recorded explicitly (ADR decides), never silently
-  reordered.
+  compared with the previous dated record at commit; a time earlier than
+  it is committed with an explicit clock-anomaly mark (D5), shown in
+  history, never refused, reordered or replaced by an invented time. Replay
+  verifies the mark is present exactly when the time goes backwards.
 - Legacy records keep no time: shown as "time not recorded", never invented.
 - Trust statement: the RTC is the host clock under QEMU and settable by a
   local administrator on hardware; it is attributable time, not a signed
   timestamp.
 - Documents history shows who, when, source and reason; the save in
   Documents and the Editor asks for an optional reason.
-- Negative: client-supplied time impossible by protocol; malformed and
-  decreasing times refused on replay; mixed legacy/new journal replays.
+- Negative: client-supplied time impossible by protocol; malformed times
+  and a backwards time without its anomaly mark refused on replay; mixed legacy/new journal replays.
 - Recovery: power cut after commit → time and reason preserved.
 - Done when: e2e saves with a reason, history shows time/actor/reason,
   reboot keeps it; replay matches; old journals still open.
@@ -235,8 +235,7 @@ semantic change made by users is dated and attributable.
   kind, required); "New ▸ <type>" creates an entity with a form generated
   from the schema's pinned revision; "Change type revision" migrates
   explicitly and shows which fields fail.
-- Constraint scope: decision D2 (current M3 subset only, or add link target
-  type and cardinality).
+- Constraint scope: current M3 subset only (D2).
 - Negative: incompatible migration refused without mutation; schema object
   cannot get fields; restore across type identity refused (already core-
   tested, now through the UI).
@@ -255,7 +254,7 @@ semantic change made by users is dated and attributable.
   exports it back; text files keep working as today.
 - Import as a new revision of an existing object (quote v2 replaces v1,
   same identity, pins to v1 unchanged), source recorded (step 2).
-- Which binary types the desktop can open: decision D3.
+- Binary objects are stored and exported only; the desktop does not open them (D3).
 - Recovery: power cut during a large import → either absent or complete;
   journal limit reached → clear refusal.
 - Done when: e2e imports a binary file, links it from a document, exports
@@ -267,14 +266,20 @@ Governed approval for field/link changes (extending R4); durable per-object
 ACL (P0) and real desktop users (use case row 10); history of links across
 time ranges; AI proposals (OS13).
 
-## Open decisions for the owner
+## Owner decisions (2026-12-08)
 
-- D1. Where the UI lives: A (Documents panel), B (Inspector app), C (Editor).
-- D2. Step 6 constraint scope: M3 subset only, or also link target type and
-  cardinality, or also inheritance.
-- D3. Step 7 binary types: store and export only, or also open images
-  (and which others).
-- D4. Freeze: lifted for this project only (recommended) or entirely.
+- D1. The UI lives in a Details panel inside Documents (approach A).
+- D2. Step 6 supports only what M3 supports today: versioned schemas,
+  required fields, known names, exact scalar/reference kinds, pinned
+  bindings, explicit migration. No link target types, cardinality or
+  inheritance.
+- D3. Step 7 stores and exports binary files only; the desktop does not
+  open them (no viewers).
+- D4. The stabilization freeze is lifted entirely (step 0 updates AGENTS.md
+  and ROADMAP); P0 items and the H3 review remain recorded open risks.
+- D5. A clock that moves backwards does not stop commits: the record keeps
+  its actual time and is marked as a clock anomaly, visible in history; it
+  is never reordered or given an invented time.
 
 ## Left to the builder
 
