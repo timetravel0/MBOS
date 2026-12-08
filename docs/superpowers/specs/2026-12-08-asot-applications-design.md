@@ -77,7 +77,7 @@ the emulator (rows 1–9 and 11), with screenshots, reboot and power cut.
 - No business-domain application (PLM, finance, project management); those
   remain semantic test fixtures.
 - No general ontology editor with inheritance/cardinality in this project
-  unless the owner decides otherwise in step 4.
+  unless the owner decides otherwise in step 6.
 - No second store or database; the journal stays the only authority.
 - No AI proposals in this project.
 - No change to the Linux profile.
@@ -120,7 +120,7 @@ the previous one is accepted.
   residual risks.
 - OS_SCENARIOS: add OS17 "Work with typed information" (see, link, type and
   change objects; see dependants and impact; deny hidden objects) and extend
-  OS12 with "a file becomes a model object" for step 5.
+  OS12 with "a file becomes a model object" for step 7.
 - Done when: docs committed, nothing else changes.
 
 ### Step 1: Details panel, read-only (OS15, OS17)
@@ -143,7 +143,7 @@ the previous one is accepted.
   residual risk, builder call (owner may override).
 - Fixture: the e2e creates linked documents through the existing guest
   test client; the built-in guide is unchanged in step 1 (guide examples
-  are loaded by modeld and need link metadata; they move to step 2).
+  are loaded by modeld and need link metadata; they move to step 3).
 - Done when: e2e opens Documents, selects a linked document, screenshots
   fields/links/used-by, follows a link, shows an older revision's links,
   survives reboot; hidden-target negative passes.
