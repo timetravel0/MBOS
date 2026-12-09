@@ -74,10 +74,12 @@ vertices through trace or impact. Never treat pinned edges as live updates.
 See docs/MODEL_ENGINE_CONTRACT.md for acceptance requirements; ROADMAP records
 verified evidence only. Do not claim traceability from revision history alone.
 
-## Stabilization freeze (owner decision)
+## Freeze lifted (owner decision, 2026-12-08)
 
-Do not expand functionality (including Model Inspector, new semantic operations,
-AI integrations or transactions) until current behavior is consolidated. Fix
-integrity, authorization, recovery, resource bounds and regression defects first.
+Functionality may grow again, following
+docs/superpowers/specs/2026-12-08-asot-applications-design.md. Integrity,
+authorization, recovery, resource-bound and regression defects still take
+priority over features. P0 items (durable ACL, mandatory governance) and the
+H3 independent review remain open risks.
 Require full green native/host CI and independent review of trust boundaries;
 record residual risks explicitly. Never confuse a mitigation with full closure.

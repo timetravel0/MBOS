@@ -16,7 +16,7 @@ sole source of verified status. Business examples are semantic fixtures only.
 | OS09 | Configure system | Change a setting through authorized interface, persist, roll back |
 | OS10 | Protect information | Distinct identities, scoped rights, deny unauthorized reads/writes |
 | OS11 | Recover | Crash or interrupted update preserves valid committed state or fails closed |
-| OS12 | Exchange information | Import/export ordinary text/files, controlled network access |
+| OS12 | Exchange information | Import/export ordinary text/files, controlled network access; a file (text or binary) becomes a model object and is exported identical |
 | OS13 | Use AI | Propose a scoped action; show impact; approve independently; audit outcome |
 | OS14 | Efficiency | Measure footprint, memory, boot and latency; investigate meaningful regressions without arbitrary size gates |
 
@@ -30,3 +30,4 @@ Do not mark a scenario complete without executable end-to-end evidence.
 
 | OS15 | Trace information | Follow a model's sources and consumers in both directions; reconstruct an exact historical baseline; deny hidden endpoints |
 | OS16 | Review a change | Preview direct/transitive live impact before commit, preserve pins, refuse stale or altered approvals, record attributable outcome |
+| OS17 | Work with typed information | See and change an object's fields and links, see what uses it and what a change affects, create typed entities; never reveal hidden objects |
