@@ -20,6 +20,7 @@ pub mod schema;
 pub mod graph;
 pub mod trace;
 pub mod preview;
+pub mod guide;
 
 use capability::{Grant, Operation, Request, permits};
 
