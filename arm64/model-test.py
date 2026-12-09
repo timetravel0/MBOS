@@ -68,18 +68,19 @@ def phase(name):
     return text
 
 
-# The built-in guide: two records (create, collection) per file, added on the first start.
+# The built-in guide: two records (create, collection) per file plus one links record
+# (09-collegamenti), added on the first start.
 guide = len(os.listdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mbos/assets/share/mbos/guide")))
 text = phase("first")
 check("modeld: ready, 0 records" in text, "first boot: empty journal")
-check(f"modeld: first start: added {guide} guide documents" in text, f"first boot: {guide} guide documents added")
+check(f"modeld: first start: added {guide} guide documents, 1 with links" in text, f"first boot: {guide} guide documents added, 1 with links")
 check("fs: model store opened by pid" in text, "the kernel logged the store's only opener")
 check("modeld: restored " in text and "init: /bin/modeld exited with 0, restarting" in text,
       "first boot: a restored backup restarts the service")
 check(text.count("init: started /bin/modeld") == 2, "first boot: init started the service twice")
 text = phase("second")
-want = 2 * guide + 22 + 81
-check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 5 revisions, 5 attribute changes, 5 large-document revisions, 4 semantic graph records, 3 governed records, H3 notification object: 1 create + 80 revisions)")
+want = 2 * guide + 1 + 22 + 81
+check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 1 guide links record, 5 revisions, 5 attribute changes, 5 large-document revisions, 4 semantic graph records, 3 governed records, H3 notification object: 1 create + 80 revisions)")
 check("guide documents" not in text, "second boot: the guide is not added again")
 
 journal = os.path.join(out, "journal.orig")

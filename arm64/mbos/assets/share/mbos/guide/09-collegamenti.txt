@@ -1,0 +1,27 @@
+Collegamenti
+
+In MBOS un documento non è solo testo: può avere campi e collegamenti ad altri
+documenti. Questo documento ne ha alcuni, che vedi nella colonna Details di Documents.
+
+Campi
+- Un campo ha un nome e un valore: testo, numero, sì/no oppure un collegamento.
+- Qui il campo "argomento" vale "Collegamenti".
+
+Collegamenti
+- Un collegamento "live" segue sempre la revisione attuale del documento collegato:
+  "vedi" porta a "Primi passi con Documents" com'è adesso.
+- Un collegamento "pinned" resta fisso su una revisione: "versione" punta a
+  "Storia e ripristino delle revisioni" esattamente com'era quando è stato collegato, anche se
+  quel documento cambia dopo.
+- Fai doppio clic su un collegamento in Details per aprire il documento collegato.
+
+Usato da
+- In Details, "Used by" elenca i documenti che collegano quello selezionato:
+  apri "Primi passi con Documents" e vedrai che è usato da questo documento.
+
+Revisioni precedenti
+- Se scegli una revisione precedente nella cronologia, Details mostra i campi e i
+  collegamenti di quella revisione; "Used by" mostra sempre la situazione attuale.
+@field argomento Collegamenti
+@link vedi 02-primi-passi.txt live
+@link versione 04-storia-e-ripristino.txt pinned

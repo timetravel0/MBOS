@@ -10,7 +10,9 @@
 //!
 //! On the first start (an empty journal) it adds the built-in guide: every file of
 //! [`GUIDE`] in name order becomes a document (name: its first line) in the collection
-//! "Guida", committed as ordinary records by [`SYSTEM`]. From then on the journal alone is
+//! "Guida", committed as ordinary records by [`SYSTEM`]; trailing `@field`/`@link` lines
+//! of a file (`mbos_model::guide`) become one `Properties` record on its document, links
+//! naming other guide files. From then on the journal alone is
 //! the truth: the files are never read again. A crash during that first start leaves the
 //! guide partial (it is not resumed: the journal is no longer empty).
 //!
@@ -191,16 +193,23 @@ impl Service {
 
     /// Commits the guide's documents into an empty journal.
     fn add_guide(&mut self) {
+        use mbos_model::guide::{self, Link};
+        use mbos_model::semantic::{Properties, Reference, Value};
         let mut names: Vec<alloc::string::String> = match fs::read_dir(GUIDE) {
             Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.name).collect(),
             Err(_) => return,
         };
         names.sort();
-        let mut added = 0;
+        let mut added = Vec::new();
         for f in names {
-            let Ok(text) = fs::read_to_string(&alloc::format!("{GUIDE}/{f}")) else {
+            let Ok(raw) = fs::read_to_string(&alloc::format!("{GUIDE}/{f}")) else {
                 continue;
             };
+            let parsed = guide::parse(&raw);
+            if parsed.is_err() {
+                println!("modeld: guide file {}: metadata ignored", f);
+            }
+            let text: alloc::string::String = guide::body(&raw).into();
             let name: alloc::string::String = text.lines().next().unwrap_or("").trim().into();
             if text.len() > MAX_TEXT || name.is_empty() || name.len() > MAX_NAME {
                 println!("modeld: guide file {} skipped", f);
@@ -223,9 +232,36 @@ impl Service {
             if filed.is_err() {
                 break;
             }
-            added += 1;
+            added.push((f, id, parsed.ok()));
         }
-        println!("modeld: first start: added {} guide documents", added);
+        // Links name other guide files: committed once every file has its object.
+        let mut linked = 0;
+        for (f, id, g) in &added {
+            let Some(g) = g.as_ref().filter(|g| !g.fields.is_empty() || !g.links.is_empty()) else {
+                continue;
+            };
+            let mut properties: Properties = g.fields.iter()
+                .map(|(k, v)| (k.clone(), Value::Text(v.clone()))).collect();
+            let mut known = true;
+            for (key, file, mode) in &g.links {
+                let Some(target) = added.iter().find(|(n, ..)| n == file).map(|(_, t, _)| *t) else {
+                    known = false;
+                    break;
+                };
+                let revision = match mode {
+                    Link::Live => 0,
+                    Link::Pinned => self.store.get(target).map_or(0, |o| o.revision()),
+                };
+                properties.insert(key.clone(), Value::Reference(Reference { id: target, revision }));
+            }
+            let base = self.store.get(*id).map_or(0, |o| o.revision());
+            if !known || self.commit(Record { principal: SYSTEM, change: Change::Properties { id: *id, base, properties } }).is_err() {
+                println!("modeld: guide file {}: links not added", f);
+                continue;
+            }
+            linked += 1;
+        }
+        println!("modeld: first start: added {} guide documents, {} with links", added.len(), linked);
     }
 
     /// Whether `who` holds a live write grant (before any object is named).

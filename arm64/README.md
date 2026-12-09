@@ -87,7 +87,7 @@ keeps PNG screenshots and serial logs in `target/e2e/`:
    reopened.
 
 On the first start the service adds the built-in guide (collection "Guida",
-`arm64/mbos/assets/share/mbos/guide/`): eight documents that teach the desktop and
+`arm64/mbos/assets/share/mbos/guide/`): nine documents that teach the desktop and
 Documents, opened first by Documents.
 
 The upstream editor and files pure tests run via `bash arm64/host-app-tests.sh`,
