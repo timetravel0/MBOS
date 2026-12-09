@@ -20,6 +20,12 @@
 //! journal: the service starts again from it, so Documents closes and is opened again.
 //! The status bar shows how much of the journal's room is used.
 //!
+//! Details, under the text, shows the revision on view: its type (schema binding), its
+//! fields, its links to other documents (live: the target's current revision; pinned: a
+//! fixed one) and, as things are now, the documents that link to it ("Used by"). Double-
+//! clicking a link or a user selects that document. All of it comes from the service
+//! (`ReadProperties`, `Trace`), which shows only what this app may read.
+//!
 //! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+R restore
 //! the revision shown, Ctrl+F search, Ctrl+L places, F2 rename, Ctrl+M collection, Ctrl+D
 //! Trash / Put Back, Ctrl+I import, Ctrl+E export, Ctrl+B back up, Ctrl+Shift+B restore a
@@ -35,6 +41,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use mbos_client::model::proto::{Entry, Reply, Request as Req, RevInfo};
+use mbos_client::model::semantic::{Reference, Value};
+use mbos_client::model::trace::Relation;
 use mbos_client::model::store::{Field, valid_name};
 use mbos_client::model::{Error as ModelError, MAX_JOURNAL, MAX_NAME, MAX_TEXT};
 use mbos_client::{Client, Failure};
@@ -79,6 +87,7 @@ enum Msg {
     RestoreAnswer(Option<usize>),
     RestoreAnyway(Option<usize>),
     Restored,
+    FollowLink(usize),
 }
 
 /// Which documents the list shows.
@@ -126,6 +135,18 @@ impl ListModel for Docs {
             Icon::FileText
         };
         row.icon(icon, Tone::Accent).cell(&e.name).cell(rev);
+    }
+}
+
+/// Rows of the Details list; `Some(id)`: double-clicking selects that document.
+struct Details(Vec<(Option<u64>, String)>);
+
+impl ListModel for Details {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn row<'a>(&'a self, i: usize, row: &mut Row<'a>) {
+        row.cell(&self.0[i].1);
     }
 }
 
@@ -217,6 +238,7 @@ struct Explorer {
     meta: WidgetId,
     revs: WidgetId,
     preview: WidgetId,
+    details: WidgetId,
     status: WidgetId,
     open_btn: WidgetId,
     restore_btn: WidgetId,
@@ -239,6 +261,8 @@ struct Explorer {
     place: Place,
     /// Whether the selected document is in the Trash.
     trashed: bool,
+    /// Every readable document of the last listing (names for Details, places to follow).
+    all: Vec<Entry>,
 }
 
 impl Explorer {
@@ -253,6 +277,7 @@ impl Explorer {
             meta: WidgetId::NONE,
             revs: WidgetId::NONE,
             preview: WidgetId::NONE,
+            details: WidgetId::NONE,
             status: WidgetId::NONE,
             open_btn: WidgetId::NONE,
             restore_btn: WidgetId::NONE,
@@ -270,6 +295,7 @@ impl Explorer {
             place_list: alloc::vec![Place::All, Place::Trash],
             place: Place::All,
             trashed: false,
+            all: Vec::new(),
         };
         ui.build(|b| {
             b.column().fill().children(|b| {
@@ -381,6 +407,11 @@ impl Explorer {
                                     b.column().fill().spacing(6).children(|b| {
                                         b.label("Content").small().dim();
                                         b.text_area("").read_only(true).fill().bind(&mut e.preview);
+                                        b.label("Details").small().dim();
+                                        b.list(Details(Vec::new()))
+                                            .height(170)
+                                            .on_activate(Msg::FollowLink)
+                                            .bind(&mut e.details);
                                     });
                                 });
                         });
@@ -582,6 +613,7 @@ impl Explorer {
             return;
         };
         self.update_places(ui, &all);
+        self.all = all.clone();
         self.show_usage(ui);
         let query = String::from(ui.text(self.search).trim());
         let found = if query.is_empty() {
@@ -805,6 +837,7 @@ impl Explorer {
             l.0.clear();
         }
         ui.list_rows_changed(self.revs, 0..0);
+        self.set_details(ui, Vec::new());
         ui.set_text(self.rename, "");
         ui.set_text(self.collection, "");
         for w in [
@@ -901,6 +934,128 @@ impl Explorer {
             );
         }
         ui.set_enabled(self.restore_btn, self.rev != self.latest);
+        self.show_details(ui, id, self.rev);
+    }
+
+    fn name_of(&self, id: u64) -> String {
+        self.all
+            .iter()
+            .find(|e| e.id == id)
+            .map_or_else(|| format!("Object {id}"), |e| e.name.clone())
+    }
+
+    /// Type, fields and links of revision `rev` of `id`, and what links to `id` now.
+    fn show_details(&mut self, ui: &mut Ui<Msg>, id: u64, rev: u64) {
+        let rows = match self.detail_rows(id, rev) {
+            Ok(rows) => rows,
+            Err(Failure::Service(ModelError::Exhausted)) => {
+                alloc::vec![(None, String::from("Too many links to show"))]
+            }
+            Err(f) => {
+                self.say(ui, &describe(f));
+                alloc::vec![(None, String::from("Details unavailable"))]
+            }
+        };
+        self.set_details(ui, rows);
+    }
+
+    fn detail_rows(&mut self, id: u64, rev: u64) -> Result<Vec<(Option<u64>, String)>, Failure> {
+        let c = self.client.as_mut().ok_or(Failure::Protocol)?;
+        let (rev, properties, binding) = c.properties(id, rev)?;
+        let out = c.trace(Reference { id, revision: rev }, false)?;
+        let used = c.trace(Reference { id, revision: 0 }, true)?;
+        let mut rows = Vec::new();
+        if let Some(b) = binding {
+            rows.push((Some(b.id), format!("Type: {} (revision {})", self.name_of(b.id), b.revision)));
+        }
+        let fields: Vec<String> = properties
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Value::Text(t) => Some(format!("Field  {k} = \"{t}\"")),
+                Value::Integer(n) => Some(format!("Field  {k} = {n}")),
+                Value::Boolean(b) => Some(format!("Field  {k} = {}", if *b { "yes" } else { "no" })),
+                Value::Reference(_) => None,
+            })
+            .collect();
+        let nfields = fields.len();
+        if fields.is_empty() {
+            rows.push((None, String::from("No fields")));
+        }
+        rows.extend(fields.into_iter().map(|f| (None, f)));
+        let links: Vec<(Option<u64>, String)> = out
+            .iter()
+            .filter_map(|e| match &e.relation {
+                Relation::Property(k) => Some((
+                    Some(e.target.id),
+                    if e.target.revision == 0 {
+                        format!("Link  {k} -> {} (live, now rev. {})", self.name_of(e.target.id), e.resolved_revision)
+                    } else {
+                        format!("Link  {k} -> {} (pinned, rev. {})", self.name_of(e.target.id), e.target.revision)
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        let nlinks = links.len();
+        if links.is_empty() {
+            rows.push((None, String::from("No links")));
+        }
+        rows.extend(links);
+        let users: Vec<(Option<u64>, String)> = used
+            .iter()
+            .filter(|e| e.source.id != id)
+            .filter_map(|e| match &e.relation {
+                Relation::Property(k) => Some((
+                    Some(e.source.id),
+                    format!(
+                        "Used by  {} \u{b7} {k} ({})",
+                        self.name_of(e.source.id),
+                        if e.target.revision == 0 { "live" } else { "pinned" }
+                    ),
+                )),
+                Relation::Schema => Some((Some(e.source.id), format!("Used by  {} \u{b7} type", self.name_of(e.source.id)))),
+                Relation::RestoredFrom => None,
+            })
+            .collect();
+        let nusers = users.len();
+        if users.is_empty() {
+            rows.push((None, String::from("Not used by other documents")));
+        }
+        rows.extend(users);
+        println!(
+            "objects: details object {} revision {}: {} fields, {} links, used by {}",
+            id, rev, nfields, nlinks, nusers
+        );
+        Ok(rows)
+    }
+
+    fn set_details(&mut self, ui: &mut Ui<Msg>, rows: Vec<(Option<u64>, String)>) {
+        let n = rows.len();
+        if let Some(l) = ui.list_model_mut::<Details>(self.details) {
+            l.0 = rows;
+        }
+        ui.list_rows_changed(self.details, 0..n);
+        ui.set_selected(self.details, None);
+    }
+
+    /// Selects the document a Details row names, switching to a place that shows it.
+    fn follow(&mut self, ui: &mut Ui<Msg>, i: usize) {
+        let Some(id) = ui
+            .list_model::<Details>(self.details)
+            .and_then(|l| l.0.get(i))
+            .and_then(|(id, _)| *id)
+        else {
+            return;
+        };
+        let Some(e) = self.all.iter().find(|e| e.id == id) else {
+            return;
+        };
+        if !self.place.holds(e) {
+            self.place = if e.trashed { Place::Trash } else { Place::All };
+        }
+        ui.set_text(self.search, "");
+        println!("objects: followed link to object {}", id);
+        self.reload(ui, Some(id));
     }
 
     fn create(&mut self, ui: &mut Ui<Msg>) {
@@ -1087,6 +1242,7 @@ impl App for Explorer {
             Msg::RestoreAnswer(Some(0)) => self.restore_backup(ui),
             Msg::RestoreAnyway(Some(0)) => self.replace_with_backup(ui),
             Msg::Restored => ui.close(),
+            Msg::FollowLink(i) => self.follow(ui, i),
             Msg::BackupPicked(None) | Msg::RestoreAnswer(_) | Msg::RestoreAnyway(_) => {
                 self.restore_from = None
             }

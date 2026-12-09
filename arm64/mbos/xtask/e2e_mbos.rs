@@ -31,7 +31,9 @@ const A_TEXT: &str = "Agenda: review the model service";
 const B_TEXT: &str = " and decide the next slice";
 const A_LATE: &str = " (draft from A)";
 /// Files of the built-in guide (`assets/share/mbos/guide`, checked at the start).
-const GUIDE: u64 = 8;
+const GUIDE: u64 = 9;
+/// Records of the guide: create and collection per file, one links record (file 09).
+const GUIDE_RECORDS: u64 = 2 * GUIDE + 1;
 /// The document the test creates: the first after the guide.
 const ID: u64 = GUIDE + 1;
 const RENAMED: &str = "Team meeting notes";
@@ -335,7 +337,7 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     wait(
         s,
         r,
-        &format!("modeld: first start: added {GUIDE} guide documents"),
+        &format!("modeld: first start: added {GUIDE} guide documents, 1 with links"),
     );
     s.rewind(ready);
     evidence(s, r, "mbos-01-desktop", out)?;
@@ -345,7 +347,9 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
     wait(s, r, "objects: window shown");
     let ex = new_window(s, "Documents", &[])?;
     evidence(s, r, "mbos-02-explorer-guide", out)?;
+    details(s, r, out, &ex)?;
     // 3-4. Create a document by name: it opens in the Editor.
+    s.chord(&["ctrl", "n"])?;
     s.type_text(NAME)?;
     s.chord(&["ret"])?;
     wait(s, r, &format!("objects: created object {ID} \"{NAME}\""));
@@ -446,7 +450,7 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     wait(
         s,
         r,
-        &format!("modeld: ready, {} records, {ID} objects", 2 * GUIDE + 3),
+        &format!("modeld: ready, {} records, {ID} objects", GUIDE_RECORDS + 3),
     );
     s.rewind(ready);
     launch(s, "docu")?;
@@ -707,6 +711,35 @@ fn organize(s: &mut Session, r: &mut Report, out: &Path, ex: &str) -> Result<(),
 }
 
 /// The journal on the image, replayed by the model's own code.
+/// 2b. Details of the guide's linked document (fields, a live and a pinned link), then a
+/// link followed to its target, which lists the document among its users.
+fn details(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
+    s.chord(&["ctrl", "f"])?;
+    s.type_text("Collegamenti")?;
+    wait(s, r, &format!("objects: showing object {GUIDE} revision 2 of 2"));
+    wait(
+        s,
+        r,
+        &format!("objects: details object {GUIDE} revision 2: 1 fields, 2 links, used by 0"),
+    );
+    sleep(800);
+    evidence(s, r, "mbos-02b-details", out)?;
+    // The Details list is the last 170 px above the status bar: click it, go to its top
+    // (the field), then down to the first link and open it.
+    let c = ex.content;
+    click(s, c.x + c.w * 3 / 4, c.y + c.h - 120)?;
+    for _ in 0..12 {
+        s.chord(&["up"])?;
+    }
+    s.chord(&["down"])?;
+    s.chord(&["ret"])?;
+    wait(s, r, "objects: followed link to object 2");
+    wait(s, r, "objects: details object 2 revision 1: 0 fields, 0 links, used by 1");
+    sleep(800);
+    evidence(s, r, "mbos-02c-used-by", out)?;
+    Ok(())
+}
+
 fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
     let mut fs = vibe_fs::host::open_image(img, true)?;
     let bytes = fs
@@ -715,7 +748,7 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
     let rp = mbos_model::journal::replay(&bytes)
         .map_err(|c| format!("journal corrupt at {}", c.offset))?;
     // The guide, 4 revisions, rename, collection, two imports, Trash and back.
-    let want_records = 2 * GUIDE + 10;
+    let want_records = GUIDE_RECORDS + 10;
     r.check(rp.torn == 0 && rp.records == want_records, || {
         format!("journal: {} records, {} torn bytes", rp.records, rp.torn)
     });
@@ -725,6 +758,18 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
                 o.collection == "Guida" && o.revisions[0].principal == mbos_model::SYSTEM
             }),
             || format!("journal: guide document {g}"),
+        );
+    }
+    {
+        use mbos_model::semantic::{Reference, Value};
+        let links = rp.store.get(GUIDE).map(|o| o.latest().properties.clone());
+        r.check(
+            links.as_ref().is_some_and(|p| {
+                p.get("argomento") == Some(&Value::Text("Collegamenti".into()))
+                    && p.get("vedi") == Some(&Value::Reference(Reference { id: 2, revision: 0 }))
+                    && p.get("versione") == Some(&Value::Reference(Reference { id: 4, revision: 1 }))
+            }),
+            || format!("journal: guide links {links:?}"),
         );
     }
     r.check(

@@ -89,6 +89,16 @@ shortcuts. Start from a fresh data disk (`--disk new.img`) to see the whole guid
 and tests:
 [arm64/README.md](../arm64/README.md).
 
+**Details** (under the text in Documents) shows the revision on view: its type if it has
+one, its fields (`name = value`), its links to other documents (`live`: follows the
+target's current revision; `pinned`: a fixed revision) and, as things are now, the
+documents that link to it (**Used by**, always as things are now). Double-click a link or a user, or select it
+and press Enter, to go to that document (Documents switches to All or Trash if needed).
+Picking an older revision in History shows that revision's fields and links. The guide
+document "Collegamenti" has a field, a live and a pinned link to try this on. Details
+shows only documents this app may read; a document with more than 256 links shows "Too
+many links to show". Fields and links cannot be edited yet.
+
 ### ARM64 channel backpressure
 
 ARM64 channel writes are bounded by the existing 64-message queue and 4 MiB per-process
