@@ -149,6 +149,19 @@ fn new_window(s: &mut Session, title: &str, known: &[&str]) -> Result<Win, Strin
     Err(format!("no new \"{title}\" window"))
 }
 
+fn double_click(s: &mut Session, x: i32, y: i32) -> Result<(), String> {
+    s.move_to(x.max(0) as u32, y.max(0) as u32)?;
+    sleep(40);
+    for _ in 0..2 {
+        s.button("left", true)?;
+        sleep(30);
+        s.button("left", false)?;
+        sleep(60);
+    }
+    sleep(300);
+    Ok(())
+}
+
 fn click(s: &mut Session, x: i32, y: i32) -> Result<(), String> {
     s.move_to(x.max(0) as u32, y.max(0) as u32)?;
     sleep(40);
@@ -710,7 +723,6 @@ fn organize(s: &mut Session, r: &mut Report, out: &Path, ex: &str) -> Result<(),
     Ok(())
 }
 
-/// The journal on the image, replayed by the model's own code.
 /// 2b. Details of the guide's linked document (fields, a live and a pinned link), then a
 /// link followed to its target, which lists the document among its users.
 fn details(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
@@ -724,22 +736,35 @@ fn details(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), 
     );
     sleep(800);
     evidence(s, r, "mbos-02b-details", out)?;
-    // The Details list is the last 170 px above the status bar: click it, go to its top
-    // (the field), then down to the first link and open it.
+    // History, newest first: revision 1 (before the guide's links record) has none.
     let c = ex.content;
-    click(s, c.x + c.w * 3 / 4, c.y + c.h - 120)?;
-    for _ in 0..12 {
-        s.chord(&["up"])?;
-    }
-    s.chord(&["down"])?;
-    s.chord(&["ret"])?;
+    click(s, c.x + 400, c.y + 135 + 48)?;
+    wait(
+        s,
+        r,
+        &format!("objects: details object {GUIDE} revision 1: 0 fields, 0 links, used by 0"),
+    );
+    evidence(s, r, "mbos-02c-older-revision", out)?;
+    click(s, c.x + 400, c.y + 135 + 18)?;
+    wait(
+        s,
+        r,
+        &format!("objects: details object {GUIDE} revision 2: 1 fields, 2 links, used by 0"),
+    );
+    // Earlier identical lines (one per search keystroke) may satisfy that wait: let the
+    // click land first.
+    sleep(800);
+    // Details rows (30 px, from 374 px below the content's top): the field, then the
+    // first link, opened with a double-click.
+    double_click(s, c.x + c.w * 3 / 4, c.y + 374 + 45)?;
     wait(s, r, "objects: followed link to object 2");
     wait(s, r, "objects: details object 2 revision 1: 0 fields, 0 links, used by 1");
     sleep(800);
-    evidence(s, r, "mbos-02c-used-by", out)?;
+    evidence(s, r, "mbos-02d-used-by", out)?;
     Ok(())
 }
 
+/// The journal on the image, replayed by the model's own code.
 fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
     let mut fs = vibe_fs::host::open_image(img, true)?;
     let bytes = fs
