@@ -67,7 +67,7 @@ pub fn validate_instance(store: &Store, binding: Reference, properties: &Propert
 mod tests {
     use super::*;
     use crate::{journal, store::{Change, Record}};
-    fn record(change: Change) -> Record { Record { principal: 2, change } }
+    fn record(change: Change) -> Record { Record { stamp: None,  principal: 2, change } }
     fn create(id: u64) -> Record {
         record(Change::Create { id, name: "Object".into(), text: "".into() })
     }

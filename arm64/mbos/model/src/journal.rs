@@ -22,8 +22,8 @@ use crate::{Error, MAX_NAME, MAX_TEXT};
 
 pub type Digest = [u8; 32];
 pub const HEADER: usize = 4 + 4 + 32;
-/// Largest record body: principal, kind, three u64, two length-prefixed strings.
-pub const MAX_BODY: usize = 4 + 1 + 24 + 8 + MAX_NAME + MAX_TEXT;
+/// Largest record body: principal, a stamp, kind, three u64, two length-prefixed strings.
+pub const MAX_BODY: usize = 4 + crate::store::STAMP_BYTES + 1 + 24 + 8 + MAX_NAME + MAX_TEXT;
 
 fn header_check(prev: &Digest, len: u32) -> [u8; 4] {
     let mut h = Sha256::new();
@@ -168,7 +168,7 @@ mod tests {
             };
             let (f, d) = frame(
                 &head,
-                &Record {
+                &Record { stamp: None, 
                     principal: 1,
                     change,
                 },
@@ -204,7 +204,7 @@ mod tests {
             } else {
                 Change::Revise { id: 1, base: i, text: big.clone(), restored_from: 0 }
             };
-            let (f, d) = frame(&head, &Record { principal: 1, change });
+            let (f, d) = frame(&head, &Record { stamp: None,  principal: 1, change });
             head = d;
             j.extend(f);
             if i == 0 {
@@ -256,7 +256,7 @@ mod tests {
         // A verified record the store refuses (a revision on a stale base).
         let (mut k, _) = journal(2);
         let head = replay(&k).unwrap().head;
-        let bad = Record {
+        let bad = Record { stamp: None, 
             principal: 1,
             change: Change::Revise {
                 id: 1,

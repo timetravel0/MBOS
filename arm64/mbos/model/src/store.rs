@@ -13,12 +13,47 @@ use alloc::vec::Vec;
 use crate::codec::{Reader, Writer};
 use crate::{Error, MAX_NAME, MAX_TEXT, semantic::{self, Properties, Reference}, schema::{self, Schema}};
 
-/// One journal record: who changed what.
+/// One journal record: who changed what, and (from ADR-0022 on) when, from where and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// None only in journals written before ADR-0022; never after a stamped record.
+    pub stamp: Option<Stamp>,
     pub principal: u32,
     pub change: Change,
 }
+
+/// Provenance of a record, set by the service at commit (ADR-0022), never by a client:
+/// the time comes from the service's wall clock, the source from the request kind and
+/// channel, only the reason is the client's own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Nanoseconds since the Unix epoch (UTC); 0: the machine had no clock to read.
+    pub time: u64,
+    /// The time is earlier than the previous dated record's (D5): kept as read, marked.
+    pub anomaly: bool,
+    /// "desktop", "editor", "restore", "system" or "import:<file name>".
+    pub source: String,
+    /// The user's reason, "" for none.
+    pub reason: String,
+}
+
+impl Stamp {
+    pub fn encode(&self, w: &mut Writer) {
+        w.u64(self.time).u8(self.anomaly as u8).str(&self.source).str(&self.reason);
+    }
+    pub fn decode(r: &mut Reader) -> Result<Stamp, Error> {
+        let time = r.u64()?;
+        let anomaly = match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) };
+        Ok(Stamp { time, anomaly, source: r.str(MAX_NAME)?, reason: r.str(MAX_NAME)? })
+    }
+    fn valid(&self) -> bool {
+        valid_name(&self.source) && (self.reason.is_empty() || valid_name(&self.reason))
+    }
+}
+
+/// Bytes a stamp adds to a record body.
+pub const STAMP_BYTES: usize = 1 + 8 + 1 + 4 + MAX_NAME + 4 + MAX_NAME;
+const STAMPED: u8 = 0x80;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -94,6 +129,10 @@ impl Record {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.u32(self.principal);
+        if let Some(t) = &self.stamp {
+            w.u8(STAMPED);
+            t.encode(&mut w);
+        }
         match &self.change {
             Change::Create { id, name, text } => w.u8(CREATE).u64(*id).str(name).str(text),
             Change::Revise {
@@ -136,7 +175,15 @@ impl Record {
     pub fn decode(b: &[u8]) -> Result<Record, Error> {
         let mut r = Reader(b);
         let principal = r.u32()?;
-        let change = match r.u8()? {
+        let mut kind = r.u8()?;
+        let stamp = if kind == STAMPED {
+            let t = Stamp::decode(&mut r)?;
+            kind = r.u8()?;
+            Some(t)
+        } else {
+            None
+        };
+        let change = match kind {
             CREATE => Change::Create {
                 id: r.u64()?,
                 name: r.str(MAX_NAME)?,
@@ -162,7 +209,7 @@ impl Record {
             _ => return Err(Error::Malformed),
         };
         r.end()?;
-        Ok(Record { principal, change })
+        Ok(Record { stamp, principal, change })
     }
 }
 
@@ -172,6 +219,8 @@ pub struct Approval { pub approver:u32, pub reason:String, pub baseline:[u8;32] 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Revision {
     pub principal: u32,
+    /// When, from where and why (None: written before ADR-0022, "time not recorded").
+    pub stamp: Option<Stamp>,
     pub approval: Option<Approval>,
     pub restored_from: u64,
     pub text: Rc<String>,
@@ -220,6 +269,10 @@ pub fn valid_name(name: &str) -> bool {
 pub struct Store {
     pub objects: BTreeMap<u64, Object>,
     projected_bytes: usize,
+    /// A stamped record was applied: every later one must be stamped too.
+    dated: bool,
+    /// The time of the last record that had one (non-zero).
+    last_time: Option<u64>,
 }
 
 // Conservative payload budget; fixed per-revision allowance covers typical metadata,
@@ -228,6 +281,10 @@ const MAX_PROJECTED_BYTES:usize=96*1024*1024;
 fn revision_cost(text:usize, properties:&Properties, schema:Option<&Schema>)->usize {
     512+text+properties.iter().map(|(key,v)| 128+key.len()+match v {semantic::Value::Text(s)=>s.len(),_=>0}).sum::<usize>()+
         schema.map_or(0,|s|s.keys().map(|k|128+k.len()).sum::<usize>())
+}
+
+fn stamp_cost(rec:&Record)->usize {
+    rec.stamp.as_ref().map_or(0,|t|64+t.source.len()+t.reason.len())
 }
 
 impl Store {
@@ -240,8 +297,37 @@ impl Store {
         self.objects.get(&id)
     }
 
+    /// The stamp for a record committed now: `time` as read from the clock (0: none),
+    /// marked as an anomaly when it is earlier than the last dated record (D5).
+    pub fn stamp(&self, time: u64, source: &str, reason: &str) -> Stamp {
+        Stamp {
+            time,
+            anomaly: time != 0 && self.last_time.is_some_and(|t| time < t),
+            source: source.into(),
+            reason: reason.into(),
+        }
+    }
+
     /// Whether `rec` is a valid next record.
     pub fn check(&self, rec: &Record) -> Result<(), Error> {
+        if rec.principal == 0 {
+            return Err(Error::Malformed);
+        }
+        match &rec.stamp {
+            None if self.dated => return Err(Error::Malformed),
+            None => {}
+            Some(t) => {
+                if !t.valid() || *t != self.stamp(t.time, &t.source, &t.reason) {
+                    return Err(Error::Malformed);
+                }
+            }
+        }
+        self.check_change(rec)
+    }
+
+    /// [`Store::check`] without the stamp: whether `rec`'s change may follow, for a
+    /// candidate the service has not stamped yet (a preview).
+    pub fn check_change(&self, rec: &Record) -> Result<(), Error> {
         if rec.principal == 0 {
             return Err(Error::Malformed);
         }
@@ -304,7 +390,7 @@ impl Store {
                 }
             }
         }
-        let cost=self.cost(&rec.change)?;
+        let cost=self.cost(&rec.change)?+stamp_cost(rec);
         if self.projected_bytes.checked_add(cost).is_none_or(|n|n>MAX_PROJECTED_BYTES) {
             return Err(Error::Exhausted);
         }
@@ -337,12 +423,20 @@ impl Store {
     /// Checks and applies `rec`; returns the object and its new revision.
     pub fn apply(&mut self, rec: Record) -> Result<(u64, u64), Error> {
         self.check(&rec)?;
-        self.projected_bytes+=self.cost(&rec.change)?;
+        self.projected_bytes+=self.cost(&rec.change)?+stamp_cost(&rec);
         let principal = rec.principal;
+        if let Some(t) = &rec.stamp {
+            self.dated = true;
+            if t.time != 0 {
+                self.last_time = Some(t.time);
+            }
+        }
+        let stamp = rec.stamp;
         Ok(match rec.change {
             Change::Create { id, name, text } => {
                 let revisions = alloc::vec![Revision {
                     principal,
+                    stamp: stamp.clone(),
                     approval:None,
                     restored_from: 0,
                     text: Rc::new(text),
@@ -370,14 +464,14 @@ impl Store {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let source = if restored_from == 0 { o.latest() } else { o.at(restored_from).ok_or(Error::NotFound)? };
                 let text=if source.text.as_str()==text.as_str() {Rc::clone(&source.text)} else {Rc::new(text)};
-                let revision = Revision { principal, approval:None, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding };
+                let revision = Revision { principal, stamp: stamp.clone(), approval:None, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding };
                 o.revisions.push(revision);
                 (id, o.revision())
             }
             Change::ApprovedText { id,text,approver,reason,baseline,.. } => {
                 let o=self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let old=o.latest();
-                let revision=Revision {principal,approval:Some(Approval{approver,reason,baseline}),restored_from:0,
+                let revision=Revision { principal, stamp: stamp.clone(),approval:Some(Approval{approver,reason,baseline}),restored_from:0,
                     text:if old.text.as_str()==text.as_str(){Rc::clone(&old.text)}else{Rc::new(text)},properties:old.properties.clone(),schema:old.schema.clone(),binding:old.binding};
                 o.revisions.push(revision);
                 (id,o.revision())
@@ -386,19 +480,19 @@ impl Store {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
                 let binding = o.latest().binding;
-                o.revisions.push(Revision { principal, approval:None, restored_from: 0, text, properties, schema: None, binding });
+                o.revisions.push(Revision { principal, stamp: stamp.clone(), approval:None, restored_from: 0, text, properties, schema: None, binding });
                 (id, o.revision())
             }
             Change::DefineSchema { id, schema, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
-                o.revisions.push(Revision { principal, approval:None, restored_from: 0, text, properties: Properties::new(), schema: Some(schema), binding: None });
+                o.revisions.push(Revision { principal, stamp: stamp.clone(), approval:None, restored_from: 0, text, properties: Properties::new(), schema: Some(schema), binding: None });
                 (id, o.revision())
             }
             Change::BindSchema { id, binding, properties, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let text = o.latest().text.clone();
-                o.revisions.push(Revision { principal, approval:None, restored_from: 0, text, properties, schema: None, binding: Some(binding) });
+                o.revisions.push(Revision { principal, stamp: stamp.clone(), approval:None, restored_from: 0, text, properties, schema: None, binding: Some(binding) });
                 (id, o.revision())
             }
             Change::Set { id, field } => {
@@ -419,7 +513,7 @@ mod tests {
     use super::*;
 
     fn create(id: u64, name: &str, text: &str) -> Record {
-        Record {
+        Record { stamp: None, 
             principal: 1,
             change: Change::Create {
                 id,
@@ -429,7 +523,7 @@ mod tests {
         }
     }
     fn revise(id: u64, base: u64, text: &str, from: u64) -> Record {
-        Record {
+        Record { stamp: None, 
             principal: 2,
             change: Change::Revise {
                 id,
@@ -477,7 +571,7 @@ mod tests {
     }
 
     fn set(id: u64, field: Field) -> Record {
-        Record {
+        Record { stamp: None, 
             principal: 3,
             change: Change::Set { id, field },
         }
@@ -538,7 +632,7 @@ mod tests {
         s.apply(create(1,"large","text")).unwrap();
         s.projected_bytes=MAX_PROJECTED_BYTES-1;
         let before=s.get(1).unwrap().clone();
-        let rec=Record{principal:2,change:Change::Properties{id:1,base:1,properties:Properties::new()}};
+        let rec=Record { stamp: None, principal:2,change:Change::Properties{id:1,base:1,properties:Properties::new()}};
         assert_eq!(s.check(&rec),Err(Error::Exhausted));
         assert_eq!(s.apply(rec),Err(Error::Exhausted));
         assert_eq!(s.get(1),Some(&before));
@@ -552,7 +646,7 @@ mod tests {
             assert_eq!(s.check(&create(1, n, "")), Err(Error::Malformed), "{n:?}");
         }
         assert_eq!(
-            s.check(&Record {
+            s.check(&Record { stamp: None, 
                 principal: 0,
                 ..create(1, "ok", "")
             }),
@@ -568,11 +662,11 @@ mod shared_payload_tests {
     #[test]
     fn property_revisions_share_text_and_replay_preserves_sharing() {
         let mut store=Store::default();
-        let create=Record{principal:2,change:Change::Create{id:1,name:"Note".into(),text:"x".repeat(128*1024)}};
+        let create=Record { stamp: None, principal:2,change:Change::Create{id:1,name:"Note".into(),text:"x".repeat(128*1024)}};
         let (mut bytes,mut head)=crate::journal::frame(&[0;32],&create);
         store.apply(create).unwrap();
         for base in 1..=128 {
-            let rec=Record{principal:2,change:Change::Properties{id:1,base,properties:Properties::new()}};
+            let rec=Record { stamp: None, principal:2,change:Change::Properties{id:1,base,properties:Properties::new()}};
             let (frame,next)=crate::journal::frame(&head,&rec);
             bytes.extend(frame);head=next;
             store.apply(rec).unwrap();
@@ -585,5 +679,108 @@ mod shared_payload_tests {
             assert!(obj.revisions.iter().all(|r|Rc::ptr_eq(&r.text,&obj.at(1).unwrap().text)));
             assert!(projection.projected_bytes<256*1024);
         }
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+    use crate::journal::{frame, replay};
+
+    fn rec(stamp: Option<Stamp>, change: Change) -> Record {
+        Record { stamp, principal: 2, change }
+    }
+    fn at(store: &Store, time: u64) -> Option<Stamp> {
+        Some(store.stamp(time, "desktop", "agreed with Mario"))
+    }
+    fn revise(id: u64, base: u64) -> Change {
+        Change::Revise { id, base, text: alloc::format!("v{}", base + 1), restored_from: 0 }
+    }
+    fn journal(records: &[Record]) -> Vec<u8> {
+        let (mut out, mut head) = (Vec::new(), [0; 32]);
+        for r in records {
+            let (f, d) = frame(&head, r);
+            out.extend(f);
+            head = d;
+        }
+        out
+    }
+
+    #[test]
+    fn stamps_round_trip_and_reach_the_revision() {
+        let mut s = Store::default();
+        let r = rec(at(&s, 1_000), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() });
+        assert_eq!(Record::decode(&r.encode()), Ok(r.clone()));
+        s.apply(r).unwrap();
+        let t = s.get(1).unwrap().latest().stamp.clone().unwrap();
+        assert_eq!((t.time, t.anomaly, t.source.as_str(), t.reason.as_str()), (1_000, false, "desktop", "agreed with Mario"));
+        let mut b = rec(at(&s, 5), revise(1, 1)).encode();
+        b[4 + 1 + 8] = 2; // anomaly byte neither 0 nor 1
+        assert_eq!(Record::decode(&b), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn a_clock_going_backwards_is_committed_and_marked() {
+        let mut s = Store::default();
+        s.apply(rec(at(&s, 1_000), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() })).unwrap();
+        let back = at(&s, 400);
+        assert!(back.as_ref().unwrap().anomaly);
+        s.apply(rec(back, revise(1, 1))).unwrap();
+        // Compared with the previous dated record, not the largest time seen.
+        let after = at(&s, 700);
+        assert!(!after.as_ref().unwrap().anomaly);
+        s.apply(rec(after, revise(1, 2))).unwrap();
+        // No clock: time 0, never an anomaly, and it does not move the reference.
+        s.apply(rec(at(&s, 0), revise(1, 3))).unwrap();
+        assert!(at(&s, 600).unwrap().anomaly);
+        let times: Vec<_> = s.get(1).unwrap().revisions.iter()
+            .map(|r| r.stamp.as_ref().map(|t| (t.time, t.anomaly))).collect();
+        assert_eq!(times, [Some((1_000, false)), Some((400, true)), Some((700, false)), Some((0, false))]);
+    }
+
+    #[test]
+    fn replay_refuses_a_wrong_or_missing_anomaly_mark_and_undated_records_after_dated() {
+        let s = Store::default();
+        let first = rec(at(&s, 1_000), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() });
+        let unmarked = rec(Some(Stamp { time: 400, anomaly: false, source: "desktop".into(), reason: "".into() }), revise(1, 1));
+        let marked_forward = rec(Some(Stamp { time: 2_000, anomaly: true, source: "desktop".into(), reason: "".into() }), revise(1, 1));
+        let undated = rec(None, revise(1, 1));
+        for bad in [unmarked, marked_forward, undated] {
+            let j = journal(&[first.clone(), bad.clone()]);
+            assert_eq!(replay(&j).unwrap_err().error, Error::Malformed, "{bad:?}");
+        }
+        for bad in [
+            Stamp { time: 1, anomaly: false, source: "".into(), reason: "".into() },
+            Stamp { time: 1, anomaly: false, source: "desktop".into(), reason: "a\nb".into() },
+        ] {
+            assert_eq!(Store::default().check(&rec(Some(bad), Change::Create { id: 1, name: "Q".into(), text: "".into() })), Err(Error::Malformed));
+        }
+    }
+
+    #[test]
+    fn a_candidate_is_previewed_before_the_service_stamps_it() {
+        let mut s = Store::default();
+        s.apply(rec(at(&s, 10), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() })).unwrap();
+        let candidate = rec(None, revise(1, 1));
+        assert_eq!(s.check(&candidate), Err(Error::Malformed));
+        assert_eq!(s.check_change(&candidate), Ok(()));
+        assert!(crate::preview::prepare(&s, [0; 32], 1, 2, &candidate, |_| true, |_| true).is_ok());
+    }
+
+    #[test]
+    fn a_legacy_journal_keeps_replaying_and_continues_dated() {
+        let legacy = [
+            rec(None, Change::Create { id: 1, name: "Old".into(), text: "v1".into() }),
+            rec(None, revise(1, 1)),
+        ];
+        let mut store = replay(&journal(&legacy)).unwrap().store;
+        assert!(store.get(1).unwrap().revisions.iter().all(|r| r.stamp.is_none()));
+        let next = rec(at(&store, 50), revise(1, 2));
+        let mut all = legacy.to_vec();
+        all.push(next.clone());
+        store.apply(next).unwrap();
+        let replayed = replay(&journal(&all)).unwrap();
+        assert_eq!(replayed.store, store);
+        assert_eq!(replayed.store.get(1).unwrap().latest().stamp.as_ref().unwrap().time, 50);
     }
 }

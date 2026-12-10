@@ -24,7 +24,7 @@ pub enum Value {
 
 pub type Properties = BTreeMap<String, Value>;
 
-pub(crate) fn valid_key(key: &str) -> bool {
+pub fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= MAX_KEY &&
         key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -104,7 +104,7 @@ pub fn direct_impact(store: &Store, target: u64) -> impl Iterator<Item = u64> + 
 mod tests {
     use super::*;
     use crate::{journal, store::{Change, Record}};
-    fn record(change: Change) -> Record { Record { principal: 2, change } }
+    fn record(change: Change) -> Record { Record { stamp: None,  principal: 2, change } }
     fn create(id: u64, text: &str) -> Record {
         record(Change::Create { id, name: "Note".into(), text: text.into() })
     }

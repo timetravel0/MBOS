@@ -53,7 +53,8 @@ pub fn prepare(store: &Store, head: Digest, policy_generation: u64, principal: u
         properties.is_some_and(|p|p.values().any(|v|matches!(v,Value::Reference(r) if !readable(r.id)))) {
         return Err(Error::Denied);
     }
-    store.check(rec)?;
+    // The service stamps a record only when it commits it.
+    store.check_change(rec)?;
     let impact=if matches!(&rec.change,Change::Create{..}) { Vec::new() }
         else { graph::impact(store,id,&readable)? };
     Ok(Preview{head,policy_generation,principal,candidate:journal::digest(&head,&rec.encode()),impact})
@@ -81,12 +82,12 @@ mod tests {
     fn preview_is_nonmutating_and_bound_to_candidate_head_and_policy() {
         let mut store=Store::default();
         for id in 1..=2 {
-            store.apply(Record{principal:7,change:Change::Create{id,name:"Note".into(),text:"old".into()}}).unwrap();
+            store.apply(Record { stamp: None, principal:7,change:Change::Create{id,name:"Note".into(),text:"old".into()}}).unwrap();
         }
-        store.apply(Record{principal:7,change:Change::Properties{id:2,base:1,
+        store.apply(Record { stamp: None, principal:7,change:Change::Properties{id:2,base:1,
             properties:Properties::from([("ref".into(),Value::Reference(Reference{id:1,revision:0}))])}}).unwrap();
         let head=[7;32];
-        let rec=Record{principal:7,change:Change::Revise{id:1,base:1,text:"new".into(),restored_from:0}};
+        let rec=Record { stamp: None, principal:7,change:Change::Revise{id:1,base:1,text:"new".into(),restored_from:0}};
         let review=prepare(&store,head,1,7,&rec, |_|true, |_|true).unwrap();
         assert_eq!(review.impact,alloc::vec![Impact{id:2,distance:1}]);
         assert_eq!(store.get(1).unwrap().revision(),1);
@@ -99,7 +100,7 @@ mod tests {
         let mut other=rec.clone();
         if let Change::Revise{text,..}=&mut other.change { *text="different".into(); }
         assert_eq!(recheck(&review,&store,head,1,7,&other, |_|true, |_|true),Err(Error::Conflict));
-        let hidden=Record{principal:7,change:Change::Properties{id:1,base:1,
+        let hidden=Record { stamp: None, principal:7,change:Change::Properties{id:1,base:1,
             properties:Properties::from([("ref".into(),Value::Reference(Reference{id:99,revision:0}))])}};
         assert_eq!(prepare(&store,head,1,7,&hidden, |id|id!=99, |_|true),Err(Error::Denied));
         store.apply(rec).unwrap();

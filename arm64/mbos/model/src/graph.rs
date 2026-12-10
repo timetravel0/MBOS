@@ -72,7 +72,7 @@ pub fn resolve_property<'a>(
 mod tests {
     use super::*;
     use crate::{journal, semantic::Properties, store::{Change, Record}};
-    fn rec(change: Change) -> Record { Record { principal: 2, change } }
+    fn rec(change: Change) -> Record { Record { stamp: None,  principal: 2, change } }
     fn edge(id: u64, base: u64, targets: &[(u64,u64)]) -> Record {
         let properties: Properties = targets.iter().enumerate().map(|(i, &(id, revision))|
             (alloc::format!("ref{i}"), Value::Reference(Reference { id, revision }))

@@ -153,6 +153,20 @@ impl Client {
         }
     }
 
+    /// Provenance for the next commit on this channel (ADR-0022): the user's `reason`
+    /// ("" for none) and, before importing a file with [`Client::create`], `source`
+    /// "import:<file name>" ("" otherwise).
+    pub fn note(&mut self, source: &str, reason: &str) -> core::result::Result<(), Failure> {
+        // An oversize message would not decode, and its refusal could not name this request.
+        if source.len() > model::MAX_NAME || reason.len() > model::MAX_NAME {
+            return Err(Failure::Service(model::Error::Malformed));
+        }
+        match self.call(&Request::Note { source: source.into(), reason: reason.into() })? {
+            Reply::Noted => Ok(()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
     /// Read-only trace at the current service snapshot.
     pub fn trace(&mut self, reference: model::semantic::Reference, incoming: bool)
         -> core::result::Result<Vec<model::trace::Edge>, Failure> {

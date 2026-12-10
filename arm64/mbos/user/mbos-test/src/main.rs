@@ -1081,6 +1081,72 @@ fn second(t: &mut T, ctl: &Control) {
         }) == Ok(Reply::Committed { id, rev: 6 }),
         "edit continues after reboot",
     );
+    provenance(t, ctl, &mut a);
+}
+
+const PROVENANCE: &str = "Provenance";
+
+/// (source, reason, time > 0, anomaly) of each revision of `id`.
+fn stamps(c: &mut Client, id: u64) -> Vec<(String, String, bool, bool)> {
+    match c.call(&Request::History { id }) {
+        Ok(Reply::History { revisions, .. }) => revisions
+            .iter()
+            .map(|r| r.stamp.as_ref().map_or((String::new(), String::new(), false, false), |s| {
+                (s.source.clone(), s.reason.clone(), s.time > 0, s.anomaly)
+            }))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What `provenance` committed, as `stamps` reads it back.
+fn expected_stamps() -> Vec<(String, String, bool, bool)> {
+    [("desktop", "first offer"), ("desktop", "second offer"), ("desktop", ""), ("restore", "back to the first"), ("editor", "")]
+        .iter()
+        .map(|(s, r)| (String::from(*s), String::from(*r), true, false))
+        .collect()
+}
+
+/// ADR-0022: every commit is stamped by the service with its clock, a source it derives
+/// and the reason the client noted for that one request.
+fn provenance(t: &mut T, ctl: &Control, a: &mut Client) {
+    let note = |c: &mut Client, source: &str, reason: &str| c.note(source, reason);
+    let made = note(a, "", "first offer").and_then(|()| a.create(PROVENANCE, "v1"));
+    let Ok((id, 1)) = made else {
+        t.check(false, &format!("provenance: create with a reason: {made:?}"));
+        return;
+    };
+    t.check(note(a, "", "second offer").and_then(|()| a.write(id, 1, "v2")) == Ok(2), "a reason noted for a write");
+    // A note belongs to the very next request: a refused one spends it.
+    t.check(
+        note(a, "", "lost").is_ok() && a.write(id, 1, "stale") == Err(Failure::Service(E::Conflict)) && a.write(id, 2, "v3") == Ok(3),
+        "a note is dropped with the request it preceded",
+    );
+    t.check(
+        note(a, "", "back to the first").is_ok()
+            && a.call(&Request::Restore { id, base: 3, rev: 1 }) == Ok(Reply::Committed { id, rev: 4 }),
+        "a restore is stamped as a restore",
+    );
+    let mut editor = Client::from_handle(a.delegate_object(id, true).unwrap());
+    t.check(editor.write(id, 4, "v5") == Ok(5), "an object-scoped channel writes");
+    let got = stamps(a, id);
+    t.check(got == expected_stamps(), &format!("time, source and reason of every revision: {got:?}"));
+    let malformed = Err(Failure::Service(E::Malformed));
+    t.check(
+        note(a, "restore", "") == malformed
+            && note(a, "import:", "") == malformed
+            && note(a, "desktop", "") == malformed
+            && note(a, "", "two\nlines") == malformed
+            && note(a, "", &"x".repeat(129)) == malformed,
+        "a client cannot claim a source or send a malformed reason",
+    );
+    let mut reader = Client::from_handle(ctl.bind(READER, false).unwrap());
+    t.check(note(&mut reader, "", "why") == Err(Failure::Service(E::Denied)), "a read-only channel cannot note");
+    let imported = note(a, "import:quote.txt", "").and_then(|()| a.create("Imported quote", "q"));
+    t.check(
+        imported.is_ok_and(|(q, _)| stamps(a, q).first().is_some_and(|s| s.0 == "import:quote.txt")),
+        "an import names its file as the source",
+    );
 }
 
 fn damaged(t: &mut T, ctl: &Control) {
@@ -1217,6 +1283,13 @@ fn verify(t: &mut T, ctl: &Control) {
         intact &= doc(&mut a, id, r).is_some_and(|(_, text)| text.starts_with(&format!("rev {r}")));
     }
     t.check(intact, &format!("all {rev} revisions intact"));
+    let dated = find(&mut a, PROVENANCE).map(|(p, _)| stamps(&mut a, p));
+    t.check(dated == Some(expected_stamps()), "time, source and reason survive power cuts");
+    let times = match a.call(&Request::History { id }) {
+        Ok(Reply::History { revisions, .. }) => revisions.iter().filter_map(|r| r.stamp.as_ref().map(|s| s.time)).collect(),
+        _ => Vec::new(),
+    };
+    t.check(!times.is_empty() && times.iter().all(|&t| t > 0), &format!("power-cut revisions are dated ({} stamped)", times.len()));
     t.check(
         a.call(&Request::Write {
             id,

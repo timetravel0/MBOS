@@ -16,6 +16,12 @@
 //! the truth: the files are never read again. A crash during that first start leaves the
 //! guide partial (it is not resumed: the journal is no longer empty).
 //!
+//! Every record it appends is stamped (ADR-0022): the wall-clock time read at commit (0
+//! when there is no clock), marked as a clock anomaly when it is earlier than the previous
+//! dated record (committed anyway, never reordered), the source ("restore" for `Restore`,
+//! "editor" for an object-scoped channel, "import:<file>" when a `Note` names one for a
+//! `Create`, "system" for the guide, else "desktop") and the reason a `Note` gave.
+//!
 //! The journal is replayed at start (`mbos_model::journal::replay`). A torn last append is
 //! truncated and reported; any other damage makes the service refuse every request
 //! (`Unavailable`) rather than serve or repair a silently altered history.
@@ -36,7 +42,7 @@ use alloc::vec::Vec;
 
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
-use mbos_model::proto::{CHUNK, Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, part};
+use mbos_model::proto::{CHUNK, Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, fit_history, part};
 use mbos_model::store::{Change, Field, Record, Store};
 use mbos_model::{
     Edit, Error, MAX_JOURNAL, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, journal_room,
@@ -100,6 +106,8 @@ struct Conn {
     who: Who,
     /// Text parts appended for the next `Create` or `Write` (`Request::Append`).
     draft: alloc::string::String,
+    /// `(source, reason)` of a `Request::Note` for the next request only.
+    note: Option<(alloc::string::String, alloc::string::String)>,
     /// A reply the client's end had no room for (`SHOULD_WAIT`). Until it is queued the
     /// channel is not read, so a client that stops reading stops being served, keeps only its
     /// own slot and endpoint budget, and is served again as soon as it reads.
@@ -133,6 +141,8 @@ struct Service {
     /// starts it again from the restored journal.
     stop: bool,
     grants: BTreeMap<u32, Grants>,
+    /// `(source, reason)` stamped on the records the request being handled commits.
+    why: (alloc::string::String, alloc::string::String),
 }
 
 impl Service {
@@ -147,6 +157,7 @@ impl Service {
             failed: true,
             stop: false,
             grants: BTreeMap::new(),
+            why: ("system".into(), alloc::string::String::new()),
         };
         let mut bytes = Vec::new();
         if let Err(e) = s.file.read_to_end(&mut bytes) {
@@ -216,12 +227,12 @@ impl Service {
                 continue;
             }
             let id = self.store.next_id();
-            let made = self.commit(Record {
+            let made = self.commit(Record { stamp: None, 
                 principal: SYSTEM,
                 change: Change::Create { id, name, text },
             });
             let filed = made.and_then(|_| {
-                self.commit(Record {
+                self.commit(Record { stamp: None, 
                     principal: SYSTEM,
                     change: Change::Set {
                         id,
@@ -255,7 +266,7 @@ impl Service {
                 properties.insert(key.clone(), Value::Reference(Reference { id: target, revision }));
             }
             let base = self.store.get(*id).map_or(0, |o| o.revision());
-            if !known || self.commit(Record { principal: SYSTEM, change: Change::Properties { id: *id, base, properties } }).is_err() {
+            if !known || self.commit(Record { stamp: None,  principal: SYSTEM, change: Change::Properties { id: *id, base, properties } }).is_err() {
                 println!("modeld: guide file {}: links not added", f);
                 continue;
             }
@@ -399,7 +410,15 @@ impl Service {
         next_revision(edit, edit.id, current, session, grant, g.generation)
     }
 
-    fn commit(&mut self, rec: Record) -> Result<(u64, u64), Error> {
+    /// Stamps `rec` (ADR-0022: the wall clock now, `why`), then appends and applies it.
+    fn commit(&mut self, mut rec: Record) -> Result<(u64, u64), Error> {
+        // No clock (or a failing one): 0, "time not recorded"; a commit is never refused for it.
+        let time = vibe_rt::time::wall_clock_ns().unwrap_or(0);
+        let stamp = self.store.stamp(time, &self.why.0, &self.why.1);
+        if stamp.anomaly {
+            println!("modeld: clock anomaly: commit time {} is before the previous record's; marked", time);
+        }
+        rec.stamp = Some(stamp);
         self.store.check(&rec)?;
         if let Change::ApprovedText{baseline,..}=&rec.change { if *baseline!=self.head {return Err(Error::Conflict);} }
         let (bytes, head) = journal::frame(&self.head, &rec);
@@ -442,11 +461,21 @@ impl Service {
         s: Who,
         req: Request,
         draft: &mut alloc::string::String,
+        note: &mut Option<(alloc::string::String, alloc::string::String)>,
         staged: usize,
         principal_staged: usize,
     ) -> Result<Reply, Error> {
-        // Parts belong to the very next request only.
+        // Parts and a note belong to the very next request only.
         let mut parts = core::mem::take(draft);
+        let held = note.take();
+        let (import, reason) = held.clone().unwrap_or_default();
+        let source = match &req {
+            Request::Restore { .. } => "restore".into(),
+            Request::Create { .. } if !import.is_empty() => import,
+            _ if s.object.is_some() => "editor".into(),
+            _ => "desktop".into(),
+        };
+        self.why = (source, reason);
         // A restore is the way back from a journal that cannot be served.
         if let Request::RestoreBackup { path, head } = &req {
             return self.restore_backup(s, path, head);
@@ -456,6 +485,20 @@ impl Service {
         }
         if !self.live(s) { return Err(Error::Denied); }
         let req = match req {
+            Request::Note { source, reason } => {
+                if !self.writer(s) {
+                    return Err(Error::Denied);
+                }
+                let named = |n: &str| n.is_empty() || mbos_model::store::valid_name(n);
+                let import = source.is_empty() || source.strip_prefix("import:").is_some_and(|f| !f.is_empty() && named(f));
+                if !import || !named(&reason) {
+                    return Err(Error::Malformed);
+                }
+                // A note does not drop the parts staged for the same request.
+                *draft = parts;
+                *note = Some((source, reason));
+                return Ok(Reply::Noted);
+            }
             Request::Append { offset, text } => {
                 if !self.writer(s) {
                     return Err(Error::Denied);
@@ -483,6 +526,8 @@ impl Service {
                 parts.push_str(&text);
                 let len = parts.len() as u32;
                 *draft = parts;
+                // The note is for the `Create` or `Write` the parts end in.
+                *note = held;
                 return Ok(Reply::Staged { len });
             }
             Request::Create { name, text } => {
@@ -502,14 +547,14 @@ impl Service {
         match req {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
-            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } => Err(Error::Malformed),
+            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } | Request::Note { .. } => Err(Error::Malformed),
             Request::ProposeText { id,base,text,reason } => {
                 if s.governance!=1 || !self.live(s) {return Err(Error::Denied);}
                 if !mbos_model::store::valid_name(&reason) {return Err(Error::Malformed);}
                 // One pending proposal per principal, at most 16 globally.
                 let head=self.head;
                 self.pending.retain(|_,p|p.head==head);
-                let rec=Record{principal:s.session.principal,change:Change::Revise{id,base,text,restored_from:0}};
+                let rec=Record { stamp: None, principal:s.session.principal,change:Change::Revise{id,base,text,restored_from:0}};
                 let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
                     s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
                     |id|self.may(s,id,Operation::Read))?;
@@ -545,7 +590,7 @@ impl Service {
                     p.who.session.principal,&p.rec,|id|self.may(p.who,id,Operation::Read),
                     |id|self.may(p.who,id,Operation::Read))?;
                 let Change::Revise{id,base,text,..}=p.rec.change else {return Err(Error::Malformed);};
-                let (id,rev)=self.commit(Record{principal:p.rec.principal,
+                let (id,rev)=self.commit(Record { stamp: None, principal:p.rec.principal,
                     change:Change::ApprovedText{id,base,text,approver:s.session.principal,reason:p.reason,baseline:p.head}})?;
                 Ok(Reply::Committed{id,rev})
             }
@@ -566,7 +611,7 @@ impl Service {
                 // Only broad writer channels may change the graph in this increment.
                 // An object editor cannot erase hidden edges via whole-map replacement.
                 if s.object.is_some() || !self.may(s,id,Operation::Write) { return Err(Error::Denied); }
-                let rec=Record { principal:s.session.principal,change:Change::Properties{id,base,properties} };
+                let rec=Record { stamp: None,  principal:s.session.principal,change:Change::Properties{id,base,properties} };
                 // Reuse the preventive check: both endpoint visibility and schema validation.
                 // This is not an independently approved commit yet.
                 mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
@@ -592,7 +637,7 @@ impl Service {
             }
             Request::PreviewText { id, base, text } => {
                 if s.object.is_some() { return Err(Error::Denied); }
-                let rec=Record { principal:s.session.principal,
+                let rec=Record { stamp: None,  principal:s.session.principal,
                     change:Change::Revise { id,base,text,restored_from:0 } };
                 let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
                     s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
@@ -612,7 +657,7 @@ impl Service {
             Request::Search { query } => Ok(self.listing(s, &query)),
             Request::Set { id, field } => {
                 let rev = self.current(s, id)?;
-                self.commit(Record {
+                self.commit(Record { stamp: None, 
                     principal: s.session.principal,
                     change: Change::Set { id, field },
                 })?;
@@ -644,7 +689,7 @@ impl Service {
                 }
                 let o = self.store.get(id).ok_or(Error::NotFound)?;
                 let skip = o.revisions.len().saturating_sub(MAX_ENTRIES);
-                let revisions = (skip..o.revisions.len())
+                let mut revisions = (skip..o.revisions.len())
                     .map(|i| {
                         let r = &o.revisions[i];
                         RevInfo {
@@ -652,9 +697,11 @@ impl Service {
                             principal: r.principal,
                             restored_from: r.restored_from,
                             len: r.text.len() as u32,
+                            stamp: r.stamp.clone(),
                         }
                     })
                     .collect();
+                fit_history(&mut revisions);
                 Ok(Reply::History { id, revisions })
             }
             Request::Create { name, text } => {
@@ -669,7 +716,7 @@ impl Service {
                     },
                     0,
                 )?;
-                let (id, rev) = self.commit(Record {
+                let (id, rev) = self.commit(Record { stamp: None, 
                     principal: s.session.principal,
                     change: Change::Create { id, name, text },
                 })?;
@@ -686,7 +733,7 @@ impl Service {
                     },
                     current,
                 )?;
-                let (id, rev) = self.commit(Record {
+                let (id, rev) = self.commit(Record { stamp: None, 
                     principal: s.session.principal,
                     change: Change::Revise {
                         id,
@@ -723,7 +770,7 @@ impl Service {
                     text,
                     restored_from: rev,
                 };
-                let (id, rev) = self.commit(Record {
+                let (id, rev) = self.commit(Record { stamp: None, 
                     principal: s.session.principal,
                     change,
                 })?;
@@ -802,6 +849,7 @@ impl Service {
                         governance:0,
                     },
                     draft: Default::default(),
+                    note: None,
                     pending: None,
                 });
             }
@@ -813,7 +861,7 @@ impl Service {
                 g.live=true;
                 conns.push(Conn{ch:Channel::from_handle(h),who:Who{
                     session:Session{principal,generation:g.generation},write:false,backup:false,
-                    object:None,governance:if approve {2}else{1}},draft:Default::default(),pending:None});
+                    object:None,governance:if approve {2}else{1}},draft:Default::default(),note:None,pending:None});
             }
             Control::Revoke { principal } => {
                 self.pending.retain(|_,p|p.who.session.principal!=principal);
@@ -891,6 +939,7 @@ fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut 
             ..who
         },
         draft: Default::default(),
+        note: None,
         pending: None,
     });
     Ok(h)
@@ -954,6 +1003,7 @@ fn main() {
                     && hs.is_empty()
                 {
                     conns[i].draft = Default::default();
+                    conns[i].note = None;
                     let reply = delegate(&svc, who, scope, &mut conns);
                     let (bytes, out) = match reply {
                         Ok(h) => (Reply::Session.encode(seq), alloc::vec![h]),
@@ -966,20 +1016,22 @@ fn main() {
                 }
                 let staged = conns.iter().map(|c| c.draft.capacity()).sum();
                 let principal_staged=conns.iter().filter(|c|c.who.session.principal==who.session.principal).map(|c|c.draft.capacity()).sum();
-                let draft = &mut conns[i].draft;
+                let Conn { draft, note, .. } = &mut conns[i];
                 let (seq, reply, changed) = match Request::decode(&buf) {
                     // A client never sends handles; any it does are closed with `hs`.
-                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req, draft, staged, principal_staged) {
+                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req, draft, note, staged, principal_staged) {
                         Ok(r @ Reply::Committed { id, rev }) => (seq, r, Some((id, rev))),
                         Ok(r) => (seq, r, None),
                         Err(e) => (seq, Reply::Failed(e), None),
                     },
                     Ok((seq, _)) => {
                         *draft = Default::default();
+                        *note = None;
                         (seq, Reply::Failed(Error::Malformed), None)
                     }
                     Err(_) => {
                         *draft = Default::default();
+                        *note = None;
                         (0, Reply::Failed(Error::Malformed), None)
                     }
                 };

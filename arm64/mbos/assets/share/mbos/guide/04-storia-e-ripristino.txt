@@ -1,11 +1,19 @@
 Storia e ripristino delle revisioni
 
 Ogni documento conserva tutte le sue revisioni. Nella colonna "History" di Documents
-la più recente è in alto; accanto vedi quanti byte contiene e chi l'ha ripristinata.
+la più recente è in alto, con la data e l'ora della modifica.
 
 Vedere una versione precedente
 - Clicca una riga della storia: il contenuto a destra mostra quella revisione,
   in sola lettura.
+
+Chi, quando e perché
+- In "Details", la prima riga dice quando è stata fatta la revisione (ora UTC), da chi
+  e da dove (desktop, editor, restore, import).
+- Prima di una modifica fatta in Documents puoi scrivere il motivo nel campo
+  "Reason (optional)" sotto la storia (Ctrl+J): resterà legato a quella revisione.
+- Se l'orologio del computer è tornato indietro, la modifica viene salvata lo stesso e
+  segnata "Clock anomaly".
 
 Ripristinare
 - Con una revisione precedente selezionata, premi "Restore this revision" (Ctrl+R).

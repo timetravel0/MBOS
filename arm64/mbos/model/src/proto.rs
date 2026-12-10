@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
-use crate::store::Field;
+use crate::store::{Field, Stamp};
 use crate::{graph::Impact, semantic::{self, Properties, Reference, MAX_KEY}, trace::{Edge, Relation}};
 use crate::{Error, MAX_NAME};
 
@@ -112,6 +112,14 @@ pub enum Request {
         offset: u32,
         text: String,
     },
+    /// Provenance for the very next request on this channel (like `Append`, dropped by
+    /// any other): the user's `reason` ("" for none) and, for a `Create` that imports a
+    /// file, the file's name (`source` "import:<name>"; "" otherwise). Time and the other
+    /// sources are the service's own (ADR-0022). Answered by `Noted`.
+    Note {
+        source: String,
+        reason: String,
+    },
     /// How much of the journal is used. Answered by `Usage`.
     Usage,
     /// The journal's bytes from `offset` (a backup; needs the backup grant). The journal
@@ -145,6 +153,23 @@ pub struct RevInfo {
     pub principal: u32,
     pub restored_from: u64,
     pub len: u32,
+    /// None: written before ADR-0022 ("time not recorded").
+    pub stamp: Option<Stamp>,
+}
+
+/// Drops the oldest revisions until a history fits in one reply.
+pub fn fit_history(v: &mut Vec<RevInfo>) {
+    let size = |h: &RevInfo| 8 + 4 + 8 + 4 + 1 + h.stamp.as_ref().map_or(0, |t| 8 + 1 + 4 + t.source.len() + 4 + t.reason.len());
+    let (mut n, mut bytes) = (0, 4 + 1 + 8 + 4);
+    for h in v.iter().rev() {
+        if n == MAX_ENTRIES || bytes + size(h) > MAX_REPLY {
+            break;
+        }
+        n += 1;
+        bytes += size(h);
+    }
+    let skip = v.len() - n;
+    v.drain(..skip);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +210,8 @@ pub enum Reply {
     Staged {
         len: u32,
     },
+    /// A `Note` is held for the next request.
+    Noted,
     Usage {
         used: u64,
         limit: u64,
@@ -240,6 +267,7 @@ impl Request {
             }
             Request::Search { query } => w.u8(9).str(query),
             Request::Append { offset, text } => w.u8(10).u32(*offset).str(text),
+            Request::Note { source, reason } => w.u8(23).str(source).str(reason),
             Request::Usage => w.u8(11),
             Request::Backup { offset } => w.u8(12).u64(*offset),
             Request::RestoreBackup { path, head } => w.u8(13).str(path).bytes(head),
@@ -293,6 +321,7 @@ impl Request {
                 offset: r.u32()?,
                 text: r.str(CHUNK)?,
             },
+            23 => Request::Note { source: r.str(MAX_NAME)?, reason: r.str(MAX_NAME)? },
             11 => Request::Usage,
             12 => Request::Backup { offset: r.u64()? },
             13 => Request::RestoreBackup {
@@ -390,6 +419,15 @@ impl Reply {
                         .u32(h.principal)
                         .u64(h.restored_from)
                         .u32(h.len);
+                    match &h.stamp {
+                        Some(t) => {
+                            w.u8(1);
+                            t.encode(&mut w);
+                        }
+                        None => {
+                            w.u8(0);
+                        }
+                    }
                 }
             }
             Reply::Committed { id, rev } => {
@@ -407,6 +445,9 @@ impl Reply {
             }
             Reply::Staged { len } => {
                 w.u8(8).u32(*len);
+            }
+            Reply::Noted => {
+                w.u8(17);
             }
             Reply::Usage { used, limit } => {
                 w.u8(9).u64(*used).u64(*limit);
@@ -469,6 +510,11 @@ impl Reply {
                         principal: r.u32()?,
                         restored_from: r.u64()?,
                         len: r.u32()?,
+                        stamp: match r.u8()? {
+                            0 => None,
+                            1 => Some(Stamp::decode(&mut r)?),
+                            _ => return Err(Error::Malformed),
+                        },
                     });
                 }
                 Reply::History { id, revisions }
@@ -484,6 +530,7 @@ impl Reply {
             },
             7 => Reply::Session,
             8 => Reply::Staged { len: r.u32()? },
+            17 => Reply::Noted,
             9 => Reply::Usage {
                 used: r.u64()?,
                 limit: r.u64()?,
@@ -658,6 +705,7 @@ mod tests {
                 text: "part ✓".into(),
             },
             Request::Usage,
+            Request::Note { source: "import:quote.txt".into(), reason: "second offer".into() },
             Request::Backup { offset: 1 << 40 },
             Request::RestoreBackup {
                 path: "/data/home/Backups/a.mbos".into(),
@@ -784,6 +832,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_history_with_reasons_fits_one_reply() {
+        let stamp = Some(Stamp { time: 1, anomaly: false, source: "x".repeat(MAX_NAME), reason: "y".repeat(MAX_NAME) });
+        let mut v: Vec<RevInfo> = (1..=MAX_ENTRIES as u64)
+            .map(|rev| RevInfo { rev, principal: 1, restored_from: 0, len: 0, stamp: stamp.clone() })
+            .collect();
+        fit_history(&mut v);
+        assert!(v.len() < MAX_ENTRIES && v.last().unwrap().rev == MAX_ENTRIES as u64);
+        let bytes = Reply::History { id: 1, revisions: v }.encode(1);
+        assert!(bytes.len() <= MAX_REPLY, "{}", bytes.len());
+    }
+
+    #[test]
     fn replies_round_trip() {
         let all = [
             Reply::Listing(alloc::vec![Entry {
@@ -817,9 +877,17 @@ mod tests {
                     rev: 1,
                     principal: 5,
                     restored_from: 0,
-                    len: 9
+                    len: 9,
+                    stamp: None,
+                }, RevInfo {
+                    rev: 2,
+                    principal: 5,
+                    restored_from: 1,
+                    len: 3,
+                    stamp: Some(Stamp { time: 7, anomaly: true, source: "restore".into(), reason: "agreed".into() }),
                 }],
             },
+            Reply::Noted,
             Reply::Committed { id: 1, rev: 3 },
             Reply::Failed(Error::Conflict),
             Reply::Failed(Error::Unavailable),

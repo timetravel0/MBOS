@@ -79,7 +79,7 @@ mod tests {
             ]) },
             Change::Revise { id:1,base:1,text:"new".into(),restored_from:0 },
         ] {
-            let (frame,next)=journal::frame(&head,&Record{principal:7,change});
+            let (frame,next)=journal::frame(&head,&Record { stamp: None, principal:7,change});
             bytes.extend(frame); head=next; heads.push(head);
         }
         let old=journal::replay_at(&bytes,&heads[2]).unwrap();

@@ -82,6 +82,7 @@ text = phase("second")
 want = 2 * guide + 1 + 22 + 81
 check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 1 guide links record, 5 revisions, 5 attribute changes, 5 large-document revisions, 4 semantic graph records, 3 governed records, H3 notification object: 1 create + 80 revisions)")
 check("guide documents" not in text, "second boot: the guide is not added again")
+check("clock anomaly" not in text, "second boot: no clock anomaly (the host clock moves forward)")
 
 journal = os.path.join(out, "journal.orig")
 copied = xtask("disk", "--image", img, "get", "/.model/journal", journal)
