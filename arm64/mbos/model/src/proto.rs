@@ -38,7 +38,7 @@ pub const MAX_REPLY: usize = 60 * 1024;
 /// Drops the oldest entries until the listing fits in one reply ([`MAX_ENTRIES`] and
 /// [`MAX_REPLY`]).
 pub fn fit(v: &mut Vec<Entry>) {
-    // seq, tag, count; each entry: id, rev, two length-prefixed strings, trashed.
+    // seq, tag, count; each entry: id, rev, two length-prefixed strings, flags.
     let size = |e: &Entry| 8 + 8 + 4 + e.name.len() + 4 + e.collection.len() + 1;
     let (mut n, mut bytes) = (0, 9);
     for e in v.iter().rev() {
@@ -120,6 +120,28 @@ pub enum Request {
         source: String,
         reason: String,
     },
+    /// Object `id` as it was at `time` (ns since the epoch, UTC): which revision was
+    /// current, its name, and where its links led then. Answered by `AsOf`.
+    AsOf {
+        id: u64,
+        time: u64,
+    },
+    /// Makes `id` a type, or a new revision of its definition (broad writers only).
+    DefineSchema { id: u64, base: u64, schema: crate::schema::Schema },
+    /// Makes `id` an entity of type `binding` (pinned), or moves it to another revision
+    /// of the same type, with all its fields (broad writers only).
+    BindSchema { id: u64, base: u64, binding: Reference, properties: Properties },
+    /// The type definition of revision `rev` (0: latest) of `id`. Answered by `Schema`.
+    ReadSchema { id: u64, rev: u64 },
+    /// Like `Append`, for file content of any kind (ADR-0024): parts for `PutBytes`.
+    AppendBytes { offset: u32, data: Vec<u8> },
+    /// The appended parts as file content: object `id` named `name` if `base` is 0 (`id`
+    /// ignored: the next one), else its revision after `base` (`name` empty). Broad
+    /// writers only. Answered by `Committed`.
+    PutBytes { id: u64, base: u64, name: String },
+    /// Part of the file content of revision `rev` (0: latest) of `id`, from `offset`.
+    /// Answered by `Bytes`.
+    ReadBytes { id: u64, rev: u64, offset: u32 },
     /// How much of the journal is used. Answered by `Usage`.
     Usage,
     /// The journal's bytes from `offset` (a backup; needs the backup grant). The journal
@@ -138,13 +160,29 @@ pub enum Request {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub id: u64,
     pub rev: u64,
     pub name: String,
     pub collection: String,
     pub trashed: bool,
+    /// Its latest revision defines a type (ADR-0023).
+    pub is_type: bool,
+    /// Its latest revision is file content of any kind (ADR-0024).
+    pub is_file: bool,
+}
+
+/// A link of a revision as it resolved at a past time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsOfLink {
+    pub key: String,
+    pub id: u64,
+    /// The pinned revision, or the target's revision current at that time (0: none yet).
+    pub rev: u64,
+    pub pinned: bool,
+    /// The target's name at that time.
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,6 +250,18 @@ pub enum Reply {
     },
     /// A `Note` is held for the next request.
     Noted,
+    /// Up to `CHUNK` bytes of a revision's file content of `total` bytes.
+    Bytes { rev: u64, total: u32, data: Vec<u8> },
+    /// The definition of a type revision (None: that revision is not a type).
+    Schema { rev: u64, schema: Option<crate::schema::Schema> },
+    /// `rev` was current at the time asked (0: none: before `first`, the earliest dated
+    /// record, 0 if there is none, or before the object existed); `name` its name then.
+    AsOf {
+        rev: u64,
+        name: String,
+        first: u64,
+        links: Vec<AsOfLink>,
+    },
     Usage {
         used: u64,
         limit: u64,
@@ -268,6 +318,21 @@ impl Request {
             Request::Search { query } => w.u8(9).str(query),
             Request::Append { offset, text } => w.u8(10).u32(*offset).str(text),
             Request::Note { source, reason } => w.u8(23).str(source).str(reason),
+            Request::AsOf { id, time } => w.u8(24).u64(*id).u64(*time),
+            Request::DefineSchema { id, base, schema } => {
+                w.u8(25).u64(*id).u64(*base);
+                crate::schema::encode(schema, &mut w);
+                &mut w
+            }
+            Request::BindSchema { id, base, binding, properties } => {
+                w.u8(26).u64(*id).u64(*base).u64(binding.id).u64(binding.revision);
+                semantic::encode(properties, &mut w);
+                &mut w
+            }
+            Request::ReadSchema { id, rev } => w.u8(27).u64(*id).u64(*rev),
+            Request::AppendBytes { offset, data } => w.u8(28).u32(*offset).bytes(data),
+            Request::PutBytes { id, base, name } => w.u8(29).u64(*id).u64(*base).str(name),
+            Request::ReadBytes { id, rev, offset } => w.u8(30).u64(*id).u64(*rev).u32(*offset),
             Request::Usage => w.u8(11),
             Request::Backup { offset } => w.u8(12).u64(*offset),
             Request::RestoreBackup { path, head } => w.u8(13).str(path).bytes(head),
@@ -322,6 +387,18 @@ impl Request {
                 text: r.str(CHUNK)?,
             },
             23 => Request::Note { source: r.str(MAX_NAME)?, reason: r.str(MAX_NAME)? },
+            24 => Request::AsOf { id: r.u64()?, time: r.u64()? },
+            25 => Request::DefineSchema { id: r.u64()?, base: r.u64()?, schema: crate::schema::decode(&mut r)? },
+            26 => Request::BindSchema {
+                id: r.u64()?,
+                base: r.u64()?,
+                binding: Reference { id: r.u64()?, revision: r.u64()? },
+                properties: semantic::decode(&mut r)?,
+            },
+            27 => Request::ReadSchema { id: r.u64()?, rev: r.u64()? },
+            28 => Request::AppendBytes { offset: r.u32()?, data: r.bytes(CHUNK)?.into() },
+            29 => Request::PutBytes { id: r.u64()?, base: r.u64()?, name: r.str(MAX_NAME)? },
+            30 => Request::ReadBytes { id: r.u64()?, rev: r.u64()?, offset: r.u32()? },
             11 => Request::Usage,
             12 => Request::Backup { offset: r.u64()? },
             13 => Request::RestoreBackup {
@@ -393,7 +470,7 @@ impl Reply {
                         .u64(e.rev)
                         .str(&e.name)
                         .str(&e.collection)
-                        .u8(e.trashed as u8);
+                        .u8(e.trashed as u8 | (e.is_type as u8) << 1 | (e.is_file as u8) << 2);
                 }
             }
             Reply::Document {
@@ -449,6 +526,27 @@ impl Reply {
             Reply::Noted => {
                 w.u8(17);
             }
+            Reply::Bytes { rev, total, data } => {
+                w.u8(20).u64(*rev).u32(*total).bytes(data);
+            }
+            Reply::Schema { rev, schema } => {
+                w.u8(19).u64(*rev);
+                match schema {
+                    None => {
+                        w.u8(0);
+                    }
+                    Some(x) => {
+                        w.u8(1);
+                        crate::schema::encode(x, &mut w);
+                    }
+                }
+            }
+            Reply::AsOf { rev, name, first, links } => {
+                w.u8(18).u64(*rev).str(name).u64(*first).u32(links.len() as u32);
+                for l in links {
+                    w.str(&l.key).u64(l.id).u64(l.rev).u8(l.pinned as u8).str(&l.name);
+                }
+            }
             Reply::Usage { used, limit } => {
                 w.u8(9).u64(*used).u64(*limit);
             }
@@ -483,11 +581,10 @@ impl Reply {
                         rev: r.u64()?,
                         name: r.str(MAX_NAME)?,
                         collection: r.str(MAX_NAME)?,
-                        trashed: match r.u8()? {
-                            0 => false,
-                            1 => true,
+                        ..match r.u8()? {
+                            f @ 0..=7 => Entry { trashed: f & 1 != 0, is_type: f & 2 != 0, is_file: f & 4 != 0, ..Entry::default() },
                             _ => return Err(Error::Malformed),
-                        },
+                        }
                     });
                 }
                 Reply::Listing(v)
@@ -531,6 +628,37 @@ impl Reply {
             7 => Reply::Session,
             8 => Reply::Staged { len: r.u32()? },
             17 => Reply::Noted,
+            20 => Reply::Bytes { rev: r.u64()?, total: r.u32()?, data: r.bytes(CHUNK)?.into() },
+            19 => Reply::Schema {
+                rev: r.u64()?,
+                schema: match r.u8()? {
+                    0 => None,
+                    1 => Some(crate::schema::decode(&mut r)?),
+                    _ => return Err(Error::Malformed),
+                },
+            },
+            18 => {
+                let (rev, name, first) = (r.u64()?, r.str(MAX_NAME)?, r.u64()?);
+                let n = r.u32()? as usize;
+                if n > semantic::MAX_PROPERTIES {
+                    return Err(Error::Malformed);
+                }
+                let mut links = Vec::with_capacity(n);
+                for _ in 0..n {
+                    links.push(AsOfLink {
+                        key: r.str(MAX_KEY)?,
+                        id: r.u64()?,
+                        rev: r.u64()?,
+                        pinned: match r.u8()? {
+                            0 => false,
+                            1 => true,
+                            _ => return Err(Error::Malformed),
+                        },
+                        name: r.str(MAX_NAME)?,
+                    });
+                }
+                Reply::AsOf { rev, name, first, links }
+            }
             9 => Reply::Usage {
                 used: r.u64()?,
                 limit: r.u64()?,
@@ -651,6 +779,12 @@ impl Control {
 }
 
 #[cfg(test)]
+fn person() -> crate::schema::Schema {
+    use crate::schema::{Kind, Rule};
+    crate::schema::Schema::from([("email".into(), Rule { kind: Kind::Text, required: true })])
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::MAX_TEXT;
@@ -706,6 +840,13 @@ mod tests {
             },
             Request::Usage,
             Request::Note { source: "import:quote.txt".into(), reason: "second offer".into() },
+            Request::AsOf { id: 4, time: 1 << 60 },
+            Request::DefineSchema { id: 5, base: 1, schema: person() },
+            Request::BindSchema { id: 6, base: 2, binding: Reference { id: 5, revision: 2 }, properties: Properties::new() },
+            Request::ReadSchema { id: 5, rev: 0 },
+            Request::AppendBytes { offset: 3, data: alloc::vec![0, 0xff, 7] },
+            Request::PutBytes { id: 0, base: 0, name: "Quote.pdf".into() },
+            Request::ReadBytes { id: 5, rev: 2, offset: 9 },
             Request::Backup { offset: 1 << 40 },
             Request::RestoreBackup {
                 path: "/data/home/Backups/a.mbos".into(),
@@ -816,6 +957,8 @@ mod tests {
                 name: long('n'),
                 collection: long('c'),
                 trashed: true,
+                is_type: false,
+                is_file: false,
             })
             .collect();
         fit(&mut v);
@@ -852,6 +995,8 @@ mod tests {
                 name: "a".into(),
                 collection: "Work".into(),
                 trashed: true,
+                is_type: true,
+                is_file: true,
             }]),
             Reply::Document {
                 id: 1,
@@ -888,6 +1033,15 @@ mod tests {
                 }],
             },
             Reply::Noted,
+            Reply::Schema { rev: 2, schema: Some(person()) },
+            Reply::Schema { rev: 1, schema: None },
+            Reply::Bytes { rev: 2, total: 9, data: alloc::vec![0x89, 0, 0xff] },
+            Reply::AsOf {
+                rev: 2,
+                name: "Decisions".into(),
+                first: 9,
+                links: alloc::vec![AsOfLink { key: "quote".into(), id: 3, rev: 1, pinned: true, name: "Quote".into() }],
+            },
             Reply::Committed { id: 1, rev: 3 },
             Reply::Failed(Error::Conflict),
             Reply::Failed(Error::Unavailable),

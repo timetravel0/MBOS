@@ -18,7 +18,7 @@ pub struct Preview {
 fn target(change: &Change) -> u64 {
     match change {
         Change::Create{id,..}|Change::Revise{id,..}|Change::Set{id,..}|
-        Change::Properties{id,..}|Change::DefineSchema{id,..}|Change::BindSchema{id,..}|Change::ApprovedText{id,..} => *id,
+        Change::Properties{id,..}|Change::DefineSchema{id,..}|Change::BindSchema{id,..}|Change::ApprovedText{id,..}|Change::Bytes{id,..} => *id,
     }
 }
 
@@ -26,9 +26,23 @@ pub fn prepare(store: &Store, head: Digest, policy_generation: u64, principal: u
     rec: &Record, readable: impl Fn(u64)->bool, writable: impl Fn(u64)->bool)
     -> Result<Preview,Error>
 {
+    validate(store, policy_generation, principal, rec, &readable, writable)?;
+    let id=target(&rec.change);
+    let impact=if matches!(&rec.change,Change::Create{..}|Change::Bytes{base:0,..}) { Vec::new() }
+        else { graph::impact(store,id,&readable)? };
+    Ok(Preview{head,policy_generation,principal,candidate:journal::digest(&head,&rec.encode()),impact})
+}
+
+/// The checks of [`prepare`] without the impact: authorization, visibility of every
+/// reference the result would hold, and the store's own rules. For a commit that needs no
+/// review, so a widely used object stays writable when its impact is too large to list.
+pub fn validate(store: &Store, policy_generation: u64, principal: u32,
+    rec: &Record, readable: impl Fn(u64)->bool, writable: impl Fn(u64)->bool)
+    -> Result<(),Error>
+{
     let id=target(&rec.change);
     if principal==0 || rec.principal!=principal || policy_generation==0 || !writable(id) ||
-        (!matches!(&rec.change,Change::Create{..}) && !readable(id)) {
+        (!matches!(&rec.change,Change::Create{..}|Change::Bytes{base:0,..}) && !readable(id)) {
         return Err(Error::Denied);
     }
     // Check reference visibility before structural validation can disclose
@@ -41,6 +55,9 @@ pub fn prepare(store: &Store, head: Digest, policy_generation: u64, principal: u
             binding=store.get(id).and_then(|o|o.latest().binding);
         }
         Change::BindSchema{properties:p,binding:b,..} => { properties=Some(p); binding=Some(*b); }
+        Change::Bytes{base,..} if *base!=0 => {
+            if let Some(o)=store.get(id) { properties=Some(&o.latest().properties); binding=o.latest().binding; }
+        }
         Change::Revise{restored_from,..} => {
             if let Some(o)=store.get(id) {
                 let rev=if *restored_from==0 {Some(o.latest())} else {o.at(*restored_from)};
@@ -54,10 +71,7 @@ pub fn prepare(store: &Store, head: Digest, policy_generation: u64, principal: u
         return Err(Error::Denied);
     }
     // The service stamps a record only when it commits it.
-    store.check_change(rec)?;
-    let impact=if matches!(&rec.change,Change::Create{..}) { Vec::new() }
-        else { graph::impact(store,id,&readable)? };
-    Ok(Preview{head,policy_generation,principal,candidate:journal::digest(&head,&rec.encode()),impact})
+    store.check_change(rec)
 }
 
 /// Revalidate all inputs. The service must only call this on a review held

@@ -1,7 +1,7 @@
 //! Query-time graph derived from the authoritative store. No persisted index.
 //! Only readable vertices participate: hidden vertices cannot leak via paths,
 //! counts, distance, or dependency names. Policy must come from the service.
-use alloc::{collections::{BTreeMap, BTreeSet, VecDeque}, vec::Vec};
+use alloc::{collections::BTreeSet, vec::Vec};
 use crate::{Error, semantic::{Reference, Value}, store::Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,44 +11,62 @@ pub struct Impact {
     pub distance: usize,
 }
 
+/// Most objects one impact query returns; past it the query is `Exhausted`.
+pub const MAX_IMPACT: usize = crate::proto::MAX_ENTRIES;
+/// Most reference checks one impact query makes (a scan of every live reference per level
+/// of the breadth-first search); past it the query is `Exhausted`.
+pub const MAX_IMPACT_WORK: usize = 4 << 20;
+
 /// Current live references propagate potential impact. Pinned references and
 /// schema bindings deliberately do not. This is reachability, not evaluation
 /// of derived expressions; cycles are allowed and visited only once.
-/// Output order is breadth-first, with ascending IDs within each adjacency.
+/// Output order is breadth-first, ascending IDs within each distance.
 /// The changed object itself is never included.
+///
+/// Bounded independently of the store's size: memory holds at most [`MAX_IMPACT`] + 1
+/// objects (no reverse index of the whole graph), and the work at most
+/// [`MAX_IMPACT_WORK`] reference checks; either limit gives `Exhausted`, never a partial
+/// answer.
 pub fn impact(store: &Store, target: u64, readable: impl Fn(u64) -> bool)
+    -> Result<Vec<Impact>, Error>
+{
+    impact_within(store, target, readable, MAX_IMPACT, MAX_IMPACT_WORK)
+}
+
+fn impact_within(store: &Store, target: u64, readable: impl Fn(u64) -> bool, limit: usize, budget: usize)
     -> Result<Vec<Impact>, Error>
 {
     if !readable(target) { return Err(Error::Denied); }
     if store.get(target).is_none() { return Err(Error::NotFound); }
-
-    // Reverse adjacency is ephemeral, O(V + E) storage. The set also removes
-    // duplicate references from the same object to a target.
-    let mut incoming: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for (&id, object) in &store.objects {
-        if !readable(id) { continue; }
-        for value in object.latest().properties.values() {
-            if let Value::Reference(r) = value {
-                if r.revision == 0 && readable(r.id) {
-                    incoming.entry(r.id).or_default().insert(id);
-                }
-            }
-        }
-    }
-
     let mut seen = BTreeSet::from([target]);
-    let mut queue = VecDeque::from([(target, 0usize)]);
+    let mut frontier = BTreeSet::from([target]);
     let mut result = Vec::new();
-    while let Some((id, distance)) = queue.pop_front() {
-        if let Some(dependents) = incoming.get(&id) {
-            for &dependent in dependents {
-                if seen.insert(dependent) {
-                    let distance = distance + 1;
-                    result.push(Impact { id: dependent, distance });
-                    queue.push_back((dependent, distance));
+    let mut work = 0usize;
+    let mut distance = 0;
+    while !frontier.is_empty() {
+        distance += 1;
+        let mut next = BTreeSet::new();
+        for (&id, object) in &store.objects {
+            if seen.contains(&id) || !readable(id) { continue; }
+            for value in object.latest().properties.values() {
+                work += 1;
+                if work > budget { return Err(Error::Exhausted); }
+                if let Value::Reference(r) = value
+                    && r.revision == 0
+                    && frontier.contains(&r.id)
+                    && readable(r.id)
+                {
+                    next.insert(id);
+                    break;
                 }
             }
         }
+        for &id in &next {
+            if result.len() == limit { return Err(Error::Exhausted); }
+            seen.insert(id);
+            result.push(Impact { id, distance });
+        }
+        frontier = next;
     }
     Ok(result)
 }
@@ -129,6 +147,30 @@ mod tests {
         assert_eq!(resolve_property(&store,source,"ref0", |id|id!=1),Err(Error::Denied));
         assert_eq!(resolve_property(&store,source,"ref0", |id|id!=5),Err(Error::Denied));
         assert_eq!(resolve_property(&store,Reference{id:2,revision:1},"ref0", |_|true),Err(Error::NotFound));
+    }
+    #[test]
+    fn impact_is_bounded_in_results_and_work_whatever_the_store_size() {
+        let mut store = Store::default();
+        store.apply(rec(Change::Create { id: 1, name: "Hub".into(), text: "".into() })).unwrap();
+        for id in 2..=400 {
+            store.apply(rec(Change::Create { id, name: "Leaf".into(), text: "".into() })).unwrap();
+            store.apply(edge(id, 1, &[(1, 0)])).unwrap();
+        }
+        assert_eq!(impact(&store, 1, |_| true), Err(Error::Exhausted));
+        assert_eq!(crate::trace::incoming(&store, Reference { id: 1, revision: 0 }, |_| true), Err(Error::Exhausted));
+        assert_eq!(impact_within(&store, 1, |_| true, 399, usize::MAX).unwrap().len(), 399);
+        assert_eq!(impact_within(&store, 1, |_| true, 398, usize::MAX), Err(Error::Exhausted));
+        // Every reference checked counts, even with nothing affected.
+        assert_eq!(impact_within(&store, 2, |_| true, 10, 1000).unwrap(), Vec::new());
+        assert_eq!(impact_within(&store, 2, |_| true, 10, 100), Err(Error::Exhausted));
+        let mut chain = Store::default();
+        for id in 1..=200u64 {
+            chain.apply(rec(Change::Create { id, name: "Step".into(), text: "".into() })).unwrap();
+            if id > 1 { chain.apply(edge(id, 1, &[(id - 1, 0)])).unwrap(); }
+        }
+        // A long chain costs one scan per level: refused once the work budget is spent.
+        assert_eq!(impact(&chain, 1, |_| true).unwrap().len(), 199);
+        assert_eq!(impact_within(&chain, 1, |_| true, 256, 1000), Err(Error::Exhausted));
     }
     #[test]
     fn replacing_edges_changes_impact_without_rewriting_history() {

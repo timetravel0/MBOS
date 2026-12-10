@@ -153,6 +153,41 @@ impl Client {
         }
     }
 
+    /// Makes `id` a type with `schema`, or revises its definition. Returns the revision.
+    pub fn define_schema(&mut self, id: u64, base: u64, schema: model::schema::Schema)
+        -> core::result::Result<u64, Failure> {
+        if schema.len() > model::semantic::MAX_PROPERTIES || schema.keys().any(|k| k.len() > model::semantic::MAX_KEY) {
+            return Err(Failure::Service(model::Error::Malformed));
+        }
+        match self.call(&Request::DefineSchema { id, base, schema })? {
+            Reply::Committed { id: actual, rev } if actual == id => Ok(rev),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// Makes `id` an entity of type `binding` (a pinned revision) with `properties`.
+    pub fn bind_schema(&mut self, id: u64, base: u64, binding: model::semantic::Reference,
+        properties: model::semantic::Properties) -> core::result::Result<u64, Failure> {
+        if properties.len() > model::semantic::MAX_PROPERTIES ||
+            properties.iter().any(|(k, v)| k.len() > model::semantic::MAX_KEY ||
+                matches!(v, model::semantic::Value::Text(s) if s.len() > model::semantic::MAX_VALUE)) {
+            return Err(Failure::Service(model::Error::Malformed));
+        }
+        match self.call(&Request::BindSchema { id, base, binding, properties })? {
+            Reply::Committed { id: actual, rev } if actual == id => Ok(rev),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// The type definition of revision `rev` (0: latest) of `id`, if it is a type.
+    pub fn schema(&mut self, id: u64, rev: u64)
+        -> core::result::Result<(u64, Option<model::schema::Schema>), Failure> {
+        match self.call(&Request::ReadSchema { id, rev })? {
+            Reply::Schema { rev, schema } => Ok((rev, schema)),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
     /// Provenance for the next commit on this channel (ADR-0022): the user's `reason`
     /// ("" for none) and, before importing a file with [`Client::create`], `source`
     /// "import:<file name>" ("" otherwise).
@@ -163,6 +198,16 @@ impl Client {
         }
         match self.call(&Request::Note { source: source.into(), reason: reason.into() })? {
             Reply::Noted => Ok(()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// Object `id` as it was at `time` (ns since the epoch, UTC): the revision current
+    /// then (0: none), its name then, the earliest dated time, and its links then.
+    pub fn as_of(&mut self, id: u64, time: u64)
+        -> core::result::Result<(u64, String, u64, Vec<model::proto::AsOfLink>), Failure> {
+        match self.call(&Request::AsOf { id, time })? {
+            Reply::AsOf { rev, name, first, links } => Ok((rev, name, first, links)),
             _ => Err(Failure::Protocol),
         }
     }
@@ -243,6 +288,48 @@ impl Client {
         match self.call(&Request::Write { id, base, text })? {
             Reply::Committed { rev, .. } => Ok(rev),
             _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// Stores `data` (file content of any kind, up to `MAX_TEXT` bytes) as a new object
+    /// named `name` (`base` 0), or as the revision of `id` after `base`. Returns (id, rev).
+    pub fn put_bytes(&mut self, id: u64, base: u64, name: &str, data: &[u8])
+        -> core::result::Result<(u64, u64), Failure> {
+        if data.len() > model::MAX_TEXT || name.len() > model::MAX_NAME {
+            return Err(Failure::Service(model::Error::Malformed));
+        }
+        let mut at = 0;
+        // Always at least one part, so an empty file replaces what an earlier request left.
+        loop {
+            let end = data.len().min(at + CHUNK);
+            match self.call(&Request::AppendBytes { offset: at as u32, data: data[at..end].into() })? {
+                Reply::Staged { len } if len as usize == end => at = end,
+                _ => return Err(Failure::Protocol),
+            }
+            if at == data.len() {
+                break;
+            }
+        }
+        match self.call(&Request::PutBytes { id, base, name: name.into() })? {
+            Reply::Committed { id, rev } => Ok((id, rev)),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// The whole file content of revision `rev` (0: latest) of `id`; `Malformed` if that
+    /// revision is text.
+    pub fn read_bytes(&mut self, id: u64, rev: u64) -> core::result::Result<(u64, Vec<u8>), Failure> {
+        let mut out = Vec::new();
+        let mut rev = rev;
+        loop {
+            let Reply::Bytes { rev: r, total, data } = self.call(&Request::ReadBytes { id, rev, offset: out.len() as u32 })? else {
+                return Err(Failure::Protocol);
+            };
+            rev = r;
+            out.extend_from_slice(&data);
+            if out.len() >= total as usize || data.is_empty() {
+                return Ok((rev, out));
+            }
         }
     }
 

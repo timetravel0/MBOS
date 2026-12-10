@@ -58,3 +58,22 @@ attribution is unchanged (from the channel's binding).
 - Journals written by this version are refused by older `modeld` binaries.
 - Viewing the past at a date (step 5) relies on these times, with the trust limits
   above.
+
+## Amendment (applications step 5): viewing the past at a time
+
+`Request::AsOf { id, time }` answers which revision of `id` was current at `time`, its
+name then, and where each link of that revision led then (pinned: its revision; live:
+the revision current at `time` in the target), with the earliest dated time. "Current at
+`time`" follows journal order: the revisions before the first one dated after `time`
+(undated and clock-less ones count as earlier; a revision marked as an anomaly stays
+where it was committed). A time before the first dated record answers revision 0, never
+the latest state. Any channel that may read the object may ask (the same `may(Read)`);
+a hidden link target refuses the whole answer, as `ReadProperties` does.
+
+Cost: no replay. Revisions are immutable and carry their stamps, so the answer comes
+from the projection in time linear in the object's and its link targets' revision and
+name counts, and the reply is bounded by `MAX_PROPERTIES` links. To make names
+answerable, an object keeps the history of its names (`Object::names`, charged to the
+projection budget per rename). Text, fields and provenance of that revision are read
+with the ordinary requests and the revision number. This replaces the design's
+`replay_at` snapshot, which would hold a second whole store in memory per question.

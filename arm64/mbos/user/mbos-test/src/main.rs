@@ -1082,6 +1082,83 @@ fn second(t: &mut T, ctl: &Control) {
         "edit continues after reboot",
     );
     provenance(t, ctl, &mut a);
+    types(t, &mut a);
+    files(t, &mut a);
+}
+
+/// Step 7 (ADR-0024): file content of any kind, larger than one message, stored, read
+/// back byte for byte, revised by an import, restored, and kept from scoped channels.
+fn files(t: &mut T, a: &mut Client) {
+    let pdf: Vec<u8> = (0..100_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+    let Ok((id, 1)) = a.put_bytes(0, 0, "Quote.pdf", &pdf) else {
+        t.check(false, "files: a binary file stored as a new object");
+        return;
+    };
+    t.check(a.read_bytes(id, 0) == Ok((1, pdf.clone())), "a binary file reads back byte for byte");
+    t.check(search(a, "Quote.pdf") == Some(alloc::vec![id]), "a file is found by its name");
+    let v2 = alloc::vec![0xffu8, 0, 0xfe];
+    t.check(a.put_bytes(id, 1, "", &v2) == Ok((id, 2)) && a.read_bytes(id, 0) == Ok((2, v2.clone())), "an import as a new revision keeps the identity");
+    t.check(a.read_bytes(id, 1) == Ok((1, pdf.clone())), "the first content stays in the history");
+    t.check(
+        a.call(&Request::Restore { id, base: 2, rev: 1 }) == Ok(Reply::Committed { id, rev: 3 }) && a.read_bytes(id, 0) == Ok((3, pdf.clone())),
+        "restoring a file revision brings its content back",
+    );
+    let malformed = Err(Failure::Service(E::Malformed));
+    t.check(
+        a.put_bytes(id, 2, "", &v2) == Err(Failure::Service(E::Conflict))
+            && a.put_bytes(id, 3, "renamed", &v2) == malformed
+            && a.put_bytes(0, 0, "", &v2) == malformed
+            && a.read_bytes(1, 0) == Err(Failure::Service(E::Malformed))
+            && stamps(a, id).len() == 3,
+        "stale, renaming, unnamed and text reads are refused without mutation",
+    );
+    let mut scoped = Client::from_handle(a.delegate_object(id, true).unwrap());
+    t.check(scoped.put_bytes(id, 3, "", &v2) == Err(Failure::Service(E::Denied)), "an object-scoped channel cannot store a file");
+}
+
+/// Step 6 (ADR-0023): a type defined and revised, entities bound, migrated explicitly,
+/// refusals that change nothing, search by field, and scoped channels kept out.
+fn types(t: &mut T, a: &mut Client) {
+    use mbos_client::model::schema::{Kind, Rule, Schema};
+    use mbos_client::model::semantic::{Properties, Reference, Value};
+    let email = |req| Schema::from([("email".into(), Rule { kind: Kind::Text, required: req })]);
+    let malformed = Err(Failure::Service(E::Malformed));
+    let (Ok((ty, 1)), Ok((p, 1))) = (a.create("Person type", ""), a.create("Mario Rossi", "")) else {
+        t.check(false, "types: create the type and the entity");
+        return;
+    };
+    t.check(a.define_schema(ty, 1, email(true)) == Ok(2) && a.schema(ty, 0) == Ok((2, Some(email(true)))), "a type is defined and read back");
+    let mario = Properties::from([("email".into(), Value::Text("m.rossi@example.org".into()))]);
+    t.check(
+        a.bind_schema(p, 1, Reference { id: ty, revision: 2 }, Properties::new()) == malformed
+            && a.bind_schema(p, 1, Reference { id: ty, revision: 0 }, mario.clone()) == malformed
+            && a.bind_schema(p, 1, Reference { id: ty, revision: 2 }, mario.clone()) == Ok(2),
+        "an entity needs its required field and a pinned type revision",
+    );
+    t.check(a.write_properties(ty, 2, Properties::new()) == malformed, "a type cannot get fields");
+    t.check(a.write_properties(p, 2, Properties::new()) == malformed && stamps(a, p).len() == 2, "a typed entity keeps its required field");
+    let mut phone = email(true);
+    phone.insert("phone".into(), Rule { kind: Kind::Text, required: true });
+    t.check(a.define_schema(ty, 2, phone) == Ok(3), "the type evolves");
+    t.check(
+        a.bind_schema(p, 2, Reference { id: ty, revision: 3 }, mario.clone()) == malformed && stamps(a, p).len() == 2,
+        "an incompatible migration is refused without mutation",
+    );
+    let mut both = mario.clone();
+    both.insert("phone".into(), Value::Text("+39 06 123".into()));
+    t.check(a.bind_schema(p, 2, Reference { id: ty, revision: 3 }, both) == Ok(3), "an explicit migration");
+    let (by_phone, by_email) = (search(a, "phone:06"), search(a, "email:ROSSI"));
+    t.check(
+        by_phone == Some(alloc::vec![p]) && by_email == Some(alloc::vec![p]),
+        &alloc::format!("search by field (object {p}): phone {by_phone:?}, email {by_email:?}"),
+    );
+    let mut scoped = Client::from_handle(a.delegate_object(p, true).unwrap());
+    t.check(
+        scoped.define_schema(p, 3, email(false)) == Err(Failure::Service(E::Denied))
+            && scoped.bind_schema(p, 3, Reference { id: ty, revision: 3 }, Properties::new()) == Err(Failure::Service(E::Denied))
+            && scoped.schema(ty, 0) == Err(Failure::Service(E::Denied)),
+        "an object-scoped channel neither defines nor binds nor reads other types",
+    );
 }
 
 const PROVENANCE: &str = "Provenance";
@@ -1139,6 +1216,19 @@ fn provenance(t: &mut T, ctl: &Control, a: &mut Client) {
             && note(a, "", "two\nlines") == malformed
             && note(a, "", &"x".repeat(129)) == malformed,
         "a client cannot claim a source or send a malformed reason",
+    );
+    // Step 5: the revision current at a time, from the service's stamps.
+    let times: Vec<u64> = match a.call(&Request::History { id }) {
+        Ok(Reply::History { revisions, .. }) => revisions.iter().filter_map(|r| r.stamp.as_ref().map(|s| s.time)).collect(),
+        _ => Vec::new(),
+    };
+    t.check(
+        times.len() == 5
+            && a.as_of(id, times[1]).is_ok_and(|(rev, name, first, links)| rev == 2 && name == PROVENANCE && first > 0 && first <= times[0] && links.is_empty())
+            && a.as_of(id, u64::MAX).is_ok_and(|v| v.0 == 5)
+            && a.as_of(id, 1).is_ok_and(|v| v.0 == 0)
+            && editor.as_of(1, u64::MAX) == Err(Failure::Service(E::Denied)),
+        "as of a time: the revision then; nothing before the first dated record; scope enforced",
     );
     let mut reader = Client::from_handle(ctl.bind(READER, false).unwrap());
     t.check(note(&mut reader, "", "why") == Err(Failure::Service(E::Denied)), "a read-only channel cannot note");

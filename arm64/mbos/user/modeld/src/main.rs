@@ -105,7 +105,7 @@ struct Conn {
     ch: Channel,
     who: Who,
     /// Text parts appended for the next `Create` or `Write` (`Request::Append`).
-    draft: alloc::string::String,
+    draft: Vec<u8>,
     /// `(source, reason)` of a `Request::Note` for the next request only.
     note: Option<(alloc::string::String, alloc::string::String)>,
     /// A reply the client's end had no room for (`SHOULD_WAIT`). Until it is queued the
@@ -460,18 +460,18 @@ impl Service {
         &mut self,
         s: Who,
         req: Request,
-        draft: &mut alloc::string::String,
+        draft: &mut Vec<u8>,
         note: &mut Option<(alloc::string::String, alloc::string::String)>,
         staged: usize,
         principal_staged: usize,
     ) -> Result<Reply, Error> {
         // Parts and a note belong to the very next request only.
-        let mut parts = core::mem::take(draft);
+        let parts = core::mem::take(draft);
         let held = note.take();
         let (import, reason) = held.clone().unwrap_or_default();
         let source = match &req {
             Request::Restore { .. } => "restore".into(),
-            Request::Create { .. } if !import.is_empty() => import,
+            Request::Create { .. } | Request::Write { .. } | Request::PutBytes { .. } if !import.is_empty() => import,
             _ if s.object.is_some() => "editor".into(),
             _ => "desktop".into(),
         };
@@ -499,55 +499,94 @@ impl Service {
                 *note = Some((source, reason));
                 return Ok(Reply::Noted);
             }
-            Request::Append { offset, text } => {
-                if !self.writer(s) {
-                    return Err(Error::Denied);
-                }
-                if offset == 0 {
-                    parts.clear();
-                } else if offset as usize != parts.len() {
-                    return Err(Error::Malformed);
-                }
-                let others = staged.saturating_sub(parts.capacity());
-                let principal_others = principal_staged.saturating_sub(parts.capacity());
-                // Too long a text is the request's fault, as for `Write`; too many held
-                // parts across channels is the service's limit.
-                if parts.len() + text.len() > MAX_TEXT {
-                    return Err(Error::Malformed);
-                }
-                if others + parts.len() + text.len() > MAX_DRAFTS ||
-                    principal_others + parts.len() + text.len() > MAX_PRINCIPAL_DRAFTS {
-                    return Err(Error::Exhausted);
-                }
-                parts.try_reserve_exact(text.len()).map_err(|_|Error::Exhausted)?;
-                if others + parts.capacity() > MAX_DRAFTS || principal_others + parts.capacity() > MAX_PRINCIPAL_DRAFTS {
-                    return Err(Error::Exhausted);
-                }
-                parts.push_str(&text);
-                let len = parts.len() as u32;
-                *draft = parts;
-                // The note is for the `Create` or `Write` the parts end in.
-                *note = held;
-                return Ok(Reply::Staged { len });
+            Request::Append { offset, text: data_text } => {
+                let data = data_text.into_bytes();
+                return self.append(s, offset, data, parts, draft, note, held, staged, principal_staged);
+            }
+            Request::AppendBytes { offset, data } => {
+                return self.append(s, offset, data, parts, draft, note, held, staged, principal_staged);
             }
             Request::Create { name, text } => {
-                parts.push_str(&text);
-                Request::Create { name, text: parts }
+                Request::Create { name, text: whole(parts, &text)? }
             }
             Request::Write { id, base, text } => {
-                parts.push_str(&text);
-                Request::Write {
-                    id,
-                    base,
-                    text: parts,
-                }
+                Request::Write { id, base, text: whole(parts, &text)? }
+            }
+            Request::PutBytes { id, base, name } => {
+                return self.put_bytes(s, id, base, name, parts);
             }
             other => other,
         };
+        self.answer(s, req)
+    }
+
+    /// Holds one more part for the channel's next `Create`, `Write` or `PutBytes`.
+    #[allow(clippy::too_many_arguments)]
+    fn append(&mut self, s: Who, offset: u32, data: Vec<u8>, mut parts: Vec<u8>, draft: &mut Vec<u8>,
+        note: &mut Option<(alloc::string::String, alloc::string::String)>,
+        held: Option<(alloc::string::String, alloc::string::String)>, staged: usize, principal_staged: usize)
+        -> Result<Reply, Error> {
+        let text = data;
+        if !self.writer(s) {
+            return Err(Error::Denied);
+        }
+        if offset == 0 {
+            parts.clear();
+        } else if offset as usize != parts.len() {
+            return Err(Error::Malformed);
+        }
+        let others = staged.saturating_sub(parts.capacity());
+        let principal_others = principal_staged.saturating_sub(parts.capacity());
+        // Too long a text is the request's fault, as for `Write`; too many held
+        // parts across channels is the service's limit.
+        if parts.len() + text.len() > MAX_TEXT {
+            return Err(Error::Malformed);
+        }
+        if others + parts.len() + text.len() > MAX_DRAFTS ||
+            principal_others + parts.len() + text.len() > MAX_PRINCIPAL_DRAFTS {
+            return Err(Error::Exhausted);
+        }
+        parts.try_reserve_exact(text.len()).map_err(|_|Error::Exhausted)?;
+        if others + parts.capacity() > MAX_DRAFTS || principal_others + parts.capacity() > MAX_PRINCIPAL_DRAFTS {
+            return Err(Error::Exhausted);
+        }
+        parts.extend_from_slice(&text);
+        let len = parts.len() as u32;
+        *draft = parts;
+        // The note is for the `Create`, `Write` or `PutBytes` the parts end in.
+        *note = held;
+        Ok(Reply::Staged { len })
+    }
+
+    /// File content of any kind (ADR-0024): a new object, or a revision of `id` on `base`.
+    /// Broad writers only, with the checks of `Create` and `Write`.
+    fn put_bytes(&mut self, s: Who, id: u64, base: u64, name: alloc::string::String, data: Vec<u8>)
+        -> Result<Reply, Error> {
+        if s.object.is_some() { return Err(Error::Denied); }
+        let (id, current) = if base == 0 { (self.store.next_id(), 0) } else { (id, self.current(s, id)?) };
+        self.write_check(s, Edit { id, expected: base, text: "" }, current)?;
+        let (id, rev) = self.commit(Record { stamp: None, principal: s.session.principal,
+            change: Change::Bytes { id, base, name, data } })?;
+        Ok(Reply::Committed { id, rev })
+    }
+
+    fn answer(&mut self, s: Who, req: Request) -> Result<Reply, Error> {
         match req {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
-            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } | Request::Note { .. } => Err(Error::Malformed),
+            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } | Request::Note { .. }
+            | Request::AppendBytes { .. } | Request::PutBytes { .. } => Err(Error::Malformed),
+            Request::ReadBytes { id, rev, offset } => {
+                if !self.may(s, id, Operation::Read) {
+                    return Err(Error::Denied);
+                }
+                let o = self.store.get(id).ok_or(Error::NotFound)?;
+                let rev = if rev == 0 { o.revision() } else { rev };
+                let data = o.at(rev).ok_or(Error::NotFound)?.data.as_deref().ok_or(Error::Malformed)?;
+                let at = (offset as usize).min(data.len());
+                let end = data.len().min(at + CHUNK);
+                Ok(Reply::Bytes { rev, total: data.len() as u32, data: data[at..end].into() })
+            }
             Request::ProposeText { id,base,text,reason } => {
                 if s.governance!=1 || !self.live(s) {return Err(Error::Denied);}
                 if !mbos_model::store::valid_name(&reason) {return Err(Error::Malformed);}
@@ -612,13 +651,28 @@ impl Service {
                 // An object editor cannot erase hidden edges via whole-map replacement.
                 if s.object.is_some() || !self.may(s,id,Operation::Write) { return Err(Error::Denied); }
                 let rec=Record { stamp: None,  principal:s.session.principal,change:Change::Properties{id,base,properties} };
-                // Reuse the preventive check: both endpoint visibility and schema validation.
-                // This is not an independently approved commit yet.
-                mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
+                // The preventive checks (endpoint visibility, schema validation) without the
+                // impact, which the client asks for itself (`Impact`) and which may be too
+                // large to list. This is not an independently approved commit.
+                mbos_model::preview::validate(&self.store,s.session.generation,
                     s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
                     |id|self.may(s,id,Operation::Write))?;
                 let (id,rev)=self.commit(rec)?;
                 Ok(Reply::Committed{id,rev})
+            }
+            // Types (ADR-0023): like `WriteProperties`, broad writers only, checked first.
+            Request::DefineSchema { id, base, schema } => {
+                self.typed(s, id, Change::DefineSchema { id, base, schema })
+            }
+            Request::BindSchema { id, base, binding, properties } => {
+                if !self.may(s, binding.id, Operation::Read) { return Err(Error::Denied); }
+                self.typed(s, id, Change::BindSchema { id, base, binding, properties })
+            }
+            Request::ReadSchema { id, rev } => {
+                if !self.may(s, id, Operation::Read) { return Err(Error::Denied); }
+                let (rev, value) = mbos_model::semantic::resolve(&self.store,
+                    mbos_model::semantic::Reference { id, revision: rev })?;
+                Ok(Reply::Schema { rev, schema: value.schema.clone() })
             }
             Request::Trace { reference, incoming } => {
                 let readable = |id| self.may(s, id, Operation::Read);
@@ -644,6 +698,35 @@ impl Service {
                     |id|self.may(s,id,Operation::Write))?;
                 if review.impact.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
                 Ok(Reply::Preview { head:self.head, impact:review.impact })
+            }
+            Request::AsOf { id, time } => {
+                use mbos_model::semantic::Value;
+                if !self.may(s, id, Operation::Read) {
+                    return Err(Error::Denied);
+                }
+                let o = self.store.get(id).ok_or(Error::NotFound)?;
+                let first = self.store.first_time.unwrap_or(0);
+                // Nothing is known before the first dated record: never the latest state.
+                let rev = if first == 0 || time < first { 0 } else { o.revision_at(time) };
+                let mut links = Vec::new();
+                if let Some(r) = o.at(rev) {
+                    for (key, value) in &r.properties {
+                        let Value::Reference(x) = value else { continue };
+                        // As for `ReadProperties`: a hidden target refuses the whole view.
+                        if !self.may(s, x.id, Operation::Read) {
+                            return Err(Error::Denied);
+                        }
+                        let t = self.store.get(x.id).ok_or(Error::NotFound)?;
+                        links.push(mbos_model::proto::AsOfLink {
+                            key: key.clone(),
+                            id: x.id,
+                            rev: if x.revision == 0 { t.revision_at(time) } else { x.revision },
+                            pinned: x.revision != 0,
+                            name: t.name_at(time).into(),
+                        });
+                    }
+                }
+                Ok(Reply::AsOf { rev, name: o.name_at(time).into(), first, links })
             }
             Request::Usage => {
                 if s.object.is_some() || !self.live(s) { return Err(Error::Denied); }
@@ -792,10 +875,23 @@ impl Service {
                 name: o.name.clone(),
                 collection: o.collection.clone(),
                 trashed: o.trashed,
+                is_type: o.latest().schema.is_some(),
+                is_file: o.latest().data.is_some(),
             })
             .collect();
         fit(&mut v);
         Reply::Listing(v)
+    }
+
+    /// Commits a type change on `id` from a broad writer channel, after the same checks as
+    /// `WriteProperties`.
+    fn typed(&mut self, s: Who, id: u64, change: Change) -> Result<Reply, Error> {
+        if s.object.is_some() || !self.may(s, id, Operation::Write) { return Err(Error::Denied); }
+        let rec = Record { stamp: None, principal: s.session.principal, change };
+        mbos_model::preview::validate(&self.store, s.session.generation, s.session.principal, &rec,
+            |id| self.may(s, id, Operation::Read), |id| self.may(s, id, Operation::Write))?;
+        let (id, rev) = self.commit(rec)?;
+        Ok(Reply::Committed { id, rev })
     }
 
     /// The current revision of `id`, after checking `s` may write it (so a refusal does not
@@ -1070,4 +1166,10 @@ fn main() {
             }
         }
     }
+}
+
+/// The staged parts and the last one as one text, or `Malformed` if they are not UTF-8.
+fn whole(mut parts: Vec<u8>, last: &str) -> Result<alloc::string::String, Error> {
+    parts.extend_from_slice(last.as_bytes());
+    alloc::string::String::from_utf8(parts).map_err(|_| Error::Malformed)
 }

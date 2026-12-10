@@ -57,6 +57,8 @@ pub fn incoming(store: &Store, target: Reference, readable: impl Fn(u64) -> bool
         result.extend(outgoing(store, Reference { id, revision: 0 }, &readable)?
             .into_iter().filter(|e| e.target.id == target.id &&
                 (target.revision == 0 || e.resolved_revision == target.revision)));
+        // Bounded by the reply, not by the store: no list longer than one reply is built.
+        if result.len() > crate::proto::MAX_ENTRIES { return Err(Error::Exhausted); }
     }
     Ok(result)
 }
