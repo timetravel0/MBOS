@@ -97,7 +97,67 @@ and press Enter, to go to that document (Documents switches to All or Trash if n
 Picking an older revision in History shows that revision's fields and links. The guide
 document "Collegamenti" has a field, a live and a pinned link to try this on. Details
 shows only documents this app may read; a document with more than 256 links shows "Too
-many links to show". Fields and links cannot be edited yet.
+many links to show".
+
+**Editing fields and links.** Under Details, type a field name (letters, digits, `-`, `_`;
+Ctrl+K), pick its kind (Text, Number, Yes/No, Link (live), Link (pinned)), type the value
+or pick the document to link to, and press **Set** (or Enter in Value); **Remove** removes
+the field named on the left. Selecting a field or link in Details fills the editor with
+it. Each Set or Remove is a new revision of the document, made on the revision you are
+looking at with all its other fields kept. A pinned link points to the target's current
+revision when you make it. If the document changed since that revision (another window,
+or an older revision on view), nothing is saved and Documents offers to reload. A link to
+a document that no longer exists, a wrong kind for the document's type, or more than 32
+fields are refused with a message. Restoring a revision brings back its fields and links.
+
+**Impact.** Details lists what a change to the selected document can affect now:
+**Affects** names every document that links to it live, directly or through other live
+links (with "direct" or "N steps"; a cycle counts each document once), or "Affects no
+other documents". Documents that pin one of its revisions are listed apart as **Pinned
+(not affected)**: a pinned link never follows later changes. Before Set or Remove changes
+a document that affects others, Documents names them and asks for a confirmation; the
+model service still checks the change when it is saved. Past 256 affected documents the
+list says "more than 256". The Editor shows no impact: it may only read the document it
+edits. Impact lists only documents this app may read.
+
+**Files.** Import (Ctrl+I) takes any file up to 1 MiB: UTF-8 text becomes a document as
+before; any other file (a PDF, a picture) is kept exactly as it is, named after the file.
+Documents does not open files: the preview gives its size, and Export (Ctrl+E) writes it
+back byte for byte. To bring in a new version of a document or file, select it and press
+Ctrl+Shift+I: the file becomes its next revision, with the same identity, its history and
+links kept; a link pinned to an earlier revision still shows that revision. History
+records "import:<file name>" as the source.
+
+**Types.** A type says which fields its documents (entities) have. To make one, create a
+document (say "Person"), name a field on the left of the field editor (`email`), choose
+its kind, tick **Required** if every entity must have it, leave "Make this a type"
+chosen and press **Apply type**. Details of a type lists its fields; Set and Remove then
+change its definition, as a new revision. To make an entity, create a document, set its
+fields, choose "Type: Person" and press Apply type: fields that do not fit (missing
+required, wrong kind, unknown) are named and nothing changes. An entity keeps the type
+revision it got; when the type changes Details says so, and Apply type again moves it,
+with the same checks. A type cannot get ordinary fields and an entity cannot change to
+another type. Search `email:rossi` finds documents whose field `email` contains "rossi" (and, like any search, documents whose text contains that phrase)
+(numbers and links match exactly, yes/no as `yes` or `no`), as well as names and text.
+
+**As of a date.** Type a UTC date and time in **As of** (Ctrl+T), as `2026-12-10 14:30`
+or `2026-12-10 14:30:15`, and press Enter: Documents shows the selected document as it
+was then, read-only: the revision current at the end of that minute (or second), its
+text, fields and links, live links resolved to the revision their target had then, and
+History selects that revision. Editing and Restore are off meanwhile. A time before the
+first dated change is refused ("No dated history before …"), never shown as today's
+state. Clear the field and press Enter, or pick a revision or another document, to go
+back. Times come from the machine's clock (see "Who, when and why").
+
+**Who, when and why.** Every change is stamped by the model service with the time (the
+machine's clock, UTC), the user and where it came from (`desktop`, `editor`, `restore`,
+`import:<file>`); History lists the date of each revision and Details starts with
+"Changed <time> · <user> · <source>". Type a reason in **Reason (optional)** under
+History (Ctrl+J) before a change made in Documents (restore, rename, move, Trash,
+create, import): Details then shows "Reason …" for that revision. The Editor does not ask
+for a reason. If the clock went backwards, the change is kept and marked "Clock anomaly";
+revisions made before this version show "time not recorded". The time comes from the
+machine's clock and can be set by its administrator: it says when, not who vouches for it.
 
 ### ARM64 channel backpressure
 

@@ -14,7 +14,11 @@ Documents
 - Ctrl+M          sposta in una collection
 - Ctrl+D          sposta nel cestino / rimette a posto
 - Ctrl+R          ripristina la revisione selezionata
-- Ctrl+I          importa un file di testo
+- Ctrl+I          importa un file
+- Ctrl+Shift+I    importa un file come nuova revisione del documento scelto
+- Ctrl+K          nome del campo (sotto Details)
+- Ctrl+J          motivo della modifica (sotto History)
+- Ctrl+T          com'era il documento in una data (As of)
 - Ctrl+E          esporta il documento
 - Ctrl+B          fa un backup di tutti i documenti
 - Ctrl+Shift+B    ripristina un backup

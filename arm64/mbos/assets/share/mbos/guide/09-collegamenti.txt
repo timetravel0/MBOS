@@ -22,6 +22,35 @@ Usato da
 Revisioni precedenti
 - Se scegli una revisione precedente nella cronologia, Details mostra i campi e i
   collegamenti di quella revisione; "Used by" mostra sempre la situazione attuale.
+
+Modificare campi e collegamenti
+- Sotto Details scrivi il nome del campo (Ctrl+K), scegli il tipo (Text, Number,
+  Yes/No, Link (live), Link (pinned)), scrivi il valore o scegli il documento da
+  collegare, poi premi "Set". "Remove" toglie il campo con quel nome.
+- Ogni modifica è una nuova revisione: le altre restano nella storia.
+
+Che cosa cambia se modifico?
+- Details elenca "Affects": i documenti collegati in modo live, anche
+  attraverso altri ("direct" o "N steps"). Chi fissa una revisione compare
+  come "Pinned (not affected)": non cambia.
+- Prima di salvare un campo che tocca altri documenti, Documents li elenca
+  e chiede conferma.
+
+Tipi
+- Un tipo dice quali campi hanno i suoi documenti. Scrivi il nome di un
+  campo, scegli il tipo di valore, spunta "Required" se è obbligatorio,
+  lascia "Make this a type" e premi "Apply type".
+- Per dare un tipo a un documento: imposta i campi, scegli "Type: <nome>"
+  e premi "Apply type". Se un campo non va bene, Documents lo dice e non
+  cambia nulla.
+- Cerca il nome di un campo, due punti e un testo (per esempio "citta:roma")
+  per trovare i documenti il cui campo contiene quel testo. La ricerca trova
+  anche i documenti che contengono la stessa frase nel testo.
+
+Com'era in una data
+- Scrivi una data in "As of" (Ctrl+T), per esempio 2026-12-10 14:30, e
+  premi Invio: vedi il documento com'era allora, in sola lettura. Svuota
+  il campo per tornare a oggi.
 @field argomento Collegamenti
 @link vedi 02-primi-passi.txt live
 @link versione 04-storia-e-ripristino.txt pinned

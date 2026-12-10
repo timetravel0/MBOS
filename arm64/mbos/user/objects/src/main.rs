@@ -26,9 +26,26 @@
 //! clicking a link or a user selects that document. All of it comes from the service
 //! (`ReadProperties`, `Trace`), which shows only what this app may read.
 //!
+//! Every change Documents commits carries the optional reason typed under History, and
+//! the service stamps it with the time, the user and the source (ADR-0022); Details shows
+//! them for the revision on view ("time not recorded" for revisions older than that).
+//!
+//! The field editor under Details sets or removes one field of the revision on view (text,
+//! number, yes/no, or a live or pinned link to a document picked from the list): the whole
+//! map read at that revision goes back with it as the base (`WriteProperties`), so other
+//! fields are kept and a change made meanwhile is refused with an offer to reload.
+//!
+//! Details also lists what a change to the document can affect now (live links, followed
+//! transitively, with their distance) and the documents that pin one of its revisions,
+//! which are not affected; a field change that affects other documents asks first.
+//!
+//! "As of" (a UTC date and time) shows the selected document as it was then, read-only:
+//! the revision current at that time (from the service's stamps, ADR-0022), its fields
+//! and its links as they resolved then; a time before the first dated change is refused.
+//!
 //! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+R restore
 //! the revision shown, Ctrl+F search, Ctrl+L places, F2 rename, Ctrl+M collection, Ctrl+D
-//! Trash / Put Back, Ctrl+I import, Ctrl+E export, Ctrl+B back up, Ctrl+Shift+B restore a
+//! Trash / Put Back, Ctrl+J reason for the next change, Ctrl+K field editor, Ctrl+T as of a date, Ctrl+I import, Ctrl+E export, Ctrl+B back up, Ctrl+Shift+B restore a
 //! backup (Tab and the arrows move through lists).
 
 #![no_std]
@@ -41,6 +58,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use mbos_client::model::proto::{Entry, Reply, Request as Req, RevInfo};
+use mbos_client::model::schema::{Kind, Rule, Schema};
 use mbos_client::model::semantic::{Reference, Value};
 use mbos_client::model::trace::Relation;
 use mbos_client::model::store::{Field, valid_name};
@@ -50,6 +68,7 @@ use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
 use vibe_app::{Context, WindowOptions};
 use vibe_rt::abi::signals;
 use vibe_rt::process::Command;
+use vibe_rt::time::DateTime;
 use vibe_rt::{fs, println};
 use vibe_ui::*;
 
@@ -88,6 +107,19 @@ enum Msg {
     RestoreAnyway(Option<usize>),
     Restored,
     FollowLink(usize),
+    FocusReason,
+    PickDetail(usize),
+    Kind(usize),
+    SetField,
+    RemoveField,
+    FocusField,
+    StaleAnswer(Option<usize>),
+    ImpactAnswer(Option<usize>),
+    AsOf,
+    FocusAsOf,
+    ApplyType,
+    ImportRevision,
+    ImportedRevision(Option<String>),
 }
 
 /// Which documents the list shows.
@@ -138,17 +170,24 @@ impl ListModel for Docs {
     }
 }
 
-/// Rows of the Details list; `Some(id)`: double-clicking selects that document.
-struct Details(Vec<(Option<u64>, String)>);
+/// A Details row: the document it names (double-click selects it), the field it shows
+/// (selecting it fills the field editor) and its text.
+type DetailRow = (Option<u64>, Option<(String, Value)>, String);
+
+/// Rows of the Details list.
+struct Details(Vec<DetailRow>);
 
 impl ListModel for Details {
     fn len(&self) -> usize {
         self.0.len()
     }
     fn row<'a>(&'a self, i: usize, row: &mut Row<'a>) {
-        row.cell(&self.0[i].1);
+        row.cell(&self.0[i].2);
     }
 }
+
+/// Kinds of the field editor, in the order of its dropdown.
+const KINDS: [&str; 5] = ["Text", "Number", "Yes/No", "Link (live)", "Link (pinned)"];
 
 struct Revs(Vec<(RevInfo, String)>);
 
@@ -158,6 +197,70 @@ impl ListModel for Revs {
     }
     fn row<'a>(&'a self, i: usize, row: &mut Row<'a>) {
         row.cell(&self.0[i].1);
+    }
+}
+
+/// "YYYY-MM-DD HH:MM[:SS]" (UTC) as ns since the epoch, at the end of that second (or
+/// minute) so that changes made during it are included.
+fn parse_time(s: &str) -> Option<u64> {
+    let (date, clock) = s.split_once(' ').unwrap_or((s, "23:59:59"));
+    let num = |t: &str| t.trim().parse::<u64>().ok();
+    let d: Vec<u64> = date.split('-').map(num).collect::<Option<_>>()?;
+    let c: Vec<u64> = clock.trim().split(':').map(num).collect::<Option<_>>()?;
+    let [y, m, day] = d[..] else { return None };
+    if !(2..=3).contains(&c.len()) {
+        return None;
+    }
+    let (h, mi, sec, end) = (c[0], c[1], c.get(2).copied().unwrap_or(59), 1_000_000_000 - 1);
+    if !(1970..=2500).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || mi > 59 || sec > 59 {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let yy = if m <= 2 { y - 1 } else { y };
+    let (era, yoe) = (yy / 400, yy % 400);
+    let mp = (m + 9) % 12;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1;
+    let days = (era * 146_097 + doe).checked_sub(719_468)?;
+    let ns = ((days * 86_400 + h * 3600 + mi * 60 + sec) * 1_000_000_000).checked_add(end)?;
+    // 31 February and the like do not come back as typed.
+    let back = DateTime::from_unix_ns(ns);
+    (back.day as u64 == day && back.month as u64 == m).then_some(ns)
+}
+
+const MAKE_TYPE: &str = "Make this a type";
+
+fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Text => "text",
+        Kind::Integer => "a number",
+        Kind::Boolean => "yes/no",
+        Kind::Reference => "a link",
+    }
+}
+
+/// "direct" or "2 steps".
+fn steps(distance: usize) -> String {
+    if distance == 1 { String::from("direct") } else { format!("{distance} steps") }
+}
+
+/// "2026-12-09 14:03:22 UTC", or why there is no time.
+fn long_time(ns: u64) -> String {
+    if ns == 0 {
+        return String::from("time not available (no clock)");
+    }
+    let d = DateTime::from_unix_ns(ns);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", d.year, d.month, d.day, d.hour, d.minute, d.second)
+}
+
+/// "12-09 14:03" for the history list.
+fn short_time(r: &RevInfo) -> String {
+    match &r.stamp {
+        None => String::from("no time"),
+        Some(t) if t.time == 0 => String::from("no clock"),
+        Some(t) => {
+            let d = DateTime::from_unix_ns(t.time);
+            format!("{:02}-{:02} {:02}:{:02}{}", d.month, d.day, d.hour, d.minute, if t.anomaly { " !" } else { "" })
+        }
     }
 }
 
@@ -239,6 +342,30 @@ struct Explorer {
     revs: WidgetId,
     preview: WidgetId,
     details: WidgetId,
+    /// The reason for the next change Documents commits (optional).
+    reason: WidgetId,
+    /// The field editor: name, kind (`KINDS`), value, link target, Set, Remove.
+    fname: WidgetId,
+    kind: WidgetId,
+    fvalue: WidgetId,
+    target: WidgetId,
+    set_btn: WidgetId,
+    remove_btn: WidgetId,
+    /// The documents the link-target dropdown offers, in its order.
+    targets: Vec<u64>,
+    /// "As of" date field, and the time shown when viewing the past (read-only).
+    as_of_field: WidgetId,
+    as_of: Option<u64>,
+    /// Types (ADR-0023): "Required" for a type's field, the type to apply, and the type
+    /// objects the dropdown offers after its first item, in its order.
+    required: WidgetId,
+    type_pick: WidgetId,
+    apply_btn: WidgetId,
+    types: Vec<u64>,
+    /// The revision on view defines a type: Set and Remove change its definition.
+    is_type: bool,
+    /// A field change waiting for its confirmation: object, base, key, removal, whole map.
+    pending: Option<(u64, u64, String, bool, mbos_client::model::semantic::Properties)>,
     status: WidgetId,
     open_btn: WidgetId,
     restore_btn: WidgetId,
@@ -263,6 +390,8 @@ struct Explorer {
     trashed: bool,
     /// Every readable document of the last listing (names for Details, places to follow).
     all: Vec<Entry>,
+    /// History of the selected document as last read (provenance for Details).
+    revs_info: Vec<RevInfo>,
 }
 
 impl Explorer {
@@ -278,6 +407,22 @@ impl Explorer {
             revs: WidgetId::NONE,
             preview: WidgetId::NONE,
             details: WidgetId::NONE,
+            reason: WidgetId::NONE,
+            fname: WidgetId::NONE,
+            kind: WidgetId::NONE,
+            fvalue: WidgetId::NONE,
+            target: WidgetId::NONE,
+            set_btn: WidgetId::NONE,
+            remove_btn: WidgetId::NONE,
+            targets: Vec::new(),
+            pending: None,
+            as_of_field: WidgetId::NONE,
+            as_of: None,
+            required: WidgetId::NONE,
+            type_pick: WidgetId::NONE,
+            apply_btn: WidgetId::NONE,
+            types: Vec::new(),
+            is_type: false,
             status: WidgetId::NONE,
             open_btn: WidgetId::NONE,
             restore_btn: WidgetId::NONE,
@@ -296,6 +441,7 @@ impl Explorer {
             place: Place::All,
             trashed: false,
             all: Vec::new(),
+            revs_info: Vec::new(),
         };
         ui.build(|b| {
             b.column().fill().children(|b| {
@@ -311,7 +457,7 @@ impl Explorer {
                                     b.heading("Documents").fill();
                                     b.icon_button(Icon::Upload)
                                         .on_click(Msg::Import)
-                                        .tooltip("Import a text file (Ctrl+I)");
+                                        .tooltip("Import a file (Ctrl+I; as a new revision of this document: Ctrl+Shift+I)");
                                 });
                             b.column()
                                 .insets(Insets::new(12, 0, 12, 8))
@@ -383,10 +529,17 @@ impl Explorer {
                                 b.label("Collection").small().dim();
                                 b.text_field("")
                                     .placeholder("None")
-                                    .width(180)
+                                    .width(130)
                                     .on_change(Msg::NewName)
                                     .on_submit(Msg::Move)
                                     .bind(&mut e.collection);
+                                b.label("As of").small().dim();
+                                b.text_field("")
+                                    .placeholder("YYYY-MM-DD HH:MM")
+                                    .width(150)
+                                    .on_change(Msg::NewName)
+                                    .on_submit(Msg::AsOf)
+                                    .bind(&mut e.as_of_field);
                             });
                             b.row()
                                 .fill()
@@ -399,6 +552,10 @@ impl Explorer {
                                             .fill()
                                             .on_select(Msg::PickRev)
                                             .bind(&mut e.revs);
+                                        b.text_field("")
+                                            .placeholder("Reason (optional)")
+                                            .on_change(Msg::NewName)
+                                            .bind(&mut e.reason);
                                         b.button("Restore this revision")
                                             .icon(Icon::Refresh)
                                             .on_click(Msg::Restore)
@@ -410,8 +567,47 @@ impl Explorer {
                                         b.label("Details").small().dim();
                                         b.list(Details(Vec::new()))
                                             .height(170)
+                                            .on_select(Msg::PickDetail)
                                             .on_activate(Msg::FollowLink)
                                             .bind(&mut e.details);
+                                        b.row().spacing(6).align_items(Align::Center).children(|b| {
+                                            b.text_field("")
+                                                .placeholder("Field")
+                                                .width(110)
+                                                .on_change(Msg::NewName)
+                                                .bind(&mut e.fname);
+                                            b.dropdown(&KINDS, 0)
+                                                .width(130)
+                                                .on_select(Msg::Kind)
+                                                .bind(&mut e.kind);
+                                            b.text_field("")
+                                                .placeholder("Value")
+                                                .fill()
+                                                .on_change(Msg::NewName)
+                                                .on_submit(Msg::SetField)
+                                                .bind(&mut e.fvalue);
+                                        });
+                                        b.row().spacing(6).align_items(Align::Center).children(|b| {
+                                            b.dropdown(&["Link to\u{2026}"], 0)
+                                                .fill()
+                                                .bind(&mut e.target);
+                                            b.button("Set")
+                                                .on_click(Msg::SetField)
+                                                .tooltip("Set this field (Enter in Value)")
+                                                .bind(&mut e.set_btn);
+                                            b.button("Remove")
+                                                .on_click(Msg::RemoveField)
+                                                .tooltip("Remove the field named on the left")
+                                                .bind(&mut e.remove_btn);
+                                        });
+                                        b.row().spacing(6).align_items(Align::Center).children(|b| {
+                                            b.checkbox("Required", false).bind(&mut e.required);
+                                            b.dropdown(&[MAKE_TYPE], 0).fill().bind(&mut e.type_pick);
+                                            b.button("Apply type")
+                                                .on_click(Msg::ApplyType)
+                                                .tooltip("Make this a type, or give it the chosen type at its latest revision")
+                                                .bind(&mut e.apply_btn);
+                                        });
                                     });
                                 });
                         });
@@ -439,13 +635,18 @@ impl Explorer {
             Key::Char('l') if m.ctrl => Some(Msg::FocusPlaces),
             Key::Char('m') if m.ctrl => Some(Msg::FocusMove),
             Key::Char('d') if m.ctrl => Some(Msg::Trash),
+            Key::Char('i' | 'I') if m.ctrl && m.shift => Some(Msg::ImportRevision),
             Key::Char('i') if m.ctrl => Some(Msg::Import),
             Key::Char('e') if m.ctrl => Some(Msg::Export),
             Key::Char('b' | 'B') if m.ctrl && m.shift => Some(Msg::PickBackup),
             Key::Char('b') if m.ctrl => Some(Msg::Backup),
+            Key::Char('j') if m.ctrl => Some(Msg::FocusReason),
+            Key::Char('k') if m.ctrl => Some(Msg::FocusField),
+            Key::Char('t') if m.ctrl => Some(Msg::FocusAsOf),
             Key::F(2) => Some(Msg::FocusRename),
             _ => None,
         });
+        e.kind_changed(ui, 0);
         ui.focus(e.name_field);
         match &e.client {
             Some(c) => {
@@ -584,6 +785,32 @@ impl Explorer {
         );
     }
 
+    /// Sends the reason typed (and an import's file name) for the commit that follows;
+    /// false (said in the status bar) if the service refused it.
+    fn note(&mut self, ui: &mut Ui<Msg>, source: &str) -> bool {
+        let reason = String::from(ui.text(self.reason).trim());
+        if reason.is_empty() && source.is_empty() {
+            return true;
+        }
+        if !reason.is_empty() && !valid_name(&reason) {
+            self.say(ui, "A reason is one line of at most 128 bytes.");
+            return false;
+        }
+        match self.client.as_mut().map(|c| c.note(source, &reason)) {
+            Some(Ok(())) => true,
+            Some(Err(f)) => {
+                self.say(ui, &describe(f));
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// A commit was acknowledged: its reason is spent.
+    fn noted(&mut self, ui: &mut Ui<Msg>) {
+        ui.set_text(self.reason, "");
+    }
+
     fn call(&mut self, ui: &mut Ui<Msg>, req: &Req) -> Option<Reply> {
         let r = self.client.as_mut()?.call(req);
         match r {
@@ -614,6 +841,7 @@ impl Explorer {
         };
         self.update_places(ui, &all);
         self.all = all.clone();
+        self.update_targets(ui);
         self.show_usage(ui);
         let query = String::from(ui.text(self.search).trim());
         let found = if query.is_empty() {
@@ -697,6 +925,9 @@ impl Explorer {
     /// Commits one attribute of the selected document.
     fn set(&mut self, ui: &mut Ui<Msg>, field: Field) -> bool {
         let Some(id) = self.id else { return false };
+        if !self.note(ui, "") {
+            return false;
+        }
         let done = matches!(
             self.call(
                 ui,
@@ -708,6 +939,7 @@ impl Explorer {
             Some(Reply::Committed { .. })
         );
         if done {
+            self.noted(ui);
             let (log, said) = match &field {
                 Field::Name(n) => (
                     format!("renamed object {id} to \"{n}\""),
@@ -748,7 +980,10 @@ impl Explorer {
         self.set(ui, Field::Collection(c));
     }
 
-    fn import(&mut self, ui: &mut Ui<Msg>, path: &str) {
+    /// Imports the file at `path`: as a new document, or (`into`: object and its latest
+    /// revision) as that document's next revision. UTF-8 text stays text; any other file
+    /// is kept as it is (ADR-0024), shown by name and size, and exported byte for byte.
+    fn import(&mut self, ui: &mut Ui<Msg>, path: &str, into: Option<(u64, u64)>) {
         // Checked before reading, so a huge file is never loaded.
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let big = size > MAX_TEXT as u64;
@@ -757,9 +992,7 @@ impl Explorer {
             Err(e) => return self.say(ui, &format!("Cannot read {path} ({e:?})")),
         };
         let refused = if big || bytes.len() > MAX_TEXT {
-            Some("Too large to import: documents hold up to 1 MiB of text.")
-        } else if core::str::from_utf8(&bytes).is_err() {
-            Some("Not a text file: only UTF-8 text can be imported.")
+            Some("Too large to import: a document holds up to 1 MiB.")
         } else {
             None
         };
@@ -772,21 +1005,55 @@ impl Explorer {
             );
             return self.say(ui, why);
         }
-        let text = String::from_utf8(bytes).unwrap_or_default();
-        let mut name = import_name(path, &text);
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let text = core::str::from_utf8(&bytes).ok().map(String::from);
+        let mut name = match &text {
+            Some(t) => import_name(path, t),
+            None if valid_name(file) => file.into(),
+            None => "Imported file".into(),
+        };
         while name.len() > MAX_NAME {
             name.pop();
         }
-        let made = self.client.as_mut().map(|c| c.create(&name, &text));
-        let id = match made {
-            Some(Ok((id, _))) => id,
+        let mut source = format!("import:{}", path.rsplit('/').next().unwrap_or(path));
+        while source.len() > MAX_NAME {
+            source.pop();
+        }
+        if !valid_name(&source) {
+            source = String::from("import:file");
+        }
+        if !self.note(ui, &source) {
+            return;
+        }
+        let made = self.client.as_mut().map(|c| match (into, &text) {
+            (None, Some(t)) => c.create(&name, t),
+            (None, None) => c.put_bytes(0, 0, &name, &bytes),
+            (Some((id, base)), Some(t)) => c.write(id, base, t).map(|rev| (id, rev)),
+            (Some((id, base)), None) => c.put_bytes(id, base, "", &bytes),
+        });
+        let (id, rev) = match made {
+            Some(Ok(v)) => v,
             Some(Err(f)) => return self.say(ui, &describe(f)),
             None => return,
         };
-        println!("objects: imported {} as object {}", path, id);
-        // The new document must be visible: no search hides it.
-        ui.set_text(self.search, "");
+        self.noted(ui);
+        let kind = if text.is_some() { "text" } else { "file" };
+        if into.is_some() {
+            println!("objects: imported {} as revision {} of object {} ({}, {} bytes)", path, rev, id, kind, bytes.len());
+            self.say(ui, &format!("Imported {file} as revision {rev}"));
+            self.rev = 0;
+            return self.reload(ui, Some(id));
+        }
+        println!("objects: imported {} as object {} ({}, {} bytes)", path, id, kind, bytes.len());
         self.say(ui, &format!("Imported \u{201c}{name}\u{201d}"));
+        self.show_new(ui, id);
+    }
+
+    /// Lists and selects a document just made: no search hides it, the Trash view gives
+    /// way to all documents, and in a collection's view it joins that collection. Without
+    /// this, the selection would stay on another document and act on it.
+    fn show_new(&mut self, ui: &mut Ui<Msg>, id: u64) {
+        ui.set_text(self.search, "");
         if self.place == Place::Trash {
             self.place = Place::All;
         }
@@ -799,16 +1066,25 @@ impl Explorer {
 
     fn export(&mut self, ui: &mut Ui<Msg>, path: &str) {
         let Some(id) = self.id else { return };
-        let Some(text) = self.read(ui, id, 0) else {
-            return;
+        let bytes = if self.is_file(id) {
+            match self.client.as_mut().map(|c| c.read_bytes(id, 0)) {
+                Some(Ok((_, b))) => b,
+                Some(Err(f)) => return self.say(ui, &describe(f)),
+                None => return,
+            }
+        } else {
+            let Some(text) = self.read(ui, id, 0) else {
+                return;
+            };
+            text.into_bytes()
         };
-        match fs::write(path, text.as_bytes()) {
+        match fs::write(path, &bytes) {
             Ok(()) => {
                 println!(
                     "objects: exported object {} to {} ({} bytes)",
                     id,
                     path,
-                    text.len()
+                    bytes.len()
                 );
                 self.say(ui, &format!("Exported to {path}"));
             }
@@ -847,6 +1123,12 @@ impl Explorer {
             self.export_btn,
             self.rename,
             self.collection,
+            self.fname,
+            self.kind,
+            self.fvalue,
+            self.target,
+            self.set_btn,
+            self.remove_btn,
         ] {
             ui.set_enabled(w, false);
         }
@@ -877,11 +1159,12 @@ impl Explorer {
         if !same || latest || self.rev == 0 || self.rev > self.latest {
             self.rev = self.latest;
         }
+        self.revs_info = revisions.clone();
         let rows: Vec<(RevInfo, String)> = revisions
             .into_iter()
             .rev()
             .map(|r| {
-                let mut s = format!("Revision {} \u{b7} {} bytes", r.rev, r.len);
+                let mut s = format!("Revision {} \u{b7} {}", r.rev, short_time(&r));
                 if r.restored_from != 0 {
                     s.push_str(&format!(" \u{b7} restored {}", r.restored_from));
                 }
@@ -916,14 +1199,31 @@ impl Explorer {
             self.export_btn,
             self.rename,
             self.collection,
+            self.fname,
+            self.kind,
+            self.set_btn,
+            self.remove_btn,
         ] {
             ui.set_enabled(w, true);
         }
+        let kind = ui.selected(self.kind).unwrap_or(0);
+        self.kind_changed(ui, kind);
     }
 
     fn show_rev(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
-        if let Some(text) = self.read(ui, id, self.rev) {
+        if self.as_of.take().is_some() {
+            ui.set_text(self.as_of_field, "");
+            self.editable(ui, true);
+        }
+        if let Some(mut text) = self.read(ui, id, self.rev) {
+            // A file revision has no text: say what it is instead (no viewer, D3).
+            if text.is_empty() {
+                if let Some(Ok((_, b))) = self.client.as_mut().map(|c| c.read_bytes(id, self.rev)) {
+                    text = format!("File, {} bytes. Documents keeps it as it is: export it (Ctrl+E) to open it in another program.", b.len());
+                    println!("objects: file object {} revision {}: {} bytes", id, self.rev, b.len());
+                }
+            }
             ui.set_text(self.preview, &text);
             println!(
                 "objects: showing object {} revision {} of {} ({} bytes)",
@@ -935,6 +1235,103 @@ impl Explorer {
         }
         ui.set_enabled(self.restore_btn, self.rev != self.latest);
         self.show_details(ui, id, self.rev);
+    }
+
+    /// The field editor (and Restore) work on the present only.
+    fn editable(&mut self, ui: &mut Ui<Msg>, on: bool) {
+        for w in [self.fname, self.kind, self.set_btn, self.remove_btn, self.required, self.type_pick, self.apply_btn] {
+            ui.set_enabled(w, on);
+        }
+        if on {
+            let kind = ui.selected(self.kind).unwrap_or(0);
+            self.kind_changed(ui, kind);
+        } else {
+            ui.set_enabled(self.fvalue, false);
+            ui.set_enabled(self.target, false);
+            ui.set_enabled(self.restore_btn, false);
+        }
+    }
+
+    /// Shows the selected document as it was at the time typed in "As of" (read-only):
+    /// the revision current then, its fields, and its links as they resolved then. An
+    /// empty field goes back to now.
+    fn view_as_of(&mut self, ui: &mut Ui<Msg>) {
+        let Some(id) = self.id else { return };
+        let typed = String::from(ui.text(self.as_of_field).trim());
+        if typed.is_empty() {
+            println!("objects: back to now on object {}", id);
+            self.rev = 0;
+            self.reload(ui, Some(id));
+            return;
+        }
+        let Some(time) = parse_time(&typed) else {
+            return self.say(ui, "Type a date as YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS (UTC).");
+        };
+        let (rev, name, first, links) = match self.client.as_mut().map(|c| c.as_of(id, time)) {
+            Some(Ok(v)) => v,
+            Some(Err(f)) => return self.say(ui, &describe(f)),
+            None => return,
+        };
+        if rev == 0 {
+            let why = if first == 0 || time < first {
+                format!("No dated history before {}: nothing to show.", long_time(first))
+            } else {
+                format!("\u{201c}{name}\u{201d} did not exist yet at {}.", long_time(time))
+            };
+            println!("objects: as of: object {} refused: {}", id, why);
+            return self.say(ui, &why);
+        }
+        let Some(text) = self.read(ui, id, rev) else { return };
+        let properties = match self.client.as_mut().map(|c| c.properties(id, rev)) {
+            Some(Ok((_, p, _))) => p,
+            Some(Err(f)) => return self.say(ui, &describe(f)),
+            None => return,
+        };
+        self.as_of = Some(time);
+        self.rev = rev;
+        ui.set_text(self.preview, &text);
+        let mut rows: Vec<DetailRow> = alloc::vec![(
+            None,
+            None,
+            format!("As of {}, read-only: revision {rev} \u{b7} {name}", long_time(time)),
+        )];
+        rows.extend(self.provenance(rev));
+        let mut nfields = 0;
+        for (k, v) in &properties {
+            let shown = match v {
+                Value::Text(t) => format!("Field  {k} = \"{t}\""),
+                Value::Integer(n) => format!("Field  {k} = {n}"),
+                Value::Boolean(b) => format!("Field  {k} = {}", if *b { "yes" } else { "no" }),
+                Value::Reference(_) => continue,
+            };
+            nfields += 1;
+            rows.push((None, None, shown));
+        }
+        for l in &links {
+            let how = match (l.pinned, l.rev) {
+                (true, r) => format!("pinned, rev. {r}"),
+                (false, 0) => String::from("live, did not exist then"),
+                (false, r) => format!("live, then rev. {r}"),
+            };
+            rows.push((Some(l.id), None, format!("Link  {} -> {} ({how})", l.key, l.name)));
+        }
+        if nfields == 0 && links.is_empty() {
+            rows.push((None, None, String::from("No fields or links")));
+        }
+        self.set_details(ui, rows);
+        let sel = ui
+            .list_model::<Revs>(self.revs)
+            .and_then(|l| l.0.iter().position(|(r, _)| r.rev == rev));
+        ui.set_selected(self.revs, sel);
+        self.editable(ui, false);
+        self.say(ui, &format!("Viewing as of {} (read-only). Clear \u{201c}As of\u{201d} to go back.", long_time(time)));
+        println!(
+            "objects: as of object {}: revision {}, {} fields, {} links",
+            id,
+            rev,
+            nfields,
+            links.len()
+        );
     }
 
     fn name_of(&self, id: u64) -> String {
@@ -949,44 +1346,64 @@ impl Explorer {
         let rows = match self.detail_rows(id, rev) {
             Ok(rows) => rows,
             Err(Failure::Service(ModelError::Exhausted)) => {
-                alloc::vec![(None, String::from("Too many links to show"))]
+                alloc::vec![(None, None, String::from("Too many links to show"))]
             }
             Err(f) => {
                 self.say(ui, &describe(f));
-                alloc::vec![(None, String::from("Details unavailable"))]
+                alloc::vec![(None, None, String::from("Details unavailable"))]
             }
         };
         self.set_details(ui, rows);
     }
 
-    fn detail_rows(&mut self, id: u64, rev: u64) -> Result<Vec<(Option<u64>, String)>, Failure> {
+    fn detail_rows(&mut self, id: u64, rev: u64) -> Result<Vec<DetailRow>, Failure> {
         let c = self.client.as_mut().ok_or(Failure::Protocol)?;
         let (rev, properties, binding) = c.properties(id, rev)?;
         let out = c.trace(Reference { id, revision: rev }, false)?;
         let used = c.trace(Reference { id, revision: 0 }, true)?;
-        let mut rows = Vec::new();
+        let impact = c.impact(id);
+        let schema = c.schema(id, rev)?.1;
+        let mut rows = self.provenance(rev);
         if let Some(b) = binding {
-            rows.push((Some(b.id), format!("Type: {} (revision {})", self.name_of(b.id), b.revision)));
+            let latest = self.all.iter().find(|e| e.id == b.id).map_or(0, |e| e.rev);
+            let newer = if latest > b.revision { format!(", latest {latest}: Apply type to move") } else { String::new() };
+            rows.push((Some(b.id), None, format!("Type: {} (revision {}{newer})", self.name_of(b.id), b.revision)));
         }
-        let fields: Vec<String> = properties
+        self.is_type = schema.is_some();
+        if let Some(schema) = &schema {
+            rows.push((None, None, String::from("This is a type: Set and Remove change its fields")));
+            for (k, r) in schema {
+                rows.push((None, None, format!(
+                    "Type field  {k} \u{b7} {}{}",
+                    kind_name(r.kind),
+                    if r.required { " \u{b7} required" } else { "" }
+                )));
+            }
+            println!("objects: type object {} revision {}: {} fields", id, rev, schema.len());
+        }
+        let fields: Vec<DetailRow> = properties
             .iter()
-            .filter_map(|(k, v)| match v {
-                Value::Text(t) => Some(format!("Field  {k} = \"{t}\"")),
-                Value::Integer(n) => Some(format!("Field  {k} = {n}")),
-                Value::Boolean(b) => Some(format!("Field  {k} = {}", if *b { "yes" } else { "no" })),
-                Value::Reference(_) => None,
+            .filter_map(|(k, v)| {
+                let text = match v {
+                    Value::Text(t) => format!("Field  {k} = \"{t}\""),
+                    Value::Integer(n) => format!("Field  {k} = {n}"),
+                    Value::Boolean(b) => format!("Field  {k} = {}", if *b { "yes" } else { "no" }),
+                    Value::Reference(_) => return None,
+                };
+                Some((None, Some((k.clone(), v.clone())), text))
             })
             .collect();
         let nfields = fields.len();
         if fields.is_empty() {
-            rows.push((None, String::from("No fields")));
+            rows.push((None, None, String::from("No fields")));
         }
-        rows.extend(fields.into_iter().map(|f| (None, f)));
-        let links: Vec<(Option<u64>, String)> = out
+        rows.extend(fields);
+        let links: Vec<DetailRow> = out
             .iter()
             .filter_map(|e| match &e.relation {
                 Relation::Property(k) => Some((
                     Some(e.target.id),
+                    Some((k.clone(), Value::Reference(e.target))),
                     if e.target.revision == 0 {
                         format!("Link  {k} -> {} (live, now rev. {})", self.name_of(e.target.id), e.resolved_revision)
                     } else {
@@ -998,30 +1415,65 @@ impl Explorer {
             .collect();
         let nlinks = links.len();
         if links.is_empty() {
-            rows.push((None, String::from("No links")));
+            rows.push((None, None, String::from("No links")));
         }
         rows.extend(links);
-        let users: Vec<(Option<u64>, String)> = used
+        let users: Vec<DetailRow> = used
             .iter()
             .filter(|e| e.source.id != id)
             .filter_map(|e| match &e.relation {
-                Relation::Property(k) => Some((
+                Relation::Property(k) if e.target.revision == 0 => Some((
                     Some(e.source.id),
-                    format!(
-                        "Used by  {} \u{b7} {k} ({})",
-                        self.name_of(e.source.id),
-                        if e.target.revision == 0 { "live" } else { "pinned" }
-                    ),
+                    None,
+                    format!("Used by  {} \u{b7} {k} (live)", self.name_of(e.source.id)),
                 )),
-                Relation::Schema => Some((Some(e.source.id), format!("Used by  {} \u{b7} type", self.name_of(e.source.id)))),
+                Relation::Property(_) => None,
+                Relation::Schema => Some((Some(e.source.id), None, format!("Used by  {} \u{b7} type", self.name_of(e.source.id)))),
                 Relation::RestoredFrom => None,
             })
             .collect();
+        let pinned: Vec<DetailRow> = used
+            .iter()
+            .filter(|e| e.source.id != id && e.target.revision != 0)
+            .filter_map(|e| match &e.relation {
+                Relation::Property(k) => Some((
+                    Some(e.source.id),
+                    None,
+                    format!(
+                        "Pinned (not affected)  {} \u{b7} {k} \u{b7} rev. {}",
+                        self.name_of(e.source.id),
+                        e.target.revision
+                    ),
+                )),
+                _ => None,
+            })
+            .collect();
         let nusers = users.len();
-        if users.is_empty() {
-            rows.push((None, String::from("Not used by other documents")));
+        if users.is_empty() && pinned.is_empty() {
+            rows.push((None, None, String::from("Not used by other documents")));
         }
         rows.extend(users);
+        // What a change to it now can affect: live links only, followed transitively.
+        let (affects, naffects) = match impact {
+            Ok(v) if v.is_empty() => (alloc::vec![(None, None, String::from("Affects no other documents"))], 0),
+            Ok(v) => {
+                let n = v.len();
+                (v.iter().map(|i| (Some(i.id), None, format!("Affects  {} ({})", self.name_of(i.id), steps(i.distance)))).collect(), n)
+            }
+            Err(Failure::Service(ModelError::Exhausted)) => {
+                (alloc::vec![(None, None, String::from("Affects more than 256 documents"))], usize::MAX)
+            }
+            Err(f) => return Err(f),
+        };
+        rows.extend(affects);
+        let npinned = pinned.len();
+        rows.extend(pinned);
+        println!(
+            "objects: impact object {}: {} affected, {} pinned not affected",
+            id,
+            if naffects == usize::MAX { String::from("more than 256") } else { format!("{naffects}") },
+            npinned
+        );
         println!(
             "objects: details object {} revision {}: {} fields, {} links, used by {}",
             id, rev, nfields, nlinks, nusers
@@ -1029,7 +1481,37 @@ impl Explorer {
         Ok(rows)
     }
 
-    fn set_details(&mut self, ui: &mut Ui<Msg>, rows: Vec<(Option<u64>, String)>) {
+    /// Who changed revision `rev` of the shown document, when, from where and why.
+    fn provenance(&self, rev: u64) -> Vec<DetailRow> {
+        let Some(r) = self.revs_info.iter().find(|r| r.rev == rev) else {
+            return Vec::new();
+        };
+        let who = if r.principal == mbos_client::model::SYSTEM {
+            String::from("system")
+        } else {
+            format!("user {}", r.principal)
+        };
+        let mut rows = Vec::new();
+        match &r.stamp {
+            None => rows.push((None, None, format!("Changed  time not recorded \u{b7} {who}"))),
+            Some(t) => {
+                rows.push((None, None, format!("Changed  {} \u{b7} {who} \u{b7} {}", long_time(t.time), t.source)));
+                if t.anomaly {
+                    rows.push((None, None, String::from("Clock anomaly: earlier than the change before it")));
+                }
+                if !t.reason.is_empty() {
+                    rows.push((None, None, format!("Reason  {}", t.reason)));
+                }
+                println!(
+                    "objects: provenance object {} revision {}: time {} anomaly {} source {} reason \"{}\"",
+                    self.id.unwrap_or(0), rev, t.time, t.anomaly, t.source, t.reason
+                );
+            }
+        }
+        rows
+    }
+
+    fn set_details(&mut self, ui: &mut Ui<Msg>, rows: Vec<DetailRow>) {
         let n = rows.len();
         if let Some(l) = ui.list_model_mut::<Details>(self.details) {
             l.0 = rows;
@@ -1043,7 +1525,7 @@ impl Explorer {
         let Some(id) = ui
             .list_model::<Details>(self.details)
             .and_then(|l| l.0.get(i))
-            .and_then(|(id, _)| *id)
+            .and_then(|(id, ..)| *id)
         else {
             return;
         };
@@ -1058,11 +1540,359 @@ impl Explorer {
         self.reload(ui, Some(id));
     }
 
+    /// A field or link row selected in Details: its name, kind and value go to the editor.
+    fn pick_detail(&mut self, ui: &mut Ui<Msg>, i: usize) {
+        let Some((key, value)) = ui
+            .list_model::<Details>(self.details)
+            .and_then(|l| l.0.get(i))
+            .and_then(|(_, f, _)| f.clone())
+        else {
+            return;
+        };
+        ui.set_text(self.fname, &key);
+        let (kind, text) = match &value {
+            Value::Text(t) => (0, t.clone()),
+            Value::Integer(n) => (1, format!("{n}")),
+            Value::Boolean(b) => (2, String::from(if *b { "yes" } else { "no" })),
+            Value::Reference(r) => {
+                if let Some(at) = self.targets.iter().position(|t| *t == r.id) {
+                    ui.set_selected(self.target, Some(at));
+                }
+                (if r.revision == 0 { 3 } else { 4 }, String::new())
+            }
+        };
+        ui.set_text(self.fvalue, &text);
+        ui.set_selected(self.kind, Some(kind));
+        self.kind_changed(ui, kind);
+    }
+
+    /// Links take a target, other kinds a value.
+    fn kind_changed(&mut self, ui: &mut Ui<Msg>, kind: usize) {
+        ui.set_enabled(self.fvalue, kind < 3);
+        ui.set_enabled(self.target, kind >= 3);
+    }
+
+    /// The link-target dropdown offers every readable document outside the Trash.
+    fn update_targets(&mut self, ui: &mut Ui<Msg>) {
+        let targets: Vec<u64> = self.all.iter().filter(|e| !e.trashed).map(|e| e.id).collect();
+        if targets != self.targets {
+            let names: Vec<String> = targets.iter().map(|&t| self.name_of(t)).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            ui.set_items(self.target, &refs);
+            ui.set_selected(self.target, if targets.is_empty() { None } else { Some(0) });
+            self.targets = targets;
+        }
+        let types: Vec<u64> = self.all.iter().filter(|e| e.is_type && !e.trashed).map(|e| e.id).collect();
+        if types != self.types {
+            let mut names = alloc::vec![String::from(MAKE_TYPE)];
+            names.extend(types.iter().map(|&t| format!("Type: {}", self.name_of(t))));
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            ui.set_items(self.type_pick, &refs);
+            ui.set_selected(self.type_pick, Some(0));
+            self.types = types;
+        }
+    }
+
+    /// The kind the editor's dropdown names, as a type rule's kind.
+    fn rule_kind(&self, ui: &Ui<Msg>) -> Kind {
+        match ui.selected(self.kind).unwrap_or(0) {
+            0 => Kind::Text,
+            1 => Kind::Integer,
+            2 => Kind::Boolean,
+            _ => Kind::Reference,
+        }
+    }
+
+    /// "Apply type": with the first item, makes the document a type whose one field is the
+    /// one named in the editor (kind, Required); with a type, binds the document to that
+    /// type's latest revision with all its current fields (also how an entity moves to a
+    /// newer revision of its type). Fields that do not fit are named; nothing changes.
+    fn apply_type(&mut self, ui: &mut Ui<Msg>) {
+        let Some(id) = self.id else { return };
+        let base = self.rev;
+        let pick = ui.selected(self.type_pick).unwrap_or(0);
+        if pick == 0 {
+            let key = String::from(ui.text(self.fname).trim());
+            if !mbos_client::model::semantic::valid_key(&key) {
+                self.say(ui, "Name its first field on the left: a type has at least one field.");
+                ui.focus(self.fname);
+                return;
+            }
+            let rule = Rule { kind: self.rule_kind(ui), required: ui.checked(self.required) };
+            if !self.note(ui, "") {
+                return;
+            }
+            let schema = Schema::from([(key, rule)]);
+            return match self.client.as_mut().map(|c| c.define_schema(id, base, schema)) {
+                Some(Ok(rev)) => {
+                    println!("objects: object {} is a type at revision {}", id, rev);
+                    self.rev = 0;
+                    self.reload(ui, Some(id));
+                }
+                Some(Err(Failure::Service(ModelError::Malformed))) => {
+                    self.say(ui, "Only a document without fields or type can become a type.")
+                }
+                Some(Err(f)) => self.say(ui, &describe(f)),
+                None => {}
+            };
+        }
+        let Some(&tid) = self.types.get(pick - 1) else { return };
+        let (Some((trev, Some(schema))), Some((_, properties, _))) = (
+            self.client.as_mut().and_then(|c| c.schema(tid, 0).ok()),
+            self.client.as_mut().and_then(|c| c.properties(id, base).ok()),
+        ) else {
+            return self.say(ui, "The type or the document could not be read.");
+        };
+        let tname = self.name_of(tid);
+        let mut wrong: Vec<String> = Vec::new();
+        for (k, v) in &properties {
+            let kind = match v {
+                Value::Text(_) => Kind::Text,
+                Value::Integer(_) => Kind::Integer,
+                Value::Boolean(_) => Kind::Boolean,
+                Value::Reference(_) => Kind::Reference,
+            };
+            match schema.get(k) {
+                None => wrong.push(format!("{k}: not a field of {tname}")),
+                Some(r) if r.kind != kind => wrong.push(format!("{k}: should be {}", kind_name(r.kind))),
+                Some(_) => {}
+            }
+        }
+        for (k, r) in &schema {
+            if r.required && !properties.contains_key(k) {
+                wrong.push(format!("{k}: required, missing"));
+            }
+        }
+        if !wrong.is_empty() {
+            println!("objects: type {} revision {} refused for object {}: {}", tid, trev, id, wrong.join("; "));
+            let mut text = format!("\u{201c}{}\u{201d} does not fit {tname} (revision {trev}). Nothing was changed.", self.name_of(id));
+            for w in &wrong {
+                text.push_str(&format!("\n\u{2022} {w}"));
+            }
+            self.dialogs.message(
+                ui,
+                MessageBox::new("Fields do not fit the type", &text).icon(Icon::Warning).button("OK"),
+                Msg::StaleAnswer,
+            );
+            return;
+        }
+        if !self.note(ui, "") {
+            return;
+        }
+        match self.client.as_mut().map(|c| c.bind_schema(id, base, Reference { id: tid, revision: trev }, properties)) {
+            Some(Ok(rev)) => {
+                println!("objects: object {} has type {} revision {} as revision {}", id, tid, trev, rev);
+                self.rev = 0;
+                self.reload(ui, Some(id));
+            }
+            Some(Err(Failure::Service(ModelError::Malformed))) => self.say(ui, &format!(
+                "\u{201c}{}\u{201d} cannot take type {tname}: a type, or an entity of another type, keeps its own.",
+                self.name_of(id)
+            )),
+            Some(Err(Failure::Service(ModelError::Conflict))) => self.say(ui, "The document changed meanwhile: look again and retry."),
+            Some(Err(f)) => self.say(ui, &describe(f)),
+            None => {}
+        }
+    }
+
+    /// Set or Remove on a type: a new revision of its definition with the field named in the
+    /// editor (kind, Required) added, replaced or removed. Entities keep the revision they
+    /// pinned until "Apply type" moves them.
+    fn edit_type(&mut self, ui: &mut Ui<Msg>, id: u64, key: String, remove: bool) {
+        let base = self.rev;
+        let Some(Ok((_, Some(mut schema)))) = self.client.as_mut().map(|c| c.schema(id, base)) else {
+            return self.say(ui, "The type could not be read.");
+        };
+        if remove {
+            if schema.remove(&key).is_none() {
+                return self.say(ui, &format!("{} has no field \u{201c}{key}\u{201d}.", self.name_of(id)));
+            }
+            if schema.is_empty() {
+                return self.say(ui, "A type keeps at least one field.");
+            }
+        } else {
+            schema.insert(key.clone(), Rule { kind: self.rule_kind(ui), required: ui.checked(self.required) });
+        }
+        if !self.note(ui, "") {
+            return;
+        }
+        match self.client.as_mut().map(|c| c.define_schema(id, base, schema)) {
+            Some(Ok(rev)) => {
+                println!("objects: {} type field {} of object {} as revision {}", if remove { "removed" } else { "set" }, key, id, rev);
+                self.rev = 0;
+                self.reload(ui, Some(id));
+            }
+            Some(Err(f)) => self.say(ui, &describe(f)),
+            None => {}
+        }
+    }
+
+    /// The value the editor describes, or what is wrong with it.
+    fn field_value(&self, ui: &Ui<Msg>) -> Result<Value, String> {
+        let text = ui.text(self.fvalue).trim();
+        match ui.selected(self.kind).unwrap_or(0) {
+            0 if text.len() > mbos_client::model::semantic::MAX_VALUE => Err("A text value holds up to 1024 bytes.".into()),
+            0 => Ok(Value::Text(text.into())),
+            1 => text.parse::<i64>().map(Value::Integer).map_err(|_| format!("\u{201c}{text}\u{201d} is not a whole number.")),
+            2 => match text.to_lowercase().as_str() {
+                "yes" | "true" | "y" | "1" => Ok(Value::Boolean(true)),
+                "no" | "false" | "n" | "0" => Ok(Value::Boolean(false)),
+                _ => Err("Yes/No takes yes or no.".into()),
+            },
+            kind => {
+                let id = ui
+                    .selected(self.target)
+                    .and_then(|i| self.targets.get(i).copied())
+                    .ok_or_else(|| String::from("Pick the document to link to."))?;
+                // Pinned: the target's revision as listed now.
+                let revision = if kind == 4 {
+                    self.all.iter().find(|e| e.id == id).map_or(0, |e| e.rev)
+                } else {
+                    0
+                };
+                Ok(Value::Reference(Reference { id, revision }))
+            }
+        }
+    }
+
+    /// Sets (or removes) the field named in the editor, as a new revision on the one shown.
+    /// The whole map is read at that revision and written back with it as the base, so the
+    /// other fields are kept and a change made meanwhile is refused (a conflict).
+    fn edit_field(&mut self, ui: &mut Ui<Msg>, remove: bool) {
+        let Some(id) = self.id else { return };
+        let key = String::from(ui.text(self.fname).trim());
+        if !mbos_client::model::semantic::valid_key(&key) {
+            self.say(ui, "A field name is 1 to 64 letters, digits, - or _.");
+            ui.focus(self.fname);
+            return;
+        }
+        if self.is_type {
+            return self.edit_type(ui, id, key, remove);
+        }
+        let value = if remove {
+            None
+        } else {
+            match self.field_value(ui) {
+                Ok(v) => Some(v),
+                Err(e) => return self.say(ui, &e),
+            }
+        };
+        let base = self.rev;
+        let read = match self.client.as_mut().map(|c| c.properties(id, base)) {
+            Some(Ok(r)) => r,
+            Some(Err(f)) => return self.say(ui, &describe(f)),
+            None => return,
+        };
+        let mut properties = read.1;
+        match &value {
+            Some(v) => {
+                properties.insert(key.clone(), v.clone());
+            }
+            None if properties.remove(&key).is_none() => {
+                return self.say(ui, &format!("There is no field \u{201c}{key}\u{201d}."));
+            }
+            None => {}
+        }
+        // Before saving: what the change can affect (live links, transitively).
+        let affected = match self.client.as_mut().map(|c| c.impact(id)) {
+            Some(Ok(v)) => Some(v),
+            Some(Err(Failure::Service(ModelError::Exhausted))) => None,
+            Some(Err(f)) => return self.say(ui, &describe(f)),
+            None => return,
+        };
+        let action = if remove { "Remove" } else { "Set" };
+        self.pending = Some((id, base, key.clone(), remove, properties));
+        let text = match &affected {
+            Some(v) if v.is_empty() => return self.save_field(ui),
+            Some(v) => {
+                let mut t = format!(
+                    "This change to \u{201c}{}\u{201d} can affect {} other document{} through live links:",
+                    self.name_of(id),
+                    v.len(),
+                    if v.len() == 1 { "" } else { "s" }
+                );
+                for i in v.iter().take(8) {
+                    t.push_str(&format!("\n\u{2022} {} ({})", self.name_of(i.id), steps(i.distance)));
+                }
+                if v.len() > 8 {
+                    t.push_str(&format!("\n\u{2022} and {} more", v.len() - 8));
+                }
+                t.push_str("\nDocuments that pin a revision are not affected.");
+                t
+            }
+            None => String::from("This change can affect more than 256 other documents through live links."),
+        };
+        println!(
+            "objects: confirm change to object {}: affects {}",
+            id,
+            affected.as_ref().map_or(String::from("more than 256"), |v| format!("{}", v.len()))
+        );
+        self.dialogs.message(
+            ui,
+            MessageBox::new(&format!("{action} field \u{201c}{key}\u{201d}?"), &text)
+                .icon(Icon::Info)
+                .button(action)
+                .cancel("Cancel"),
+            Msg::ImpactAnswer,
+        );
+    }
+
+    /// Commits the field change held in `pending` (confirmed, or affecting nothing).
+    fn save_field(&mut self, ui: &mut Ui<Msg>) {
+        let Some((id, base, key, remove, properties)) = self.pending.take() else { return };
+        if !self.note(ui, "") {
+            return;
+        }
+        match self.client.as_mut().map(|c| c.write_properties(id, base, properties)) {
+            Some(Ok(rev)) => {
+                self.noted(ui);
+                println!(
+                    "objects: {} field {} of object {} as revision {}",
+                    if remove { "removed" } else { "set" },
+                    key,
+                    id,
+                    rev
+                );
+                self.say(ui, &format!("{} \u{201c}{key}\u{201d}", if remove { "Removed" } else { "Set" }));
+                ui.set_text(self.fvalue, "");
+                self.rev = 0;
+                self.reload(ui, Some(id));
+            }
+            Some(Err(Failure::Service(ModelError::Conflict))) => {
+                println!("objects: field change on object {} refused: revision {} is not the latest", id, base);
+                let text = format!(
+                    "This change was made on revision {base}, but the document is now at revision {}. Nothing was saved. Reload shows the latest revision; then make the change again.",
+                    self.latest.max(base + 1)
+                );
+                self.dialogs.message(
+                    ui,
+                    MessageBox::new("The document changed", &text)
+                        .icon(Icon::Info)
+                        .button("Reload")
+                        .cancel("Cancel"),
+                    Msg::StaleAnswer,
+                );
+            }
+            Some(Err(Failure::Service(ModelError::NotFound))) => {
+                self.say(ui, "The linked document does not exist (any more): nothing saved.")
+            }
+            Some(Err(Failure::Service(ModelError::Malformed))) => self.say(
+                ui,
+                "Not accepted: too many fields, or not what this document's type allows.",
+            ),
+            Some(Err(f)) => self.say(ui, &describe(f)),
+            None => {}
+        }
+    }
+
     fn create(&mut self, ui: &mut Ui<Msg>) {
         let name = String::from(ui.text(self.name_field).trim());
         if name.is_empty() {
             self.say(ui, "Type a name for the new document first.");
             ui.focus(self.name_field);
+            return;
+        }
+        if !self.note(ui, "") {
             return;
         }
         if let Some(Reply::Committed { id, .. }) = self.call(
@@ -1072,16 +1902,26 @@ impl Explorer {
                 text: String::new(),
             },
         ) {
+            self.noted(ui);
             println!("objects: created object {} \"{}\"", id, name);
             ui.set_text(self.name_field, "");
             self.say(ui, &format!("Created \u{201c}{name}\u{201d}"));
-            self.reload(ui, Some(id));
+            self.show_new(ui, id);
             self.open(ui);
         }
     }
 
+    /// Whether the latest revision of `id` is file content (not text).
+    fn is_file(&self, id: u64) -> bool {
+        self.all.iter().any(|e| e.id == id && e.is_file)
+    }
+
     fn open(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
+        // D3: files are kept and exported, not opened.
+        if self.is_file(id) {
+            return self.say(ui, "A file is kept as it is: export it (Ctrl+E) to use it in another program.");
+        }
         let h = match self.client.as_mut().map(|c| c.delegate_object(id,true)) {
             Some(Ok(h)) => h,
             Some(Err(f)) => return self.say(ui, &describe(f)),
@@ -1127,9 +1967,13 @@ impl Explorer {
     fn restore(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
         let (base, rev) = (self.latest, self.rev);
+        if !self.note(ui, "") {
+            return;
+        }
         if let Some(Reply::Committed { rev: new, .. }) =
             self.call(ui, &Req::Restore { id, base, rev })
         {
+            self.noted(ui);
             println!(
                 "objects: restored object {} revision {} as {}",
                 id, rev, new
@@ -1205,24 +2049,33 @@ impl App for Explorer {
                     self.set(ui, Field::Trashed(!self.trashed));
                 }
             }
-            Msg::Import => self.dialogs.file(
-                ui,
-                FileDialog::open()
-                    .title("Import a Text File")
-                    .filter("Text", &["txt", "md"]),
-                Msg::Imported,
-            ),
-            Msg::Imported(Some(p)) => self.import(ui, &p),
+            Msg::Import => self.dialogs.file(ui, FileDialog::open().title("Import a File"), Msg::Imported),
+            Msg::Imported(Some(p)) => self.import(ui, &p, None),
+            Msg::ImportRevision => {
+                if let Some(id) = self.id {
+                    self.dialogs.file(
+                        ui,
+                        FileDialog::open().title(&format!("Import as a New Revision of \u{201c}{}\u{201d}", self.name_of(id))),
+                        Msg::ImportedRevision,
+                    );
+                }
+            }
+            Msg::ImportedRevision(Some(p)) => {
+                if let Some(id) = self.id {
+                    let latest = self.all.iter().find(|e| e.id == id).map_or(0, |e| e.rev);
+                    self.import(ui, &p, Some((id, latest)));
+                }
+            }
+            Msg::ImportedRevision(None) => {}
             Msg::Export => {
                 if self.id.is_some() {
                     let name = String::from(ui.text(self.rename).trim());
-                    self.dialogs.file(
-                        ui,
-                        FileDialog::save(&format!("{name}.txt"))
-                            .title("Export Document")
-                            .filter("Text", &["txt"]),
-                        Msg::Exported,
-                    );
+                    let dialog = if self.id.is_some_and(|id| self.is_file(id)) {
+                        FileDialog::save(&name).title("Export File")
+                    } else {
+                        FileDialog::save(&format!("{name}.txt")).title("Export Document").filter("Text", &["txt"])
+                    };
+                    self.dialogs.file(ui, dialog, Msg::Exported);
                 }
             }
             Msg::Exported(Some(p)) => self.export(ui, &p),
@@ -1243,6 +2096,24 @@ impl App for Explorer {
             Msg::RestoreAnyway(Some(0)) => self.replace_with_backup(ui),
             Msg::Restored => ui.close(),
             Msg::FollowLink(i) => self.follow(ui, i),
+            Msg::FocusReason => ui.focus(self.reason),
+            Msg::PickDetail(i) => self.pick_detail(ui, i),
+            Msg::Kind(k) => self.kind_changed(ui, k),
+            Msg::SetField => self.edit_field(ui, false),
+            Msg::RemoveField => self.edit_field(ui, true),
+            Msg::FocusField if self.id.is_some() => ui.focus(self.fname),
+            Msg::FocusField => {}
+            Msg::StaleAnswer(Some(0)) => {
+                self.rev = 0;
+                self.reload(ui, self.id);
+            }
+            Msg::StaleAnswer(_) => {}
+            Msg::ImpactAnswer(Some(0)) => self.save_field(ui),
+            Msg::ImpactAnswer(_) => self.pending = None,
+            Msg::AsOf => self.view_as_of(ui),
+            Msg::ApplyType => self.apply_type(ui),
+            Msg::FocusAsOf if self.id.is_some() => ui.focus(self.as_of_field),
+            Msg::FocusAsOf => {}
             Msg::BackupPicked(None) | Msg::RestoreAnswer(_) | Msg::RestoreAnyway(_) => {
                 self.restore_from = None
             }
