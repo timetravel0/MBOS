@@ -1178,6 +1178,9 @@ fn types(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), St
     wait(s, r, &format!("objects: details object {mario} revision 3: 1 fields"));
     pick_above(s, tx, ty, 1, 2)?;
     click(s, ax, ay)?;
+    // The migration changes Mario's fields, and documents link to him live: it asks first.
+    wait(s, r, &format!("objects: confirm change to object {mario}: affects 3"));
+    s.chord(&["ret"])?;
     wait(s, r, &format!("objects: object {mario} has type {person} revision 3 as revision 4"));
     retype(s, fx, fy, "phone")?;
     retype(s, vx, vy, "+39 06 123")?;

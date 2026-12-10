@@ -277,19 +277,21 @@ impl Object {
         &self.names[n - 1].1
     }
 
-    /// Whether the name or the current text contains `query`, ignoring case.
-    pub fn matches(&self, query: &str) -> bool {
+    /// Whether the name or the current text contains `query`, ignoring case, or a field
+    /// matches it. A link matches only when `readable` allows its target: its number must
+    /// not reveal a hidden object (T03).
+    pub fn matches(&self, query: &str, readable: impl Fn(u64) -> bool) -> bool {
         if query.is_empty() {
             return true;
         }
         let q = query.to_lowercase();
         self.name.to_lowercase().contains(&q) || self.latest().text.to_lowercase().contains(&q)
-            || self.field_matches(&q)
+            || self.field_matches(&q, readable)
     }
 
     /// "key:value" (lowercase): the current field `key` contains `value` (a link: its
     /// object number).
-    fn field_matches(&self, q: &str) -> bool {
+    fn field_matches(&self, q: &str, readable: impl Fn(u64) -> bool) -> bool {
         let Some((key, want)) = q.split_once(':') else { return false };
         let (key, want) = (key.trim(), want.trim());
         self.latest().properties.iter().any(|(k, v)| {
@@ -297,7 +299,7 @@ impl Object {
                 semantic::Value::Text(t) => t.to_lowercase().contains(want),
                 semantic::Value::Integer(n) => alloc::format!("{n}") == want,
                 semantic::Value::Boolean(b) => want == if *b { "yes" } else { "no" },
-                semantic::Value::Reference(r) => alloc::format!("{}", r.id) == want,
+                semantic::Value::Reference(r) => alloc::format!("{}", r.id) == want && readable(r.id),
             }
         })
     }
@@ -721,8 +723,9 @@ mod tests {
         s.apply(create(1, "Meeting", "Budget CAFFÈ")).unwrap();
         s.apply(revise(1, 1, "minutes", 0)).unwrap();
         let o = s.get(1).unwrap();
-        assert!(o.matches("meet") && o.matches("MINUTES") && o.matches(""));
-        assert!(!o.matches("caffè"), "only the current revision is searched");
+        let all = |_| true;
+        assert!(o.matches("meet", all) && o.matches("MINUTES", all) && o.matches("", all));
+        assert!(!o.matches("caffè", all), "only the current revision is searched");
     }
 
     #[test]
@@ -935,12 +938,28 @@ mod field_search_tests {
         s.apply(rec(Change::Create { id: 2, name: "Quote".into(), text: "email: none".into() })).unwrap();
         let p = Properties::from([("email".into(), Value::Text("m.rossi@example.org".into())), ("age".into(), Value::Integer(40))]);
         s.apply(rec(Change::Properties { id: 1, base: 1, properties: p })).unwrap();
-        let found = |q: &str| s.objects.iter().filter(|(_, o)| o.matches(q)).map(|(id, _)| *id).collect::<alloc::vec::Vec<_>>();
+        let found = |q: &str| s.objects.iter().filter(|(_, o)| o.matches(q, |_| true)).map(|(id, _)| *id).collect::<alloc::vec::Vec<_>>();
         assert_eq!(found("email:ROSSI"), [1]);
         assert_eq!(found("age:40"), [1]);
         assert_eq!(found("age:4"), Vec::<u64>::new());
         assert_eq!(found("email: none"), [2]); // text search still applies
         assert_eq!(found("phone:rossi"), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn search_by_link_never_reveals_a_target_the_searcher_cannot_read() {
+        let mut s = Store::default();
+        let rec = |change| Record { stamp: None, principal: 2, change };
+        for (id, name) in [(1, "Notes"), (2, "Hidden"), (3, "Seen")] {
+            s.apply(rec(Change::Create { id, name: name.into(), text: "".into() })).unwrap();
+        }
+        let link = |id| Value::Reference(crate::semantic::Reference { id, revision: 0 });
+        let p = Properties::from([("a".into(), link(2)), ("b".into(), link(3))]);
+        s.apply(rec(Change::Properties { id: 1, base: 1, properties: p })).unwrap();
+        let readable = |id: u64| id != 2;
+        let found = |q: &str| s.objects.iter().filter(|(_, o)| o.matches(q, readable)).map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(found("b:3"), [1], "a readable target is found by its number");
+        assert_eq!(found("a:2"), Vec::<u64>::new(), "a hidden target's number must not match");
     }
 }
 

@@ -914,6 +914,10 @@ fn semantic_graph(t:&mut T,ctl:&Control) {
         scoped.trace(Reference{id:dependent,revision:0},false)==Ok(Vec::new()) &&
         denied(&scoped.call(&Request::Restore{id:dependent,base:2,rev:1})),
         "restricted channel cannot read hidden references or erase them");
+    let by_link=alloc::format!("live:{target}");
+    t.check(search(&mut scoped,&by_link)==Some(alloc::vec![]) &&
+        search(&mut a,&by_link)==Some(alloc::vec![dependent]),
+        "search by a link never reveals a target the channel cannot read");
     t.check(a.preview_text(target,1,"new").is_ok_and(|(_,v)|v==alloc::vec![Impact{id:dependent,distance:1}]) &&
         a.write(target,1,"new")==Ok(2),
         "native preview identifies real live dependent");

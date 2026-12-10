@@ -114,11 +114,14 @@ fields are refused with a message. Restoring a revision brings back its fields a
 **Affects** names every document that links to it live, directly or through other live
 links (with "direct" or "N steps"; a cycle counts each document once), or "Affects no
 other documents". Documents that pin one of its revisions are listed apart as **Pinned
-(not affected)**: a pinned link never follows later changes. Before Set or Remove changes
-a document that affects others, Documents names them and asks for a confirmation; the
-model service still checks the change when it is saved. Past 256 affected documents the
-list says "more than 256". The Editor shows no impact: it may only read the document it
-edits. Impact lists only documents this app may read.
+(not affected)**: a pinned link never follows later changes. Before Set, Remove, Apply
+type, Restore this revision or Import as a new revision changes a document that affects
+others, Documents names them and asks for a confirmation; the model service still checks
+the change when it is saved. The confirmation is not bound to the journal head: a live
+link added from another window after it is shown is not listed. Past 256 affected
+documents the list says "more than 256". The Editor shows no impact and asks nothing when
+it saves: it may only read the document it edits. Impact lists only documents this app
+may read.
 
 **Files.** Import (Ctrl+I) takes any file up to 1 MiB: UTF-8 text becomes a document as
 before; any other file (a PDF, a picture) is kept exactly as it is, named after the file.

@@ -868,7 +868,9 @@ impl Service {
             .store
             .objects
             .iter()
-            .filter(|(id, o)| self.may(s, **id, Operation::Read) && o.matches(query))
+            .filter(|(id, o)| {
+                self.may(s, **id, Operation::Read) && o.matches(query, |t| self.may(s, t, Operation::Read))
+            })
             .map(|(id, o)| Entry {
                 id: *id,
                 rev: o.revision(),

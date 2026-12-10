@@ -33,8 +33,9 @@ Che cosa cambia se modifico?
 - Details elenca "Affects": i documenti collegati in modo live, anche
   attraverso altri ("direct" o "N steps"). Chi fissa una revisione compare
   come "Pinned (not affected)": non cambia.
-- Prima di salvare un campo che tocca altri documenti, Documents li elenca
-  e chiede conferma.
+- Prima di salvare un campo, applicare un tipo, ripristinare una revisione
+  o importarne una nuova, se la modifica tocca altri documenti, Documents li
+  elenca e chiede conferma.
 
 Tipi
 - Un tipo dice quali campi hanno i suoi documenti. Scrivi il nome di un

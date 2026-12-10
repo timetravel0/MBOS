@@ -239,6 +239,18 @@ fn kind_name(k: Kind) -> &'static str {
 }
 
 /// "direct" or "2 steps".
+/// A change held while its impact is shown: committed on confirmation, dropped on Cancel.
+enum Pending {
+    /// Object, base, key, removal, the whole new field map.
+    Field(u64, u64, String, bool, mbos_client::model::semantic::Properties),
+    /// Object, base, the type revision, the fields it keeps.
+    Bind(u64, u64, Reference, mbos_client::model::semantic::Properties),
+    /// Object, base, the revision restored.
+    Restore(u64, u64, u64),
+    /// The file, the object it revises, base.
+    Revision(String, u64, u64),
+}
+
 fn steps(distance: usize) -> String {
     if distance == 1 { String::from("direct") } else { format!("{distance} steps") }
 }
@@ -364,8 +376,8 @@ struct Explorer {
     types: Vec<u64>,
     /// The revision on view defines a type: Set and Remove change its definition.
     is_type: bool,
-    /// A field change waiting for its confirmation: object, base, key, removal, whole map.
-    pending: Option<(u64, u64, String, bool, mbos_client::model::semantic::Properties)>,
+    /// A change waiting for the user to confirm what it affects.
+    pending: Option<Pending>,
     status: WidgetId,
     open_btn: WidgetId,
     restore_btn: WidgetId,
@@ -1676,10 +1688,24 @@ impl Explorer {
             );
             return;
         }
+        let title = format!("Apply type \u{201c}{tname}\u{201d}?");
+        self.confirm(ui, id, &title, "Apply", Pending::Bind(id, base, Reference { id: tid, revision: trev }, properties));
+    }
+
+    /// Commits a type binding (confirmed, or affecting nothing).
+    fn bind(
+        &mut self,
+        ui: &mut Ui<Msg>,
+        id: u64,
+        base: u64,
+        ty: Reference,
+        properties: mbos_client::model::semantic::Properties,
+    ) {
+        let (tid, trev, tname) = (ty.id, ty.revision, self.name_of(ty.id));
         if !self.note(ui, "") {
             return;
         }
-        match self.client.as_mut().map(|c| c.bind_schema(id, base, Reference { id: tid, revision: trev }, properties)) {
+        match self.client.as_mut().map(|c| c.bind_schema(id, base, ty, properties)) {
             Some(Ok(rev)) => {
                 println!("objects: object {} has type {} revision {} as revision {}", id, tid, trev, rev);
                 self.rev = 0;
@@ -1793,17 +1819,23 @@ impl Explorer {
             }
             None => {}
         }
-        // Before saving: what the change can affect (live links, transitively).
+        let action = if remove { "Remove" } else { "Set" };
+        let title = format!("{action} field \u{201c}{key}\u{201d}?");
+        self.confirm(ui, id, &title, action, Pending::Field(id, base, key, remove, properties));
+    }
+
+    /// Before a change to `id` commits: what it can affect through live links, transitively.
+    /// Nothing affected, it commits at once; else the user confirms or cancels it.
+    fn confirm(&mut self, ui: &mut Ui<Msg>, id: u64, title: &str, action: &str, change: Pending) {
         let affected = match self.client.as_mut().map(|c| c.impact(id)) {
             Some(Ok(v)) => Some(v),
             Some(Err(Failure::Service(ModelError::Exhausted))) => None,
             Some(Err(f)) => return self.say(ui, &describe(f)),
             None => return,
         };
-        let action = if remove { "Remove" } else { "Set" };
-        self.pending = Some((id, base, key.clone(), remove, properties));
+        self.pending = Some(change);
         let text = match &affected {
-            Some(v) if v.is_empty() => return self.save_field(ui),
+            Some(v) if v.is_empty() => return self.run_pending(ui),
             Some(v) => {
                 let mut t = format!(
                     "This change to \u{201c}{}\u{201d} can affect {} other document{} through live links:",
@@ -1829,17 +1861,34 @@ impl Explorer {
         );
         self.dialogs.message(
             ui,
-            MessageBox::new(&format!("{action} field \u{201c}{key}\u{201d}?"), &text)
-                .icon(Icon::Info)
-                .button(action)
-                .cancel("Cancel"),
+            MessageBox::new(title, &text).icon(Icon::Info).button(action).cancel("Cancel"),
             Msg::ImpactAnswer,
         );
     }
 
-    /// Commits the field change held in `pending` (confirmed, or affecting nothing).
-    fn save_field(&mut self, ui: &mut Ui<Msg>) {
-        let Some((id, base, key, remove, properties)) = self.pending.take() else { return };
+    /// Commits the change held in `pending` (confirmed, or affecting nothing).
+    fn run_pending(&mut self, ui: &mut Ui<Msg>) {
+        match self.pending.take() {
+            Some(Pending::Field(id, base, key, remove, properties)) => {
+                self.save_field(ui, id, base, key, remove, properties)
+            }
+            Some(Pending::Bind(id, base, ty, properties)) => self.bind(ui, id, base, ty, properties),
+            Some(Pending::Restore(id, base, rev)) => self.commit_restore(ui, id, base, rev),
+            Some(Pending::Revision(path, id, base)) => self.import(ui, &path, Some((id, base))),
+            None => {}
+        }
+    }
+
+    /// Commits a field change (confirmed, or affecting nothing).
+    fn save_field(
+        &mut self,
+        ui: &mut Ui<Msg>,
+        id: u64,
+        base: u64,
+        key: String,
+        remove: bool,
+        properties: mbos_client::model::semantic::Properties,
+    ) {
         if !self.note(ui, "") {
             return;
         }
@@ -1967,6 +2016,12 @@ impl Explorer {
     fn restore(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
         let (base, rev) = (self.latest, self.rev);
+        let title = format!("Restore revision {rev}?");
+        self.confirm(ui, id, &title, "Restore", Pending::Restore(id, base, rev));
+    }
+
+    /// Commits a restore (confirmed, or affecting nothing).
+    fn commit_restore(&mut self, ui: &mut Ui<Msg>, id: u64, base: u64, rev: u64) {
         if !self.note(ui, "") {
             return;
         }
@@ -2063,7 +2118,8 @@ impl App for Explorer {
             Msg::ImportedRevision(Some(p)) => {
                 if let Some(id) = self.id {
                     let latest = self.all.iter().find(|e| e.id == id).map_or(0, |e| e.rev);
-                    self.import(ui, &p, Some((id, latest)));
+                    let title = String::from("Import a new revision?");
+                    self.confirm(ui, id, &title, "Import", Pending::Revision(p, id, latest));
                 }
             }
             Msg::ImportedRevision(None) => {}
@@ -2108,7 +2164,7 @@ impl App for Explorer {
                 self.reload(ui, self.id);
             }
             Msg::StaleAnswer(_) => {}
-            Msg::ImpactAnswer(Some(0)) => self.save_field(ui),
+            Msg::ImpactAnswer(Some(0)) => self.run_pending(ui),
             Msg::ImpactAnswer(_) => self.pending = None,
             Msg::AsOf => self.view_as_of(ui),
             Msg::ApplyType => self.apply_type(ui),
