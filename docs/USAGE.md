@@ -80,7 +80,9 @@ Render and verify now use a single SQLite read snapshot. The rendered manifest h
 
 ## ARM64 desktop (arm64-native)
 
-`stage=$(bash arm64/stage.sh); cd "$stage"; cargo xtask run` (add `--tcg` without Apple
+`bash arm64/run.sh` (stages the tree, builds and opens the desktop in a QEMU window; `--fresh`
+starts from an empty data disk, `arm64/run-disk.img`; other options go to `cargo xtask run`).
+By hand: `stage=$(bash arm64/stage.sh); cd "$stage"; cargo xtask run` (add `--tcg` without Apple
 Silicon; QEMU from Homebrew or MacPorts). Open **Documents** from the launcher: it starts
 on the built-in guide, which explains creating, editing, organizing (rename, collections,
 Trash, search), history and restore, import/export, backup and restore of all documents
