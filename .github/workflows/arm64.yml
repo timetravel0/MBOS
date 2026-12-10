@@ -87,6 +87,7 @@ jobs:
           mkdir -p target/mbos-evidence
           set -o pipefail
           cargo test --locked -p mbos-model -p vibe-wm -p vibe-abi --lib 2>&1 | tee target/mbos-evidence/host-tests.log
+          MBOS_RANDOM_CASES=200 cargo test --locked --release -p mbos-model --test random 2>&1 | tee -a target/mbos-evidence/host-tests.log
       - name: Compile native host acceptance harness
         id: harness
         if: success() || failure()
