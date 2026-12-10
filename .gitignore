@@ -8,3 +8,5 @@
 
 /dist/
 arm64/.stage/
+arm64/.stage2/
+arm64/.stage3/

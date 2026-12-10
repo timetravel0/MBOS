@@ -16,6 +16,19 @@
 //! moved to a collection and exported to a file, the file is imported as a new document,
 //! which goes to the Trash (shown in the Trash view) and is put back; a search for absent
 //! words finds nothing.
+//! Every revision shows who changed it, when and from where (ADR-0022); the restore is
+//! given a reason, which Details shows and the journal keeps.
+//! A number field and a pinned link to the guide's "Collegamenti" are set with the
+//! mouse; a change made on an older revision is refused with an offer to reload.
+//! Step 4: Details lists what a change can affect (two documents, one two steps away,
+//! through a cycle) and pinned documents apart; a field change that affects others asks
+//! first.
+//! Step 5: the document as of the seconds of two earlier revisions, read-only, and a
+//! refusal before the first dated change.
+//! Step 6: a type made with the mouse, an entity refused then accepted, a link to it, a
+//! search by field, the type evolved and one entity moved to it explicitly.
+//! Step 7: a binary file imported, pinned, imported again as a new revision, exported byte
+//! for byte.
 //! Host: the journal on the image replays (the guest's own `mbos-model` code) to exactly
 //! those revisions and attributes, each by the desktop principal, after the guide.
 
@@ -43,6 +56,30 @@ const REPORT: &str = "Annual report";
 /// Made after the backup, gone once it is restored.
 const LATER: &str = "Draft after the backup";
 const REPORT_FILE: &str = "/home/annual-report.txt";
+/// Centre of the first Details row, below the window content's top.
+const DETAILS_Y: i32 = 279;
+/// The field editor under Details (centres, from the content's top-left): name, kind,
+/// value on one row; link target, Set on the next; Required, the type and Apply type on
+/// the last. The kind list opens above its box, one 30 px row per kind (`KINDS`), its
+/// last row 40 px above the box.
+const FIELD: (i32, i32) = (587, 456);
+const KIND: (i32, i32) = (707, 456);
+const VALUE: (i32, i32) = (851, 456);
+const TARGET: (i32, i32) = (640, 494);
+const SET: (i32, i32) = (793, 494);
+const REQUIRED: (i32, i32) = (541, 532);
+const TYPE: (i32, i32) = (720, 532);
+const APPLY: (i32, i32) = (872, 532);
+/// Step 6: the type, two entities of it.
+const PERSON: &str = "Person";
+/// Step 7: a quote as a binary file, its second version, and where it is exported.
+const QUOTE_FILE: &str = "/home/offerta.pdf";
+const QUOTE2_FILE: &str = "/home/revisione.pdf";
+const EXPORTED_FILE: &str = "/home/esportato.pdf";
+const MARIO: &str = "Mario Rossi";
+const ANNA: &str = "Anna Bianchi";
+/// The reason typed for the restore (ADR-0022).
+const REASON: &str = "back to the agreed agenda";
 
 /// About 200 KB of text with many-byte characters; its last line holds a unique word.
 fn report_text() -> String {
@@ -127,11 +164,15 @@ fn windows(s: &Session) -> Vec<Win> {
     v
 }
 
+/// A report's window lines may still be arriving after its header: looked up a few times.
 fn find(s: &Session, id: &str) -> Result<Win, String> {
-    windows(s)
-        .into_iter()
-        .find(|w| w.id == id)
-        .ok_or_else(|| format!("window {id} not in the list"))
+    for _ in 0..10 {
+        if let Some(w) = windows(s).into_iter().find(|w| w.id == id) {
+            return Ok(w);
+        }
+        sleep(200);
+    }
+    Err(format!("window {id} not in the list"))
 }
 
 /// Waits for a new window whose title contains `title` (not one of `known`).
@@ -479,6 +520,13 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
         r,
         &format!("objects: showing object {ID} revision 3 of 3"),
     );
+    // Revision 3 was saved by Editor B in the first boot: dated, from the editor.
+    wait(s, r, &format!("objects: provenance object {ID} revision 3: time "));
+    let line = s.find_serial(&format!("objects: provenance object {ID} revision 3: time "));
+    r.check(
+        line.as_deref().is_some_and(|l| l.contains("anomaly false source editor reason \"\"")),
+        || format!("revision 3 provenance after the reboot: {line:?}"),
+    );
     evidence(s, r, "mbos-07-after-reboot", out)?;
     // 14. Pick revision 2 in the history list (newest first: its second row) with the mouse,
     // then restore it from the keyboard (with a confirmation).
@@ -492,6 +540,9 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
             A_TEXT.len()
         ),
     );
+    // A reason for the restore (Ctrl+J focuses the Reason field), stamped on revision 4.
+    s.chord(&["ctrl", "j"])?;
+    s.type_text(REASON)?;
     s.chord(&["ctrl", "r"])?;
     sleep(800);
     evidence(s, r, "mbos-08-restore-confirm", out)?;
@@ -501,6 +552,9 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
         r,
         &format!("objects: restored object {ID} revision 2 as 4"),
     );
+    wait(s, r, &format!("anomaly false source restore reason \"{REASON}\""));
+    sleep(800);
+    evidence(s, r, "mbos-08b-provenance", out)?;
     s.chord(&["ctrl", "o"])?;
     wait(
         s,
@@ -509,7 +563,12 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     );
     sleep(1000);
     evidence(s, r, "mbos-09-restored", out)?;
+    fields(s, r, out, &ex)?;
+    impact(s, r, out, &ex)?;
+    as_of(s, r, out)?;
     organize(s, r, out, &ex.id)?;
+    types(s, r, out, &ex)?;
+    files(s, r, out, &ex)?;
     recovery(s, r, out)
 }
 
@@ -549,12 +608,12 @@ fn recovery(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
     wait(
         s,
         r,
-        &format!("objects: created object {} \"{LATER}\"", ID + 3),
+        &format!("objects: created object {} \"{LATER}\"", ID + 7),
     );
     wait(
         s,
         r,
-        &format!("editor: opened object {} \"{LATER}\"", ID + 3),
+        &format!("editor: opened object {} \"{LATER}\"", ID + 7),
     );
     sleep(800);
     s.chord(&["alt", "f4"])?;
@@ -754,13 +813,381 @@ fn details(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), 
     // Earlier identical lines (one per search keystroke) may satisfy that wait: let the
     // click land first.
     sleep(800);
-    // Details rows (30 px, from 374 px below the content's top): the field, then the
-    // first link, opened with a double-click.
-    double_click(s, c.x + c.w * 3 / 4, c.y + 374 + 45)?;
+    // Details rows (30 px, the first centred DETAILS_Y below the content's top): who
+    // changed it, the field, then the first link, opened with a double-click.
+    double_click(s, c.x + c.w * 3 / 4, DETAILS_Y + 60 + c.y)?;
     wait(s, r, "objects: followed link to object 2");
     wait(s, r, "objects: details object 2 revision 1: 0 fields, 0 links, used by 1");
     sleep(800);
     evidence(s, r, "mbos-02d-used-by", out)?;
+    Ok(())
+}
+
+/// Picks row `i` of `n` in a list that opened above the box centred at `y`.
+fn pick_above(s: &mut Session, x: i32, y: i32, i: i32, n: i32) -> Result<(), String> {
+    click(s, x, y)?;
+    sleep(1000);
+    click(s, x, y - 40 - 30 * (n - 1 - i))?;
+    sleep(500);
+    Ok(())
+}
+
+/// Picks the last entry of the dropdown centred at (x, y) with the keyboard: a long list
+/// does not fit above or below the box and is placed over it, so no fixed offset finds
+/// its last row. Down steps the closed dropdown and stops at the end.
+fn pick_last(s: &mut Session, x: i32, y: i32) -> Result<(), String> {
+    click(s, x, y)?;
+    sleep(1000);
+    s.chord(&["esc"])?;
+    sleep(300);
+    for _ in 0..24 {
+        s.chord(&["down"])?;
+    }
+    sleep(500);
+    Ok(())
+}
+
+/// Clears the text field centred at (x, y) and types `text` into it.
+fn retype(s: &mut Session, x: i32, y: i32, text: &str) -> Result<(), String> {
+    click(s, x, y)?;
+    s.chord(&["ctrl", "a"])?;
+    s.chord(&["backspace"])?;
+    s.type_text(text)
+}
+
+/// Step 3: a number field and a pinned link set with the mouse (revisions 5 and 6), then a
+/// change made on an older revision is refused and Documents offers to reload.
+fn fields(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
+    focus(s, &ex.id)?;
+    let c = ex.content;
+    let at = |(x, y): (i32, i32)| (c.x + x, c.y + y);
+    let (fx, fy) = at(FIELD);
+    let (kx, ky) = at(KIND);
+    let (vx, vy) = at(VALUE);
+    retype(s, fx, fy, "budget")?;
+    pick_above(s, kx, ky, 1, 5)?; // Number
+    retype(s, vx, vy, "12000")?;
+    let (sx, sy) = at(SET);
+    click(s, sx, sy)?;
+    wait(s, r, &format!("objects: set field budget of object {ID} as revision 5"));
+    wait(s, r, &format!("objects: details object {ID} revision 5: 1 fields, 0 links, used by 0"));
+    retype(s, fx, fy, "decisione")?;
+    pick_above(s, kx, ky, 4, 5)?; // Link (pinned)
+    // The targets: every document outside the Trash by identity (the guide, then this one).
+    let (tx, ty) = at(TARGET);
+    click(s, tx, ty)?;
+    sleep(1000);
+    evidence(s, r, "mbos-10a-link-target", out)?;
+    click(s, tx, ty - 40 - 30 * (ID as i32 - GUIDE as i32))?;
+    sleep(500);
+    click(s, sx, sy)?;
+    wait(s, r, &format!("objects: set field decisione of object {ID} as revision 6"));
+    wait(s, r, &format!("objects: details object {ID} revision 6: 1 fields, 1 links, used by 0"));
+    sleep(800);
+    evidence(s, r, "mbos-10b-fields", out)?;
+    // Revision 5 on view (history, newest first): a change made on it is stale.
+    click(s, c.x + 400, c.y + 135 + 48)?;
+    wait(s, r, &format!("objects: details object {ID} revision 5: 1 fields, 0 links, used by 0"));
+    sleep(800);
+    retype(s, fx, fy, "nota")?;
+    pick_above(s, kx, ky, 0, 5)?; // Text
+    retype(s, vx, vy, "late")?;
+    click(s, sx, sy)?;
+    wait(s, r, &format!("objects: field change on object {ID} refused: revision 5 is not the latest"));
+    sleep(800);
+    evidence(s, r, "mbos-10c-stale", out)?;
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: showing object {ID} revision 6 of 6"));
+    Ok(())
+}
+
+/// Shows the documents matching `query` (the first is selected).
+fn search(s: &mut Session, query: &str) -> Result<(), String> {
+    s.chord(&["ctrl", "f"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.chord(&["backspace"])?;
+    s.type_text(query)
+}
+
+/// Sets field `key` of the document on view to a live link to the `i`th of `n` targets.
+fn live_link(s: &mut Session, c: R, key: &str, i: i32, n: i32) -> Result<(), String> {
+    let at = |(x, y): (i32, i32)| (c.x + x, c.y + y);
+    let (fx, fy) = at(FIELD);
+    let (kx, ky) = at(KIND);
+    let (tx, ty) = at(TARGET);
+    let (sx, sy) = at(SET);
+    retype(s, fx, fy, key)?;
+    pick_above(s, kx, ky, 3, 5)?; // Link (live)
+    pick_above(s, tx, ty, i, n)?;
+    click(s, sx, sy)
+}
+
+/// Step 4: a live link from this document to "Collegamenti" (revision 7) makes it depend,
+/// two steps away, on "Primi passi", which Collegamenti links live: Details of Primi passi
+/// lists both. A live link back from Primi passi (a cycle) asks first, naming both; the
+/// impact stays two documents. "Storia e ripristino", only pinned by Collegamenti, affects
+/// nothing and lists its pinning document apart.
+fn impact(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
+    let c = ex.content;
+    // Targets: the guide (1..=9) and this document, by identity.
+    let n = ID as i32;
+    live_link(s, c, "fonte", GUIDE as i32 - 1, n)?;
+    wait(s, r, &format!("objects: set field fonte of object {ID} as revision 7"));
+    // "Creare un documento" is only in "Primi passi con Documents".
+    search(s, "Creare un documento")?;
+    wait(s, r, "objects: impact object 2: 2 affected, 0 pinned not affected");
+    sleep(800);
+    evidence(s, r, "mbos-10d-impact", out)?;
+    live_link(s, c, "ritorno", n - 1, n)?;
+    wait(s, r, "objects: confirm change to object 2: affects 2");
+    sleep(800);
+    evidence(s, r, "mbos-10e-confirm", out)?;
+    s.chord(&["ret"])?;
+    wait(s, r, "objects: set field ritorno of object 2 as revision 2");
+    wait(s, r, "objects: impact object 2: 2 affected, 0 pinned not affected");
+    sleep(800);
+    evidence(s, r, "mbos-10f-cycle", out)?;
+    search(s, "Storia e ripristino")?;
+    wait(s, r, "objects: impact object 4: 0 affected, 1 pinned not affected");
+    sleep(800);
+    evidence(s, r, "mbos-10g-pinned", out)?;
+    search(s, "meeting")?;
+    wait(s, r, &format!("objects: showing object {ID} revision 7 of 7"));
+    Ok(())
+}
+
+/// The time the service stamped on revision `rev` of `id`, as Details logged it.
+fn stamped_time(s: &Session, id: u64, rev: u64) -> Option<u64> {
+    let key = format!("objects: provenance object {id} revision {rev}: time ");
+    s.serial_lines()
+        .iter()
+        .rev()
+        .find_map(|l| l.split(key.as_str()).nth(1)?.split_whitespace().next()?.parse().ok())
+}
+
+/// "YYYY-MM-DD HH:MM:SS" (UTC) of `ns` since the epoch.
+fn utc(ns: u64) -> String {
+    let secs = ns / 1_000_000_000;
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Types `text` in "As of" (Ctrl+T) and shows it (Enter).
+fn type_as_of(s: &mut Session, text: &str) -> Result<(), String> {
+    s.chord(&["ctrl", "t"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.chord(&["backspace"])?;
+    s.type_text(text)?;
+    s.chord(&["ret"])
+}
+
+/// Step 5: the document as it was at the second of revision 5 (the number field only),
+/// then of revision 6 (with its pinned link), both read-only; a time before any dated
+/// change is refused; clearing the date goes back to now (revision 7).
+fn as_of(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
+    let (Some(t5), Some(t6)) = (stamped_time(s, ID, 5), stamped_time(s, ID, 6)) else {
+        return Err("the times of revisions 5 and 6 were not logged".into());
+    };
+    if t6 / 1_000_000_000 == t5 / 1_000_000_000 {
+        return Err("revisions 5 and 6 share a second".into());
+    }
+    type_as_of(s, &utc(t5))?;
+    wait(s, r, &format!("objects: as of object {ID}: revision 5, 1 fields, 0 links"));
+    sleep(800);
+    evidence(s, r, "mbos-10h-as-of", out)?;
+    type_as_of(s, &utc(t6))?;
+    wait(s, r, &format!("objects: as of object {ID}: revision 6, 1 fields, 1 links"));
+    sleep(800);
+    evidence(s, r, "mbos-10i-as-of-pinned", out)?;
+    type_as_of(s, "2000-01-01 00:00")?;
+    wait(s, r, &format!("objects: as of: object {ID} refused: No dated history before"));
+    type_as_of(s, "")?;
+    wait(s, r, &format!("objects: back to now on object {ID}"));
+    wait(s, r, &format!("objects: showing object {ID} revision 7 of 7"));
+    Ok(())
+}
+
+/// Not UTF-8 anywhere near the start: version `v` of a binary file, a few thousand bytes.
+fn quote(v: u8) -> Vec<u8> {
+    let mut b = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    b.extend((0..3000u32 + 500 * v as u32).map(|i| (i * 31 + v as u32 * 7) as u8 | 0x80));
+    b
+}
+
+/// Step 7 (ADR-0024): a binary file imported as a document (no viewer), pinned from the
+/// meeting notes, its second version imported as a new revision (the pin still names the
+/// first), and the latest exported byte for byte.
+fn files(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
+    let c = ex.content;
+    let at = |(x, y): (i32, i32)| (c.x + x, c.y + y);
+    let (fx, fy) = at(FIELD);
+    let (kx, ky) = at(KIND);
+    let (tx, ty) = at(TARGET);
+    let (sx, sy) = at(SET);
+    let file = ID + 6;
+    let (v1, v2) = (quote(1).len(), quote(2).len());
+    focus(s, &ex.id)?;
+    s.chord(&["ctrl", "i"])?;
+    sleep(1500);
+    s.type_text("offerta")?;
+    sleep(300);
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: imported /data{QUOTE_FILE} as object {file} (file, {v1} bytes)"));
+    wait(s, r, &format!("objects: file object {file} revision 1: {v1} bytes"));
+    sleep(800);
+    evidence(s, r, "mbos-21a-file", out)?;
+    // The meeting notes pin its first revision ("Link (pinned)"; the file is the 16th
+    // document outside the Trash); Primi passi and Collegamenti depend on them: confirmed.
+    search(s, "budget:12000")?;
+    wait(s, r, "objects: search \"budget:12000\": 1 matches");
+    retype(s, fx, fy, "preventivo")?;
+    pick_above(s, kx, ky, 4, 5)?;
+    pick_last(s, tx, ty)?; // the file, the newest document
+    click(s, sx, sy)?;
+    wait(s, r, &format!("objects: confirm change to object {ID}: affects 2"));
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: set field preventivo of object {ID} as revision 9"));
+    // The second version, imported into the same document.
+    search(s, "offerta.pdf")?;
+    wait(s, r, &format!("objects: file object {file} revision 1: {v1} bytes"));
+    s.chord(&["ctrl", "shift", "i"])?;
+    sleep(1500);
+    s.type_text("revisione")?;
+    sleep(300);
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: imported /data{QUOTE2_FILE} as revision 2 of object {file} (file, {v2} bytes)"));
+    wait(s, r, &format!("objects: file object {file} revision 2: {v2} bytes"));
+    sleep(800);
+    evidence(s, r, "mbos-21b-file-revision", out)?;
+    s.chord(&["ctrl", "e"])?;
+    sleep(1500);
+    s.chord(&["ctrl", "a"])?;
+    s.type_text("esportato.pdf")?;
+    sleep(300);
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: exported object {file} to /data{EXPORTED_FILE} ({v2} bytes)"));
+    // The pin still names the first revision.
+    search(s, "budget:12000")?;
+    wait(s, r, &format!("objects: details object {ID} revision 9: "));
+    sleep(800);
+    evidence(s, r, "mbos-21c-pinned-file", out)?;
+    Ok(())
+}
+
+/// Creates document `name` (object `id`) from Documents' name field, closes the Editor it
+/// opens and comes back to Documents with it on view.
+fn create(s: &mut Session, r: &mut Report, ex: &str, name: &str, id: u64) -> Result<(), String> {
+    focus(s, ex)?;
+    s.chord(&["ctrl", "n"])?;
+    s.chord(&["ctrl", "a"])?;
+    s.type_text(name)?;
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: created object {id} \"{name}\""));
+    wait(s, r, &format!("editor: opened object {id} "));
+    sleep(1500);
+    s.chord(&["alt", "f4"])?;
+    sleep(800);
+    focus(s, ex)
+}
+
+/// Step 6 (ADR-0023): a type "Person" with a required email, made with the mouse; an entity
+/// refused without it, then accepted; a document linked to one person; a search by field;
+/// the type evolves with an optional phone; one person moved to it explicitly.
+fn types(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
+    let c = ex.content;
+    let at = |(x, y): (i32, i32)| (c.x + x, c.y + y);
+    let (fx, fy) = at(FIELD);
+    let (kx, ky) = at(KIND);
+    let (vx, vy) = at(VALUE);
+    let (sx, sy) = at(SET);
+    let (qx, qy) = at(REQUIRED);
+    let (tx, ty) = at(TYPE);
+    let (ax, ay) = at(APPLY);
+    let (person, anna, mario) = (ID + 3, ID + 4, ID + 5);
+    create(s, r, &ex.id, PERSON, person)?;
+    retype(s, fx, fy, "email")?;
+    pick_above(s, kx, ky, 0, 5)?; // Text
+    click(s, qx, qy)?; // Required
+    click(s, ax, ay)?; // "Make this a type"
+    wait(s, r, &format!("objects: object {person} is a type at revision 2"));
+    wait(s, r, &format!("objects: type object {person} revision 2: 1 fields"));
+    sleep(800);
+    evidence(s, r, "mbos-20a-type", out)?;
+    let set_email = |s: &mut Session, value: &str| -> Result<(), String> {
+        retype(s, fx, fy, "email")?;
+        retype(s, vx, vy, value)?;
+        click(s, sx, sy)
+    };
+    // An entity without the required field: named, nothing changed.
+    create(s, r, &ex.id, ANNA, anna)?;
+    pick_above(s, tx, ty, 1, 2)?; // Type: Person
+    click(s, ax, ay)?;
+    wait(s, r, &format!("objects: type {person} revision 2 refused for object {anna}: email: required, missing"));
+    sleep(800);
+    evidence(s, r, "mbos-20b-refused", out)?;
+    s.chord(&["ret"])?;
+    set_email(s, "anna@example.org")?;
+    wait(s, r, &format!("objects: set field email of object {anna} as revision 2"));
+    pick_above(s, tx, ty, 1, 2)?;
+    click(s, ax, ay)?;
+    wait(s, r, &format!("objects: object {anna} has type {person} revision 2 as revision 3"));
+    create(s, r, &ex.id, MARIO, mario)?;
+    set_email(s, "m.rossi@example.org")?;
+    wait(s, r, &format!("objects: set field email of object {mario} as revision 2"));
+    pick_above(s, tx, ty, 1, 2)?;
+    click(s, ax, ay)?;
+    wait(s, r, &format!("objects: object {mario} has type {person} revision 2 as revision 3"));
+    wait(s, r, &format!("objects: details object {mario} revision 3: 1 fields"));
+    sleep(800);
+    evidence(s, r, "mbos-20c-entity", out)?;
+    // The meeting notes (the only document with a budget) link to Mario, live: Primi passi
+    // and Collegamenti depend on them, so Documents asks first.
+    search(s, "budget:12000")?;
+    wait(s, r, "objects: search \"budget:12000\": 1 matches");
+    // Targets: every document outside the Trash, by identity; Mario is the last (15th).
+    live_link(s, c, "contatto", mario as i32 - 1, mario as i32)?;
+    wait(s, r, &format!("objects: confirm change to object {ID}: affects 2"));
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: set field contatto of object {ID} as revision 8"));
+    search(s, "email:rossi")?;
+    wait(s, r, "objects: search \"email:rossi\": 1 matches");
+    wait(s, r, &format!("objects: 1 documents: {MARIO} (rev 3)"));
+    sleep(800);
+    evidence(s, r, "mbos-20d-find-by-field", out)?;
+    // The type evolves: an optional phone (Required off). Its row in Mario's Details (the
+    // second, after who changed it) opens it.
+    double_click(s, c.x + c.w * 3 / 4, DETAILS_Y + 30 + c.y)?;
+    wait(s, r, &format!("objects: followed link to object {person}"));
+    retype(s, fx, fy, "phone")?;
+    pick_above(s, kx, ky, 0, 5)?; // Text (the link above left "Link (live)")
+    click(s, qx, qy)?;
+    click(s, sx, sy)?;
+    wait(s, r, &format!("objects: set type field phone of object {person} as revision 3"));
+    // Mario moves to revision 3 explicitly, then gets a phone.
+    search(s, "email:rossi")?;
+    wait(s, r, &format!("objects: details object {mario} revision 3: 1 fields"));
+    pick_above(s, tx, ty, 1, 2)?;
+    click(s, ax, ay)?;
+    wait(s, r, &format!("objects: object {mario} has type {person} revision 3 as revision 4"));
+    retype(s, fx, fy, "phone")?;
+    retype(s, vx, vy, "+39 06 123")?;
+    click(s, sx, sy)?;
+    // Other documents link to Mario (3 directly or through others): the change asks first.
+    wait(s, r, &format!("objects: confirm change to object {mario}: affects 3"));
+    s.chord(&["ret"])?;
+    wait(s, r, &format!("objects: set field phone of object {mario} as revision 5"));
+    sleep(800);
+    evidence(s, r, "mbos-20e-migrated", out)?;
     Ok(())
 }
 
@@ -772,8 +1199,11 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
         .map_err(|e| format!("host read of the journal: {e:?}"))?;
     let rp = mbos_model::journal::replay(&bytes)
         .map_err(|c| format!("journal corrupt at {}", c.offset))?;
-    // The guide, 4 revisions, rename, collection, two imports, Trash and back.
-    let want_records = GUIDE_RECORDS + 10;
+    // The guide, 4 revisions, 4 field changes (3 here, 1 on the guide's Primi passi),
+    // rename, collection, two imports, Trash and back.
+    // Step 6: three documents, the type and its revision, two emails, two bindings, the
+    // link to Mario, his migration and phone.
+    let want_records = GUIDE_RECORDS + 14 + 12 + 3; // step 7: the file, its pin, its revision
     r.check(rp.torn == 0 && rp.records == want_records, || {
         format!("journal: {} records, {} torn bytes", rp.records, rp.torn)
     });
@@ -825,10 +1255,85 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
         )
     });
     let b = format!("{A_TEXT}{B_TEXT}");
-    let want: [(&str, u64); 4] = [("", 0), (A_TEXT, 0), (&b, 0), (A_TEXT, 2)];
+    let want: [(&str, u64); 9] = [("", 0), (A_TEXT, 0), (&b, 0), (A_TEXT, 2), (A_TEXT, 0), (A_TEXT, 0), (A_TEXT, 0), (A_TEXT, 0), (A_TEXT, 0)];
     r.check(o.name == RENAMED && o.revisions.len() == want.len(), || {
         format!("journal: {:?} with {} revisions", o.name, o.revisions.len())
     });
+    // ADR-0022: every revision is dated by the guest clock (QEMU's RTC: the host's), none
+    // marked as an anomaly; sources and the restore's reason as committed.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let day = 86_400 * 1_000_000_000u64;
+    let stamped: Vec<_> = o.revisions.iter().map(|v| v.stamp.clone()).collect();
+    let sources = ["desktop", "editor", "editor", "restore", "desktop", "desktop", "desktop", "desktop", "desktop"];
+    let reasons = ["", "", "", REASON, "", "", "", "", ""];
+    r.check(
+        stamped.iter().zip(sources.iter().zip(reasons)).all(|(t, (src, why))| {
+            t.as_ref().is_some_and(|t| {
+                t.time.abs_diff(now) < day && !t.anomaly && t.source == *src && t.reason == why
+            })
+        }),
+        || format!("journal: provenance {stamped:?}"),
+    );
+    r.check(
+        rp.store.objects.values().flat_map(|o| &o.revisions).all(|v| v.stamp.is_some()),
+        || "journal: an undated revision".into(),
+    );
+    {
+        use mbos_model::semantic::{Reference, Value};
+        let p = &o.latest().properties;
+        r.check(
+            p.len() == 5
+                && p.get("preventivo") == Some(&Value::Reference(Reference { id: ID + 6, revision: 1 }))
+                && p.get("contatto") == Some(&Value::Reference(Reference { id: ID + 5, revision: 0 }))
+                && p.get("budget") == Some(&Value::Integer(12000))
+                && p.get("decisione") == Some(&Value::Reference(Reference { id: GUIDE, revision: 2 }))
+                && p.get("fonte") == Some(&Value::Reference(Reference { id: GUIDE, revision: 0 })),
+            || format!("journal: fields of revision 7 {p:?}"),
+        );
+        let back = rp.store.get(2).map(|o| (o.revision(), o.latest().properties.clone()));
+        r.check(
+            back.as_ref().is_some_and(|(rev, p)| {
+                *rev == 2 && p.get("ritorno") == Some(&Value::Reference(Reference { id: ID, revision: 0 }))
+            }),
+            || format!("journal: the link back from Primi passi {back:?}"),
+        );
+        use mbos_model::schema::{Kind, Rule};
+        let person = rp.store.get(ID + 3).map(|o| (o.revision(), o.latest().schema.clone()));
+        r.check(
+            person.as_ref().is_some_and(|(rev, s)| {
+                *rev == 3
+                    && s.as_ref().is_some_and(|s| {
+                        s.len() == 2
+                            && s.get("email") == Some(&Rule { kind: Kind::Text, required: true })
+                            && s.get("phone") == Some(&Rule { kind: Kind::Text, required: false })
+                    })
+            }),
+            || format!("journal: the type Person {person:?}"),
+        );
+        let mario = rp.store.get(ID + 5).map(|o| (o.revision(), o.latest().binding, o.latest().properties.len(), o.at(3).and_then(|r| r.binding)));
+        let anna = rp.store.get(ID + 4).map(|o| (o.revision(), o.latest().binding));
+        r.check(
+            mario == Some((5, Some(Reference { id: ID + 3, revision: 3 }), 2, Some(Reference { id: ID + 3, revision: 2 })))
+                && anna == Some((3, Some(Reference { id: ID + 3, revision: 2 }))),
+            || format!("journal: the people {mario:?} {anna:?}"),
+        );
+        let f = rp.store.get(ID + 6);
+        let src = |rev: usize| f.and_then(|o| o.revisions.get(rev)).and_then(|v| v.stamp.as_ref()).map(|t| t.source.clone());
+        r.check(
+            f.is_some_and(|o| {
+                o.revision() == 2
+                    && o.at(1).and_then(|v| v.data.as_deref()) == Some(&quote(1))
+                    && o.at(2).and_then(|v| v.data.as_deref()) == Some(&quote(2))
+            }) && src(0).as_deref() == Some("import:offerta.pdf")
+                && src(1).as_deref() == Some("import:revisione.pdf"),
+            || format!("journal: the file's revisions and sources {:?} {:?}", src(0), src(1)),
+        );
+        let exported = fs.read_file(EXPORTED_FILE).ok();
+        r.check(exported.as_deref() == Some(&quote(2)[..]), || "the exported file differs from what was imported".into());
+        r.check(o.at(5).is_some_and(|v| v.properties.len() == 1), || "journal: revision 5 fields".into());
+    }
     for (i, (rev, (text, from))) in o.revisions.iter().zip(want).enumerate() {
         r.check(
             rev.text.as_str() == text && rev.restored_from == from && rev.principal == 1000,
@@ -861,6 +1366,8 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     fs.mkdir_all("/home").map_err(|e| e.to_string())?;
     fs.write_file(REPORT_FILE, report_text().as_bytes())
         .map_err(|e| e.to_string())?;
+    fs.write_file(QUOTE_FILE, &quote(1)).map_err(|e| e.to_string())?;
+    fs.write_file(QUOTE2_FILE, &quote(2)).map_err(|e| e.to_string())?;
     fs.unmount().map_err(|e| e.to_string())?;
     let mut r = Report::default();
     let mut bad = 0;
