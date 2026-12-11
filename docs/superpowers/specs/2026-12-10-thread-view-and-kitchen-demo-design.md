@@ -198,6 +198,6 @@ Fixture files are synthetic test bytes, never real documents or secrets.
 ## Builder's calls (owner may override)
 
 Depth 3, 48 boxes, 96 requests; layered layout; Thread opened from a
-Documents button "Thread" (shortcut Ctrl+T); fixture contents; message
+Documents button "Thread" (shortcut Ctrl+G; Ctrl+T is already "As of"); fixture contents; message
 wording; test names; order of work. Suggested order: ADR + `DelegateRead`
 → Thread read-only drawing → Impact and navigation → demo scenario.
