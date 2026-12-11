@@ -574,7 +574,8 @@ impl Service {
         match req {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
-            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } | Request::Note { .. }
+            Request::Delegate | Request::DelegateObject { .. } | Request::DelegateRead
+            | Request::Append { .. } | Request::Note { .. }
             | Request::AppendBytes { .. } | Request::PutBytes { .. } => Err(Error::Malformed),
             Request::ReadBytes { id, rev, offset } => {
                 if !self.may(s, id, Operation::Read) {
@@ -1001,8 +1002,19 @@ fn room(conns: &[Conn], principal: u32) -> Result<(), Error> {
     Ok(())
 }
 
-/// A new channel bound to the same principal, grant generation and access as `who`.
-fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
+/// What a delegated channel may reach, relative to its parent.
+enum Scope {
+    /// The parent's exact scope and rights (`Delegate`).
+    Same,
+    /// One object, read or read and write, never more than the parent (`DelegateObject`).
+    Object(u64, bool),
+    /// Every object the parent's principal may read, writing nothing (`DelegateRead`,
+    /// ADR-0025). Refused to an object-scoped parent: it would widen itself.
+    ReadOnly,
+}
+
+/// A new channel bound to the same principal and grant generation as `who`, reaching `scope`.
+fn delegate(svc: &Service, mut who: Who, scope: Scope, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
     let s = who.session;
     let live = svc
         .grants
@@ -1013,15 +1025,22 @@ fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut 
     }
     if svc.failed { return Err(Error::Unavailable); }
     if who.governance!=0 {return Err(Error::Denied);}
-    if let Some((id, write)) = scope {
-        if !svc.may(who,id,Operation::Read) || (write && !svc.may(who,id,Operation::Write)) {
-            return Err(Error::Denied);
+    match scope {
+        // Legacy delegation from a scoped parent retains its exact scope and rights.
+        Scope::Same => {}
+        Scope::Object(id, write) => {
+            if !svc.may(who,id,Operation::Read) || (write && !svc.may(who,id,Operation::Write)) {
+                return Err(Error::Denied);
+            }
+            if svc.store.get(id).is_none() { return Err(Error::NotFound); }
+            who.object = Some(id);
+            who.write = write;
         }
-        if svc.store.get(id).is_none() { return Err(Error::NotFound); }
-        who.object = Some(id);
-        who.write = write;
+        Scope::ReadOnly => {
+            if who.object.is_some() { return Err(Error::Denied); }
+            who.write = false;
+        }
     }
-    // Legacy delegation from a scoped parent retains its exact scope and rights.
     room(conns, s.principal)?;
     let (client, server) = Channel::create().map_err(|_| Error::Exhausted)?;
     let h = client
@@ -1093,8 +1112,9 @@ fn main() {
                 }
                 let who = conns[i].who;
                 let delegation = match Request::decode(&buf) {
-                    Ok((seq, Request::Delegate)) => Some((seq,None)),
-                    Ok((seq, Request::DelegateObject{id,write})) => Some((seq,Some((id,write)))),
+                    Ok((seq, Request::Delegate)) => Some((seq,Scope::Same)),
+                    Ok((seq, Request::DelegateObject{id,write})) => Some((seq,Scope::Object(id,write))),
+                    Ok((seq, Request::DelegateRead)) => Some((seq,Scope::ReadOnly)),
                     _ => None,
                 };
                 if let Some((seq,scope)) = delegation

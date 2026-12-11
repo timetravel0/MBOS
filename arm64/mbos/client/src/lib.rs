@@ -398,6 +398,15 @@ impl Client {
         }
     }
 
+    /// Delegate an unscoped, read-only channel for this principal (ADR-0025): it reads what
+    /// this client reads and writes nothing. Refused to an object-scoped client.
+    pub fn delegate_read(&mut self) -> core::result::Result<Handle, Failure> {
+        match self.exchange(&Request::DelegateRead)? {
+            (Reply::Session, mut hs) if hs.len() == 1 => Ok(hs.pop().unwrap()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
     fn exchange(&mut self, req: &Request) -> core::result::Result<(Reply, Vec<Handle>), Failure> {
         self.seq = self.seq.wrapping_add(1).max(1);
         let seq = self.seq;

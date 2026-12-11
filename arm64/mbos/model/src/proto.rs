@@ -92,6 +92,10 @@ pub enum Request {
     /// A new client channel for the same principal and grants, to hand to a program this
     /// client starts (the editor it opens a document in). Answered by [`Reply::Session`].
     Delegate,
+    /// A new unscoped, read-only channel for the same principal and grants (ADR-0025): a
+    /// viewer started with it can read what the caller can read and can write nothing.
+    /// Refused to an object-scoped caller. Answered by [`Reply::Session`].
+    DelegateRead,
     /// Renames, moves to a collection, trashes or puts back: answered by `Committed` with
     /// the (unchanged) current revision.
     Set {
@@ -309,6 +313,7 @@ impl Request {
             Request::Write { id, base, text } => w.u8(5).u64(*id).u64(*base).str(text),
             Request::Restore { id, base, rev } => w.u8(6).u64(*id).u64(*base).u64(*rev),
             Request::Delegate => w.u8(7),
+            Request::DelegateRead => w.u8(31),
             Request::DelegateObject { id, write } => w.u8(17).u64(*id).u8(*write as u8),
             Request::Set { id, field } => {
                 w.u8(8).u64(*id);
@@ -374,6 +379,7 @@ impl Request {
                 rev: r.u64()?,
             },
             7 => Request::Delegate,
+            31 => Request::DelegateRead,
             17 => Request::DelegateObject { id: r.u64()?, write: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
             8 => Request::Set {
                 id: r.u64()?,
@@ -868,6 +874,7 @@ mod tests {
                 rev: 1,
             },
             Request::Delegate,
+            Request::DelegateRead,
             Request::Set {
                 id: 3,
                 field: Field::Name("Renamed".into()),
@@ -884,6 +891,7 @@ mod tests {
                 query: "caffè".into(),
             },
         ];
+        assert_eq!(Request::DelegateRead.encode(1)[4], 31);
         for q in all {
             let b = q.encode(7);
             assert_eq!(Request::decode(&b), Ok((7, q.clone())));
