@@ -18,8 +18,8 @@ and tests:
 [arm64/README.md](../arm64/README.md).
 
 **Persons and sharing** ([ADR-0027](adr/0027-arm64-persons-and-object-acl.md)). The
-first time a document app is opened (Documents, Editor, People) the **Log in** window
-appears; on a disk without accounts it creates the first one, the administrator (a name of
+first time Documents or People is opened the **Log in** window appears (the Editor opened
+from the launcher edits files only until someone logs in); on a disk without accounts it creates the first one, the administrator (a name of
 1 to 32 bytes, a password of 8 to 128 bytes, typed twice). The documents already on the
 disk become that person's. The app opens once someone has logged in. **People** (launcher)
 lists the accounts, lets the administrator add a person, and changes your own password

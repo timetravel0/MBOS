@@ -828,7 +828,9 @@ impl Store {
             }
             Change::Share { id, to, .. } | Change::Unshare { id, to } => {
                 let owner = self.owner(*id).ok_or(Error::NotFound)?;
-                if owner != by || *to == owner || *to == SYSTEM || *to == 0 {
+                // Only to another person: a share to a principal without an account would
+                // also move the next account's principal (`max_principal`).
+                if owner != by || *to == owner || !acl.accounts.contains_key(to) {
                     return Err(Error::Denied);
                 }
                 !matches!(change, Change::Unshare { .. }) || acl.shares.contains_key(&(*id, *to))
@@ -851,15 +853,12 @@ impl Store {
 
     /// Whether `principal` may read (`write`: write) object `id` under the ACL; `false` for a
     /// missing object.
-    /// Types are read by everyone (a shared document's type must show); written by their
-    /// owner or an edit share like any object. Without accounts everything is allowed.
+    /// Every object alike, types included (a type keeps its text and history, and any
+    /// document can become one): share a type to let another person use it. Without
+    /// accounts everything is allowed; a missing object is allowed to no one.
     pub fn can(&self, principal: u32, id: u64, write: bool) -> bool {
-        if !self.acl.enforced() {
-            return true;
-        }
-        let Some(o) = self.get(id) else { return false };
-        let owner = o.revisions[0].principal;
-        (!write && o.latest().schema.is_some()) || self.acl.can(principal, id, owner, write)
+        self.owner(id)
+            .is_some_and(|owner| self.acl.can(principal, id, owner, write))
     }
 
     fn cost(&self, change: &Change) -> Result<usize, Error> {
@@ -946,7 +945,6 @@ impl Store {
         }
         self.acl.max_principal = self.acl.max_principal.max(principal);
         let stamp = rec.stamp;
-        let time = stamp.as_ref().map_or(0, |t| t.time);
         Ok(match rec.change {
             Change::Create { id, name, text } => {
                 let revisions = alloc::vec![Revision {
@@ -1207,12 +1205,12 @@ impl Store {
                 (id, self.get(id).map_or(0, Object::revision))
             }
             Change::Login { .. } => {
-                self.acl.failures = (0, 0);
+                self.acl.failures = 0;
                 (0, 0)
             }
             Change::Logout { .. } => (0, 0),
             Change::LoginFailed { .. } => {
-                self.acl.failures = (self.acl.failures.0.saturating_add(1), time);
+                self.acl.failures = self.acl.failures.saturating_add(1);
                 (0, 0)
             }
         })

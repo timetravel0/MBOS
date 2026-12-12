@@ -37,9 +37,9 @@ pub struct Acl {
     pub accounts: BTreeMap<u32, Account>,
     /// `(object, principal) -> edit`.
     pub shares: BTreeMap<(u64, u32), bool>,
-    /// Consecutive failed logins (any name) since the last success, and the time of the
-    /// last one: one counter, so the delay says nothing about which names exist.
-    pub failures: (u32, u64),
+    /// Consecutive failed logins (any name) since the last success: one counter, so the
+    /// delay says nothing about which names exist.
+    pub failures: u32,
     /// The highest principal any record carried or named.
     pub max_principal: u32,
 }
@@ -79,7 +79,7 @@ impl Acl {
         if self.accounts.is_empty() {
             FIRST_PRINCIPAL
         } else {
-            self.max_principal.max(FIRST_PRINCIPAL) + 1
+            self.max_principal.max(FIRST_PRINCIPAL).saturating_add(1)
         }
     }
 
@@ -96,15 +96,16 @@ impl Acl {
             .is_some_and(|edit| !write || *edit)
     }
 
-    /// Nanoseconds to wait before the next login is checked.
-    pub fn login_delay(&self, now: u64) -> u64 {
-        let (n, last) = self.failures;
+    /// How long (ns) the next login waits after the last failure. The service times it on
+    /// its own monotonic clock from that failure (or from its start, after a restart): wall
+    /// clock times are not used, so no clock, or one that jumps, cannot lock anyone out.
+    pub fn login_delay(&self) -> u64 {
+        let n = self.failures;
         if n < FREE_FAILURES {
             return 0;
         }
         let steps = (n - FREE_FAILURES).min(5);
-        let delay = (DELAY_NS << steps).min(MAX_DELAY_NS);
-        (last.saturating_add(delay)).saturating_sub(now)
+        (DELAY_NS << steps).min(MAX_DELAY_NS)
     }
 
     pub fn enabled_admins(&self) -> usize {
@@ -335,19 +336,20 @@ mod tests {
         }
         s.apply(at(3, Change::LoginFailed { principal: 0 }))
             .unwrap();
-        assert_eq!(s.acl.login_delay(10), 0);
+        assert_eq!(s.acl.login_delay(), 0);
+        // The length only: the service times it on its own monotonic clock, so a missing
+        // or backward wall clock cannot lock anyone out (journal times are not used).
         s.apply(failed(100)).unwrap();
-        assert_eq!(s.acl.login_delay(100), DELAY_NS);
-        assert_eq!(s.acl.login_delay(100 + DELAY_NS), 0);
+        assert_eq!(s.acl.login_delay(), DELAY_NS);
         s.apply(failed(200)).unwrap();
-        assert_eq!(s.acl.login_delay(200), 2 * DELAY_NS);
+        assert_eq!(s.acl.login_delay(), 2 * DELAY_NS);
         for i in 0..20 {
             s.apply(failed(300 + i)).unwrap();
         }
-        assert_eq!(s.acl.login_delay(319), MAX_DELAY_NS);
+        assert_eq!(s.acl.login_delay(), MAX_DELAY_NS);
         s.apply(at(320, Change::Login { principal: LAURA }))
             .unwrap();
-        assert_eq!(s.acl.login_delay(320), 0);
+        assert_eq!(s.acl.login_delay(), 0);
         let mut by_laura = at(321, Change::Login { principal: LAURA });
         by_laura.principal = LAURA;
         assert_eq!(
@@ -418,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn types_readable_by_all_missing_objects_by_none() {
+    fn types_follow_the_acl_missing_objects_allowed_to_none() {
         let (mut s, _, _, _) = two_persons();
         let ty = create(&mut s, ADMIN, "Person");
         s.apply(rec(
@@ -436,7 +438,29 @@ mod tests {
             },
         ))
         .unwrap();
-        assert!(s.can(LAURA, ty, false) && !s.can(LAURA, ty, true));
+        // A type is an object like any other: its text and history stay its owner's.
+        assert!(!s.can(LAURA, ty, false) && !s.can(LAURA, ty, true));
         assert!(!s.can(ADMIN, 999, false) && !s.can(ADMIN, 999, true));
+    }
+
+    #[test]
+    fn shares_only_to_accounts() {
+        let (mut s, _, _, _) = two_persons();
+        let id = create(&mut s, LAURA, "Diario");
+        for to in [u32::MAX, 5000] {
+            assert_eq!(
+                s.apply(rec(
+                    LAURA,
+                    Change::Share {
+                        id,
+                        to,
+                        edit: false
+                    }
+                )),
+                Err(Error::Denied),
+                "a share names a person"
+            );
+        }
+        assert_eq!(s.acl.next_principal(), LAURA + 1);
     }
 }

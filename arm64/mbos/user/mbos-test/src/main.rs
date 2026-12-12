@@ -2093,6 +2093,78 @@ fn persons(t: &mut T, ctl: &Control) {
         refused(&a.share(y, ANNA, false)),
         "the administrator cannot share Bruno's document to itself",
     );
+    // Every other path to Bruno's private document is refused to Anna too.
+    for (what, req) in [
+        ("history", Request::History { id: y }),
+        (
+            "as of",
+            Request::AsOf {
+                id: y,
+                time: u64::MAX,
+            },
+        ),
+        (
+            "bytes",
+            Request::ReadBytes {
+                id: y,
+                rev: 1,
+                offset: 0,
+            },
+        ),
+        ("schema", Request::ReadSchema { id: y, rev: 0 }),
+        ("properties", Request::ReadProperties { id: y, rev: 0 }),
+        (
+            "preview",
+            Request::PreviewText {
+                id: y,
+                base: 1,
+                text: "x".into(),
+            },
+        ),
+        (
+            "restore",
+            Request::Restore {
+                id: y,
+                base: 1,
+                rev: 1,
+            },
+        ),
+        (
+            "rename",
+            Request::Set {
+                id: y,
+                field: Field::Name("mine".into()),
+            },
+        ),
+        (
+            "trash",
+            Request::Set {
+                id: y,
+                field: Field::Trashed(true),
+            },
+        ),
+        (
+            "object channel",
+            Request::DelegateObject {
+                id: y,
+                write: false,
+            },
+        ),
+    ] {
+        t.check(
+            denied(&a.call(&req)),
+            &format!("another person's document: {what} refused"),
+        );
+    }
+    t.check(
+        a.impact(y).is_err(),
+        "another person's document: impact refused",
+    );
+    t.check(
+        a.share(y, 5000, false).is_err()
+            && b.share(y, 5000, false) == Err(Failure::Service(E::Denied)),
+        "a share names a person with an account",
+    );
     // Shares.
     t.check(refused(&a.share(x, ANNA, false)), "no share to the owner");
     t.check(
@@ -2176,6 +2248,60 @@ fn persons(t: &mut T, ctl: &Control) {
         }),
         "the link Bruno could not see is kept",
     );
+    t.check(
+        refused(&b.write_properties(
+            z,
+            3,
+            alloc::collections::BTreeMap::from([(
+                "mine".into(),
+                Value::Reference(Reference { id: x, revision: 0 }),
+            )]),
+        )),
+        "a kept hidden link cannot be named again under another key",
+    );
+    // A type is private like any document; turning a shared document into one hides nothing
+    // less (C1 of the independent review).
+    let schema = mbos_client::model::schema::Schema::from([(
+        "email".into(),
+        mbos_client::model::schema::Rule {
+            kind: mbos_client::model::schema::Kind::Text,
+            required: false,
+        },
+    )]);
+    let Ok((ty, _)) = a.create("Anna type", "") else {
+        t.check(false, "Anna creates a type");
+        return;
+    };
+    t.check(
+        a.define_schema(ty, 1, schema.clone()).is_ok(),
+        "Anna defines a type",
+    );
+    t.check(
+        denied(&b.call(&Request::ReadSchema { id: ty, rev: 0 })) && refused(&b.read(ty, 0)),
+        "another person's type is not readable",
+    );
+    let Ok((diary, _)) = a.create("Diario", "secret diary") else {
+        t.check(false, "Anna creates a diary");
+        return;
+    };
+    t.check(
+        a.share(diary, BRUNO, true).is_ok(),
+        "Anna lets Bruno edit the diary",
+    );
+    t.check(
+        b.define_schema(diary, 1, schema).is_ok(),
+        "Bruno turns the shared diary into a type",
+    );
+    let carla = a.add_account("Carla", "carla-password");
+    t.check(carla == Ok(BRUNO + 1), "the administrator adds Carla");
+    let mut c = Client::from_handle(ctl.bind(BRUNO + 1, true).unwrap());
+    t.check(
+        refused(&c.read(diary, 1))
+            && denied(&c.call(&Request::History { id: diary }))
+            && denied(&c.call(&Request::ReadSchema { id: diary, rev: 0 })),
+        "the diary, now a type, stays hidden from Carla",
+    );
+    drop(c);
     // Governance channels are subject to the persons' permissions.
     let mut g = Client::from_handle(ctl.bind_governance(BRUNO, false).unwrap());
     t.check(
@@ -2234,6 +2360,13 @@ fn persons(t: &mut T, ctl: &Control) {
             && notice(&notices).is_none(),
         "after 5 failures even the right password waits",
     );
+    // Log out: recorded, and every channel of the person stops working.
+    t.check(ctl.logout(BRUNO).is_ok(), "Bruno is logged out");
+    vibe_rt::time::sleep(Duration::from_millis(200));
+    t.check(
+        b.who_am_i().is_err(),
+        "Bruno's channel is revoked at log out",
+    );
 }
 
 /// After a reboot on the persons disk: accounts, shares, privacy and the login delay.
@@ -2241,7 +2374,7 @@ fn persons_again(t: &mut T, ctl: &Control) {
     let mut a = Client::from_handle(ctl.bind(ANNA, true).unwrap());
     let mut b = Client::from_handle(ctl.bind(BRUNO, true).unwrap());
     t.check(
-        a.accounts().is_ok_and(|v| v.len() == 2),
+        a.accounts().is_ok_and(|v| v.len() == 3),
         "accounts after reboot",
     );
     let x = find(&mut a, "Anna private").map(|e| e.0);

@@ -152,6 +152,10 @@ struct Service {
     grants: BTreeMap<u32, Grants>,
     /// `(source, reason)` stamped on the records the request being handled commits.
     why: (alloc::string::String, alloc::string::String),
+    /// No login is checked before this monotonic time (ns; ADR-0027): set from the last
+    /// failure, or from the start when the journal holds a run of failures. Wall clock
+    /// times are never used, so a missing or jumping clock cannot lock anyone out.
+    login_after: u64,
 }
 
 impl Service {
@@ -168,6 +172,7 @@ impl Service {
             stop: false,
             grants: BTreeMap::new(),
             why: ("system".into(), alloc::string::String::new()),
+            login_after: 0,
         };
         let mut bytes = Vec::new();
         if let Err(e) = s.file.read_to_end(&mut bytes) {
@@ -200,6 +205,8 @@ impl Service {
                     hex8(&r.head)
                 );
                 (s.store, s.head, s.end, s.failed) = (r.store, r.head, r.valid, false);
+                // A restart does not shorten the wait: it starts again from now.
+                s.login_after = monotonic() + s.store.acl.login_delay();
                 if r.records == 0 {
                     s.add_guide();
                 }
@@ -462,22 +469,22 @@ impl Service {
         !self.store.can(who.session.principal, id, false)
     }
 
-    /// `properties` with the current links of `id` that `who` cannot see and does not name
-    /// (C3: an edit keeps what it could not see), and the targets kept.
-    fn keep_hidden(&self, who: Who, id: u64, mut properties: Properties) -> (Properties, Vec<u64>) {
-        let mut kept = Vec::new();
-        if let Some(o) = self.store.get(id) {
-            for (key, v) in &o.latest().properties {
-                if let Value::Reference(r) = v
-                    && self.private(who, r.id)
-                    && !properties.contains_key(key)
-                {
-                    properties.insert(key.clone(), v.clone());
-                    kept.push(r.id);
-                }
-            }
-        }
-        (properties, kept)
+    /// The current links of `id` that `who` cannot see and `given` does not name (C3: an
+    /// edit keeps what it could not see). They are added to the edit after it is validated
+    /// as given, exactly as they are: validation never treats a hidden target as visible.
+    fn hidden_links(&self, who: Who, id: u64, given: &Properties) -> Properties {
+        let Some(o) = self.store.get(id) else {
+            return Properties::new();
+        };
+        o.latest()
+            .properties
+            .iter()
+            .filter(|(key, v)| {
+                matches!(v, Value::Reference(r) if self.private(who, r.id))
+                    && !given.contains_key(*key)
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     /// The grant `next_revision` checks writes against (empty when not granted).
@@ -879,7 +886,11 @@ impl Service {
                     p.who.session.principal,
                     &p.rec,
                     |id| self.may(p.who, id, Operation::Read),
-                    |id| self.may(p.who, id, Operation::Read),
+                    // As when proposed: the proposer must still be allowed to write it.
+                    |id| {
+                        self.may(p.who, id, Operation::Read)
+                            && self.store.can(p.who.session.principal, id, true)
+                    },
                 )?;
                 let Change::Revise { id, base, text, .. } = p.rec.change else {
                     return Err(Error::Malformed);
@@ -941,8 +952,8 @@ impl Service {
                 if s.object.is_some() || !self.may(s, id, Operation::Write) {
                     return Err(Error::Denied);
                 }
-                let (properties, kept) = self.keep_hidden(s, id, properties);
-                let rec = Record {
+                let hidden = self.hidden_links(s, id, &properties);
+                let mut rec = Record {
                     stamp: None,
                     principal: s.session.principal,
                     change: Change::Properties {
@@ -953,23 +964,26 @@ impl Service {
                 };
                 // The preventive checks (endpoint visibility, schema validation) without the
                 // impact, which the client asks for itself (`Impact`) and which may be too
-                // large to list. This is not an independently approved commit. Links kept
-                // unseen were already there: they count as visible.
+                // large to list. This is not an independently approved commit.
                 mbos_model::preview::validate(
                     &self.store,
                     s.session.generation,
                     s.session.principal,
                     &rec,
-                    |t| self.may(s, t, Operation::Read) || kept.contains(&t),
+                    |t| self.may(s, t, Operation::Read),
                     |t| self.may(s, t, Operation::Write),
                 )?;
+                keep(&mut rec.change, hidden);
                 let (id, rev) = self.commit(rec)?;
                 Ok(Reply::Committed { id, rev })
             }
             // Types (ADR-0023): like `WriteProperties`, broad writers only, checked first.
-            Request::DefineSchema { id, base, schema } => {
-                self.typed(s, id, Change::DefineSchema { id, base, schema }, &[])
-            }
+            Request::DefineSchema { id, base, schema } => self.typed(
+                s,
+                id,
+                Change::DefineSchema { id, base, schema },
+                Properties::new(),
+            ),
             Request::BindSchema {
                 id,
                 base,
@@ -979,7 +993,7 @@ impl Service {
                 if !self.may(s, binding.id, Operation::Read) {
                     return Err(Error::Denied);
                 }
-                let (properties, kept) = self.keep_hidden(s, id, properties);
+                let hidden = self.hidden_links(s, id, &properties);
                 self.typed(
                     s,
                     id,
@@ -989,7 +1003,7 @@ impl Service {
                         binding,
                         properties,
                     },
-                    &kept,
+                    hidden,
                 )
             }
             Request::ReadSchema { id, rev } => {
@@ -1401,11 +1415,17 @@ impl Service {
 
     /// Commits a type change on `id` from a broad writer channel, after the same checks as
     /// `WriteProperties`.
-    fn typed(&mut self, s: Who, id: u64, change: Change, kept: &[u64]) -> Result<Reply, Error> {
+    fn typed(
+        &mut self,
+        s: Who,
+        id: u64,
+        change: Change,
+        hidden: Properties,
+    ) -> Result<Reply, Error> {
         if s.object.is_some() || !self.may(s, id, Operation::Write) {
             return Err(Error::Denied);
         }
-        let rec = Record {
+        let mut rec = Record {
             stamp: None,
             principal: s.session.principal,
             change,
@@ -1415,9 +1435,10 @@ impl Service {
             s.session.generation,
             s.session.principal,
             &rec,
-            |t| self.may(s, t, Operation::Read) || kept.contains(&t),
+            |t| self.may(s, t, Operation::Read),
             |t| self.may(s, t, Operation::Write),
         )?;
+        keep(&mut rec.change, hidden);
         let (id, rev) = self.commit(rec)?;
         Ok(Reply::Committed { id, rev })
     }
@@ -1494,8 +1515,7 @@ impl Service {
                 }
             }
             LoginRequest::Login { name, password } => {
-                let now = vibe_rt::time::wall_clock_ns().unwrap_or(0);
-                let wait = self.store.acl.login_delay(now);
+                let wait = self.login_after.saturating_sub(monotonic());
                 if wait > 0 {
                     return (refused(wait), None);
                 }
@@ -1521,7 +1541,9 @@ impl Service {
                             principal: SYSTEM,
                             change: Change::LoginFailed { principal },
                         });
-                        (refused(self.store.acl.login_delay(now)), None)
+                        let delay = self.store.acl.login_delay();
+                        self.login_after = monotonic() + delay;
+                        (refused(delay), None)
                     }
                 }
             }
@@ -1700,6 +1722,18 @@ impl Service {
                 println!("modeld: principal {} revoked", principal);
             }
         }
+    }
+}
+
+/// Nanoseconds since boot (never goes back).
+fn monotonic() -> u64 {
+    vibe_rt::time::Instant::now().as_nanos()
+}
+
+/// Adds the hidden links an edit keeps (`Service::hidden_links`) to its properties.
+fn keep(change: &mut Change, hidden: Properties) {
+    if let Change::Properties { properties, .. } | Change::BindSchema { properties, .. } = change {
+        properties.extend(hidden);
     }
 }
 

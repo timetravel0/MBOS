@@ -26,13 +26,16 @@ documents (D2), and everything kept in the journal and checked by modeld (D3).
    `Store::can(principal, id, write)` decides on top of the existing channel checks in
    `may()`: the owner (the principal of revision 1) reads and writes; an object shared to
    a person is readable, and writable with an edit share; SYSTEM's objects (the guide) are
-   readable by everyone and writable by administrators; types (objects with a schema) are
-   readable by everyone; a missing object is allowed to no one, except the id the next
-   Create takes. Administrators have no other read right (D2).
+   readable by everyone and writable by administrators; types are objects like any other
+   (a type keeps its text and history, and any document can become one: share a type for
+   another person to use it); a missing object is allowed to no one, except the id the next
+   Create takes. Administrators have no other read right (D2). A share names a person with
+   an account.
 3. **Hidden links.** A link to an object the reader cannot see is left out of
    `ReadProperties` and `AsOf` replies; trace, impact, search and listings already filter by
-   `may()`. An edit (`WriteProperties`, `BindSchema`) keeps the hidden links it did not name
-   (C3); validation counts those kept targets as visible.
+   `may()`. An edit (`WriteProperties`, `BindSchema`) is validated as sent; the hidden links
+   it did not name are then added back unchanged (C3), so validation never treats a hidden
+   target as visible.
 4. **Whole-journal operations.** `Backup` and `RestoreBackup` are refused while more than
    one account exists (they would hand every person's documents over, C1); `Usage` is for
    administrators once accounts exist (C2).
@@ -43,12 +46,16 @@ documents (D2), and everything kept in the journal and checked by modeld (D3).
    channel carries only `LoginRequest`s (`State`, `Login`, `FirstAccount`). A successful
    login records `Login` and writes a `SessionNotice` (principal, name, administrator) to
    the notice channel; the compositor then binds `model` apps to that principal
-   (`apps.conf` caps `login`: the Log out entry; a `model` app launched with no session
-   starts the login window first). `Control::Logout` records `Logout` and revokes the
+   (`apps.conf` caps `login`: the Log out entry; `session`: Documents and People, which
+   launched with no session start the login window first and follow the login; other
+   `model` apps, the Editor, start without a model channel). The compositor takes one
+   notice per login window and forgets a window that closes. `Control::Logout` records `Logout` and revokes the
    principal. Wrong password and unknown name are answered alike, with the same hashing
    work; after 5 failures in a row (any name, one counter) each attempt waits 30 s, doubling
    to 15 min; the counter is journaled (`LoginFailed`, principal 0 for an unknown name) and
-   survives restarts (C7).
+   survives restarts (C7). The wait is timed on modeld's monotonic clock from the last
+   failure, or from its start after a restart; wall clock times are never used, so a missing
+   or jumping clock cannot lock anyone out.
 7. **Hashing.** PBKDF2-HMAC-SHA256, 60 000 iterations, 16-byte salt from the kernel CSPRNG
    (`vibe_rt::random`), constant-time compare, on `vibe_crypto`'s HMAC (Ruling R1: vibeOS has
    no third-party crates, so no Argon2id; an attacker with the disk image reads every

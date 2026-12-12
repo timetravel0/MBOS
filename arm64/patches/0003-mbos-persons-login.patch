@@ -20,51 +20,58 @@ index a9eb1f5..e150c8d 100644
  name = "mbos-client"
  version = "0.1.0"
 diff --git a/assets/etc/apps.conf b/assets/etc/apps.conf
-index 094d6c5..a65a2b3 100644
+index 094d6c5..9804155 100644
 --- a/assets/etc/apps.conf
 +++ b/assets/etc/apps.conf
-@@ -10,7 +10,9 @@
+@@ -10,8 +10,11 @@
  # into the program it runs and nothing else gets); model = may read and write MBOS model
  # documents as the desktop user (a client channel to the model service, bound by the
  # compositor; MBOS patch); backup = with model, may also back up all documents and restore
 -# a backup (MBOS patch).
+-Documents, file-text, /bin/objects, model backup
 +# a backup (MBOS patch); login = ends the person's session, then starts the command with a
-+# login channel to the model service (MBOS patch, ADR-0027); a model app launched while no
-+# one is logged in starts the first such entry, then the app once someone has logged in.
- Documents, file-text, /bin/objects, model backup
++# login channel to the model service (MBOS patch, ADR-0027); session = with model, needs a
++# logged-in person: launched while no one is logged in, it starts the first login entry,
++# then the app once someone has logged in (other model apps start without the model).
++Documents, file-text, /bin/objects, model backup session
  About MBOS, info, /bin/about
  Widgets, grid, /bin/widgets
-@@ -21,3 +23,5 @@ Editor, edit, /bin/editor, model
+ Terminal, terminal, /bin/terminal
+@@ -21,3 +24,5 @@ Editor, edit, /bin/editor, model
  Calculator, calculator, /bin/calc
  System Monitor, cpu, /bin/monitor, process
  Settings, settings, /bin/settings, network services
-+People, user, /bin/login people, model
++People, user, /bin/login people, model session
 +Log out, lock, /bin/login, login
 diff --git a/libs/wm/src/apps.rs b/libs/wm/src/apps.rs
-index 6cc37e0..89682e1 100644
+index 6cc37e0..47bf680 100644
 --- a/libs/wm/src/apps.rs
 +++ b/libs/wm/src/apps.rs
-@@ -36,6 +36,11 @@ pub mod caps {
+@@ -36,6 +36,14 @@ pub mod caps {
      /// `backup` (MBOS patch, with `model`): the model channel may also back up the whole
      /// journal and restore a backup (`mbos_client::Control::bind_backup`).
      pub const BACKUP: u32 = 32;
 +    /// `login` (MBOS patch, ADR-0027): launching the entry ends the person's session (their
 +    /// windows close, their model channels are revoked) and starts the command with a login
 +    /// channel; the compositor tells the next session from the model service's notice. A
-+    /// `model` app launched with no session starts this entry first.
++    /// `session` app launched with no session starts this entry first.
 +    pub const LOGIN: u32 = 64;
++    /// `session` (MBOS patch, with `model`): the app needs a logged-in person; launched with
++    /// no session, the compositor starts the `login` entry first and the app after it.
++    pub const SESSION: u32 = 128;
  
      /// The flag of a capability name.
      pub fn from_name(name: &str) -> Option<u32> {
-@@ -46,6 +51,7 @@ pub mod caps {
+@@ -46,6 +54,8 @@ pub mod caps {
              "secrets" => Some(SECRETS),
              "model" => Some(MODEL),
              "backup" => Some(BACKUP),
 +            "login" => Some(LOGIN),
++            "session" => Some(SESSION),
              _ => None,
          }
      }
-@@ -182,7 +188,7 @@ mod tests {
+@@ -182,7 +192,7 @@ mod tests {
      }
  
      #[test]
@@ -73,13 +80,15 @@ index 6cc37e0..89682e1 100644
          let a = parse(include_str!("../../../assets/etc/apps.conf"));
          let with: Vec<(&str, u32)> = a
              .grants
-@@ -194,11 +200,19 @@ mod tests {
+@@ -193,12 +203,20 @@ mod tests {
+         assert_eq!(
              with,
              [
-                 ("/bin/objects", caps::MODEL | caps::BACKUP),
+-                ("/bin/objects", caps::MODEL | caps::BACKUP),
 -                ("/bin/editor", caps::MODEL)
++                ("/bin/objects", caps::MODEL | caps::BACKUP | caps::SESSION),
 +                ("/bin/editor", caps::MODEL),
-+                ("/bin/login people", caps::MODEL)
++                ("/bin/login people", caps::MODEL | caps::SESSION)
              ]
          );
          assert_eq!(caps::from_name("model"), Some(caps::MODEL));
@@ -95,7 +104,7 @@ index 6cc37e0..89682e1 100644
  
      #[test]
 diff --git a/user/compositor/src/main.rs b/user/compositor/src/main.rs
-index 221daef..cf5b2e9 100644
+index 221daef..2e24c67 100644
 --- a/user/compositor/src/main.rs
 +++ b/user/compositor/src/main.rs
 @@ -40,6 +40,7 @@ use alloc::vec::Vec;
@@ -144,23 +153,28 @@ index 221daef..cf5b2e9 100644
          self.items.push(wait_item(&self.display, ds));
 +        // MBOS patch: the login notices (without a channel, an item that never fires).
 +        self.items.push(match &self.notices {
-+            Some(n) => wait_item(n, signals::READABLE),
++            Some(n) => wait_item(n, signals::READABLE | signals::PEER_CLOSED),
 +            None => wait_item(&self.timer, 0),
 +        });
          for c in &self.clients {
              let mut s = signals::PEER_CLOSED;
              if c.readable() {
-@@ -555,6 +570,9 @@ impl Compositor {
+@@ -555,6 +570,14 @@ impl Compositor {
                  self.decoder.last_key_ns = 0;
              }
          }
-+        if self.items[4].observed & signals::READABLE != 0 {
++        let notice = self.items[4].observed;
++        if notice & signals::READABLE != 0 {
 +            self.session_notice();
++        } else if notice & signals::PEER_CLOSED != 0 {
++            // The login window closed, or the service restarted: the next model app (or
++            // Log out) opens a new one.
++            self.notices = None;
 +        }
          for k in 0..self.clients.len() {
              let obs = self.items.get(FIXED_ITEMS + k).map_or(0, |i| i.observed);
              if obs & signals::WRITABLE != 0 {
-@@ -712,8 +730,33 @@ impl Compositor {
+@@ -712,8 +735,33 @@ impl Compositor {
                      }
                  }
                  HostAction::Launch { command } => {
@@ -174,7 +188,7 @@ index 221daef..cf5b2e9 100644
 +                    if caps & options::caps::LOGIN != 0 {
 +                        self.relogin(&command);
 +                        self.reap(now);
-+                    } else if caps & options::caps::MODEL != 0
++                    } else if caps & options::caps::SESSION != 0
 +                        && self.person.is_none()
 +                        && self.model.is_some()
 +                    {
@@ -196,7 +210,7 @@ index 221daef..cf5b2e9 100644
                  }
                  HostAction::SettingChanged { setting } => {
                      if matches!(setting, vibe_proto::Setting::Scale(_)) {
-@@ -962,11 +1005,12 @@ impl Compositor {
+@@ -962,11 +1010,12 @@ impl Compositor {
              out.push(h);
          }
          if g.caps & options::caps::MODEL != 0
@@ -211,7 +225,7 @@ index 221daef..cf5b2e9 100644
                  }
              })
          {
-@@ -984,6 +1028,52 @@ impl Compositor {
+@@ -984,6 +1033,60 @@ impl Compositor {
      }
  }
  
@@ -247,7 +261,15 @@ index 221daef..cf5b2e9 100644
 +            Ok(()) => {
 +                if let Ok(s) = mbos_client::model::proto::SessionNotice::decode(&buf) {
 +                    println!("compositor: session of {} ({})", s.principal, s.name);
-+                    self.person = Some(s.principal);
++                    // One session per login window: a second notice would replace this
++                    // person without ending their session.
++                    self.notices = None;
++                    if let Some(p) = self.person.replace(s.principal)
++                        && p != s.principal
++                        && let Some(m) = &self.model
++                    {
++                        let _ = m.logout(p);
++                    }
 +                    if let Some(command) = self.after_login.take() {
 +                        let hs = self.grant(&command);
 +                        launch(&command, hs);

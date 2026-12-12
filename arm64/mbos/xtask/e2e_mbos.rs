@@ -399,6 +399,17 @@ fn sign_in_as(
 /// Persons on their own disk (ADR-0027): the administrator adds Bruno in People and makes
 /// a document; after Log out, Bruno logs in and does not find it.
 fn persons(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
+    // Documents with no one logged in opens the login window; closed, the next try opens
+    // another (the compositor notices it went away).
+    for _ in 0..2 {
+        let mark = s.position();
+        launch(s, "docu")?;
+        wait(s, r, "compositor: launched /bin/login");
+        new_window(s, "Log in", &[])?;
+        s.chord(&["alt", "f4"])?;
+        sleep(1500);
+        s.rewind(mark);
+    }
     sign_in(s, true)?;
     launch(s, "peop")?;
     wait(s, r, "login: people window for Tester");
