@@ -1,8 +1,12 @@
 //! Query-time graph derived from the authoritative store. No persisted index.
 //! Only readable vertices participate: hidden vertices cannot leak via paths,
 //! counts, distance, or dependency names. Policy must come from the service.
+use crate::{
+    Error,
+    semantic::{Reference, Value},
+    store::Store,
+};
 use alloc::{collections::BTreeSet, vec::Vec};
-use crate::{Error, semantic::{Reference, Value}, store::Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Impact {
@@ -27,17 +31,27 @@ pub const MAX_IMPACT_WORK: usize = 4 << 20;
 /// objects (no reverse index of the whole graph), and the work at most
 /// [`MAX_IMPACT_WORK`] reference checks; either limit gives `Exhausted`, never a partial
 /// answer.
-pub fn impact(store: &Store, target: u64, readable: impl Fn(u64) -> bool)
-    -> Result<Vec<Impact>, Error>
-{
+pub fn impact(
+    store: &Store,
+    target: u64,
+    readable: impl Fn(u64) -> bool,
+) -> Result<Vec<Impact>, Error> {
     impact_within(store, target, readable, MAX_IMPACT, MAX_IMPACT_WORK)
 }
 
-fn impact_within(store: &Store, target: u64, readable: impl Fn(u64) -> bool, limit: usize, budget: usize)
-    -> Result<Vec<Impact>, Error>
-{
-    if !readable(target) { return Err(Error::Denied); }
-    if store.get(target).is_none() { return Err(Error::NotFound); }
+fn impact_within(
+    store: &Store,
+    target: u64,
+    readable: impl Fn(u64) -> bool,
+    limit: usize,
+    budget: usize,
+) -> Result<Vec<Impact>, Error> {
+    if !readable(target) {
+        return Err(Error::Denied);
+    }
+    if store.get(target).is_none() {
+        return Err(Error::NotFound);
+    }
     let mut seen = BTreeSet::from([target]);
     let mut frontier = BTreeSet::from([target]);
     let mut result = Vec::new();
@@ -47,10 +61,14 @@ fn impact_within(store: &Store, target: u64, readable: impl Fn(u64) -> bool, lim
         distance += 1;
         let mut next = BTreeSet::new();
         for (&id, object) in &store.objects {
-            if seen.contains(&id) || !readable(id) { continue; }
+            if seen.contains(&id) || !readable(id) {
+                continue;
+            }
             for value in object.latest().properties.values() {
                 work += 1;
-                if work > budget { return Err(Error::Exhausted); }
+                if work > budget {
+                    return Err(Error::Exhausted);
+                }
                 if let Value::Reference(r) = value
                     && r.revision == 0
                     && frontier.contains(&r.id)
@@ -62,7 +80,9 @@ fn impact_within(store: &Store, target: u64, readable: impl Fn(u64) -> bool, lim
             }
         }
         for &id in &next {
-            if result.len() == limit { return Err(Error::Exhausted); }
+            if result.len() == limit {
+                return Err(Error::Exhausted);
+            }
             seen.insert(id);
             result.push(Impact { id, distance });
         }
@@ -75,45 +95,81 @@ fn impact_within(store: &Store, target: u64, readable: impl Fn(u64) -> bool, lim
 /// before returning the resolved target. An unreadable target is indistinguishable
 /// from other denied targets, even if the reference is pinned.
 pub fn resolve_property<'a>(
-    store: &'a Store, source: Reference, key: &str, readable: impl Fn(u64) -> bool,
+    store: &'a Store,
+    source: Reference,
+    key: &str,
+    readable: impl Fn(u64) -> bool,
 ) -> Result<(u64, &'a crate::store::Revision), Error> {
-    if !readable(source.id) { return Err(Error::Denied); }
+    if !readable(source.id) {
+        return Err(Error::Denied);
+    }
     let (_, rev) = crate::semantic::resolve(store, source)?;
     let Value::Reference(target) = rev.properties.get(key).ok_or(Error::NotFound)? else {
         return Err(Error::Malformed);
     };
-    if !readable(target.id) { return Err(Error::Denied); }
+    if !readable(target.id) {
+        return Err(Error::Denied);
+    }
     crate::semantic::resolve(store, *target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{journal, semantic::Properties, store::{Change, Record}};
-    fn rec(change: Change) -> Record { Record { stamp: None,  principal: 2, change } }
-    fn edge(id: u64, base: u64, targets: &[(u64,u64)]) -> Record {
-        let properties: Properties = targets.iter().enumerate().map(|(i, &(id, revision))|
-            (alloc::format!("ref{i}"), Value::Reference(Reference { id, revision }))
-        ).collect();
-        rec(Change::Properties { id, base, properties })
+    use crate::{
+        journal,
+        semantic::Properties,
+        store::{Change, Record},
+    };
+    fn rec(change: Change) -> Record {
+        Record {
+            stamp: None,
+            principal: 2,
+            change,
+        }
+    }
+    fn edge(id: u64, base: u64, targets: &[(u64, u64)]) -> Record {
+        let properties: Properties = targets
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, revision))| {
+                (
+                    alloc::format!("ref{i}"),
+                    Value::Reference(Reference { id, revision }),
+                )
+            })
+            .collect();
+        rec(Change::Properties {
+            id,
+            base,
+            properties,
+        })
     }
     fn fixture() -> (Store, Vec<u8>) {
         let mut store = Store::default();
         let mut records = Vec::new();
         for id in 1..=7 {
-            records.push(rec(Change::Create { id, name: alloc::format!("Object {id}"), text: alloc::format!("Text {id}") }));
+            records.push(rec(Change::Create {
+                id,
+                name: alloc::format!("Object {id}"),
+                text: alloc::format!("Text {id}"),
+            }));
         }
         // Diamond, duplicate edge, cycle, historical branch and disconnected node.
         records.extend([
-            edge(2,1,&[(1,0),(1,0)]), edge(3,1,&[(1,0)]),
-            edge(4,1,&[(2,0),(3,0)]), edge(1,1,&[(4,0)]),
-            edge(5,1,&[(1,1)]), edge(6,1,&[(5,0)]),
+            edge(2, 1, &[(1, 0), (1, 0)]),
+            edge(3, 1, &[(1, 0)]),
+            edge(4, 1, &[(2, 0), (3, 0)]),
+            edge(1, 1, &[(4, 0)]),
+            edge(5, 1, &[(1, 1)]),
+            edge(6, 1, &[(5, 0)]),
         ]);
         let mut bytes = Vec::new();
-        let mut head = [0;32];
+        let mut head = [0; 32];
         for record in records {
-            let (frame,next) = journal::frame(&head,&record);
-            bytes.extend(frame); head=next;
+            let (frame, next) = journal::frame(&head, &record);
+            bytes.extend(frame);
+            head = next;
             store.apply(record).unwrap();
         }
         (store, bytes)
@@ -121,63 +177,127 @@ mod tests {
     #[test]
     fn transitive_impact_deduplicates_cycles_and_ignores_pins() {
         let (store, bytes) = fixture();
-        let want = alloc::vec![Impact{id:2,distance:1},Impact{id:3,distance:1},Impact{id:4,distance:2}];
-        assert_eq!(impact(&store,1, |_|true).unwrap(),want);
+        let want = alloc::vec![
+            Impact { id: 2, distance: 1 },
+            Impact { id: 3, distance: 1 },
+            Impact { id: 4, distance: 2 }
+        ];
+        assert_eq!(impact(&store, 1, |_| true).unwrap(), want);
         let recovered = journal::replay(&bytes).unwrap();
-        assert_eq!(impact(&recovered.store,1, |_|true).unwrap(),want);
-        assert_eq!(impact(&store,7, |_|true).unwrap(),Vec::new());
+        assert_eq!(impact(&recovered.store, 1, |_| true).unwrap(), want);
+        assert_eq!(impact(&store, 7, |_| true).unwrap(), Vec::new());
     }
     #[test]
     fn hidden_paths_do_not_leak_and_shortest_visible_path_survives() {
-        let (store,_) = fixture();
-        assert_eq!(impact(&store,1, |id|id!=2).unwrap(),
-            alloc::vec![Impact{id:3,distance:1},Impact{id:4,distance:2}]);
-        assert!(impact(&store,1, |id|id!=2&&id!=3).unwrap().is_empty());
-        assert_eq!(impact(&store,1, |id|id!=1),Err(Error::Denied));
-        assert_eq!(impact(&store,99, |_|false),Err(Error::Denied));
-        assert_eq!(impact(&store,99, |_|true),Err(Error::NotFound));
+        let (store, _) = fixture();
+        assert_eq!(
+            impact(&store, 1, |id| id != 2).unwrap(),
+            alloc::vec![Impact { id: 3, distance: 1 }, Impact { id: 4, distance: 2 }]
+        );
+        assert!(
+            impact(&store, 1, |id| id != 2 && id != 3)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(impact(&store, 1, |id| id != 1), Err(Error::Denied));
+        assert_eq!(impact(&store, 99, |_| false), Err(Error::Denied));
+        assert_eq!(impact(&store, 99, |_| true), Err(Error::NotFound));
     }
     #[test]
     fn resolution_checks_both_ends_and_exact_revision() {
-        let (store,_) = fixture();
-        let source=Reference{id:5,revision:0};
-        let (rev,value)=resolve_property(&store,source,"ref0", |_|true).unwrap();
-        assert_eq!(rev,1);
+        let (store, _) = fixture();
+        let source = Reference { id: 5, revision: 0 };
+        let (rev, value) = resolve_property(&store, source, "ref0", |_| true).unwrap();
+        assert_eq!(rev, 1);
         assert_eq!(value.text.as_str(), "Text 1");
-        assert_eq!(resolve_property(&store,source,"ref0", |id|id!=1),Err(Error::Denied));
-        assert_eq!(resolve_property(&store,source,"ref0", |id|id!=5),Err(Error::Denied));
-        assert_eq!(resolve_property(&store,Reference{id:2,revision:1},"ref0", |_|true),Err(Error::NotFound));
+        assert_eq!(
+            resolve_property(&store, source, "ref0", |id| id != 1),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            resolve_property(&store, source, "ref0", |id| id != 5),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            resolve_property(&store, Reference { id: 2, revision: 1 }, "ref0", |_| true),
+            Err(Error::NotFound)
+        );
     }
     #[test]
     fn impact_is_bounded_in_results_and_work_whatever_the_store_size() {
         let mut store = Store::default();
-        store.apply(rec(Change::Create { id: 1, name: "Hub".into(), text: "".into() })).unwrap();
+        store
+            .apply(rec(Change::Create {
+                id: 1,
+                name: "Hub".into(),
+                text: "".into(),
+            }))
+            .unwrap();
         for id in 2..=400 {
-            store.apply(rec(Change::Create { id, name: "Leaf".into(), text: "".into() })).unwrap();
+            store
+                .apply(rec(Change::Create {
+                    id,
+                    name: "Leaf".into(),
+                    text: "".into(),
+                }))
+                .unwrap();
             store.apply(edge(id, 1, &[(1, 0)])).unwrap();
         }
         assert_eq!(impact(&store, 1, |_| true), Err(Error::Exhausted));
-        assert_eq!(crate::trace::incoming(&store, Reference { id: 1, revision: 0 }, |_| true), Err(Error::Exhausted));
-        assert_eq!(impact_within(&store, 1, |_| true, 399, usize::MAX).unwrap().len(), 399);
-        assert_eq!(impact_within(&store, 1, |_| true, 398, usize::MAX), Err(Error::Exhausted));
+        assert_eq!(
+            crate::trace::incoming(&store, Reference { id: 1, revision: 0 }, |_| true),
+            Err(Error::Exhausted)
+        );
+        assert_eq!(
+            impact_within(&store, 1, |_| true, 399, usize::MAX)
+                .unwrap()
+                .len(),
+            399
+        );
+        assert_eq!(
+            impact_within(&store, 1, |_| true, 398, usize::MAX),
+            Err(Error::Exhausted)
+        );
         // Every reference checked counts, even with nothing affected.
-        assert_eq!(impact_within(&store, 2, |_| true, 10, 1000).unwrap(), Vec::new());
-        assert_eq!(impact_within(&store, 2, |_| true, 10, 100), Err(Error::Exhausted));
+        assert_eq!(
+            impact_within(&store, 2, |_| true, 10, 1000).unwrap(),
+            Vec::new()
+        );
+        assert_eq!(
+            impact_within(&store, 2, |_| true, 10, 100),
+            Err(Error::Exhausted)
+        );
         let mut chain = Store::default();
         for id in 1..=200u64 {
-            chain.apply(rec(Change::Create { id, name: "Step".into(), text: "".into() })).unwrap();
-            if id > 1 { chain.apply(edge(id, 1, &[(id - 1, 0)])).unwrap(); }
+            chain
+                .apply(rec(Change::Create {
+                    id,
+                    name: "Step".into(),
+                    text: "".into(),
+                }))
+                .unwrap();
+            if id > 1 {
+                chain.apply(edge(id, 1, &[(id - 1, 0)])).unwrap();
+            }
         }
         // A long chain costs one scan per level: refused once the work budget is spent.
         assert_eq!(impact(&chain, 1, |_| true).unwrap().len(), 199);
-        assert_eq!(impact_within(&chain, 1, |_| true, 256, 1000), Err(Error::Exhausted));
+        assert_eq!(
+            impact_within(&chain, 1, |_| true, 256, 1000),
+            Err(Error::Exhausted)
+        );
     }
     #[test]
     fn replacing_edges_changes_impact_without_rewriting_history() {
-        let (mut store,_) = fixture();
-        store.apply(edge(2,2,&[])).unwrap();
-        store.apply(edge(3,2,&[])).unwrap();
-        assert!(impact(&store,1, |_|true).unwrap().is_empty());
-        assert_eq!(resolve_property(&store,Reference{id:2,revision:2},"ref0", |_|true).unwrap().0,2);
+        let (mut store, _) = fixture();
+        store.apply(edge(2, 2, &[])).unwrap();
+        store.apply(edge(3, 2, &[])).unwrap();
+        assert!(impact(&store, 1, |_| true).unwrap().is_empty());
+        assert_eq!(
+            resolve_property(&store, Reference { id: 2, revision: 2 }, "ref0", |_| true)
+                .unwrap()
+                .0,
+            2
+        );
     }
 }

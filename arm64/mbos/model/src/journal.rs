@@ -89,7 +89,9 @@ fn replay_until(bytes: &[u8], baseline: Option<&Digest>) -> Result<Replay, Corru
         torn: 0,
     };
     let mut off = 0usize;
-    if baseline == Some(&r.head) { return Ok(r); }
+    if baseline == Some(&r.head) {
+        return Ok(r);
+    }
     while off < bytes.len() {
         let rest = &bytes[off..];
         let torn = |r: &mut Replay| r.torn = rest.len() as u64;
@@ -128,17 +130,26 @@ fn replay_until(bytes: &[u8], baseline: Option<&Digest>) -> Result<Replay, Corru
             return Err(corrupt(Error::Malformed));
         }
         let rec = Record::decode(body).map_err(corrupt)?;
-        if let crate::store::Change::ApprovedText{baseline,..}=&rec.change {
-            if *baseline!=r.head { return Err(corrupt(Error::Conflict)); }
+        if let crate::store::Change::ApprovedText { baseline, .. } = &rec.change {
+            if *baseline != r.head {
+                return Err(corrupt(Error::Conflict));
+            }
         }
         r.store.apply(rec).map_err(corrupt)?;
         r.head = rest[8..HEADER].try_into().unwrap();
         off += end;
         r.valid = off as u64;
         r.records += 1;
-        if baseline == Some(&r.head) { return Ok(r); }
+        if baseline == Some(&r.head) {
+            return Ok(r);
+        }
     }
-    if baseline.is_some() { return Err(Corrupt { offset: r.valid, error: Error::NotFound }); }
+    if baseline.is_some() {
+        return Err(Corrupt {
+            offset: r.valid,
+            error: Error::NotFound,
+        });
+    }
     Ok(r)
 }
 
@@ -168,7 +179,8 @@ mod tests {
             };
             let (f, d) = frame(
                 &head,
-                &Record { stamp: None, 
+                &Record {
+                    stamp: None,
                     principal: 1,
                     change,
                 },
@@ -200,11 +212,27 @@ mod tests {
         let mut first = 0;
         for i in 0..3u64 {
             let change = if i == 0 {
-                Change::Create { id: 1, name: "Big".into(), text: big.clone() }
+                Change::Create {
+                    id: 1,
+                    name: "Big".into(),
+                    text: big.clone(),
+                }
             } else {
-                Change::Revise { id: 1, base: i, text: big.clone(), restored_from: 0 }
+                Change::Revise {
+                    id: 1,
+                    base: i,
+                    text: big.clone(),
+                    restored_from: 0,
+                }
             };
-            let (f, d) = frame(&head, &Record { stamp: None,  principal: 1, change });
+            let (f, d) = frame(
+                &head,
+                &Record {
+                    stamp: None,
+                    principal: 1,
+                    change,
+                },
+            );
             head = d;
             j.extend(f);
             if i == 0 {
@@ -256,7 +284,8 @@ mod tests {
         // A verified record the store refuses (a revision on a stale base).
         let (mut k, _) = journal(2);
         let head = replay(&k).unwrap().head;
-        let bad = Record { stamp: None, 
+        let bad = Record {
+            stamp: None,
             principal: 1,
             change: Change::Revise {
                 id: 1,

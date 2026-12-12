@@ -12,8 +12,12 @@ use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
 use crate::store::{Field, Stamp};
-use crate::{graph::Impact, semantic::{self, Properties, Reference, MAX_KEY}, trace::{Edge, Relation}};
 use crate::{Error, MAX_NAME};
+use crate::{
+    graph::Impact,
+    semantic::{self, MAX_KEY, Properties, Reference},
+    trace::{Edge, Relation},
+};
 
 /// Most bytes of text in one message.
 pub const CHUNK: usize = 48 * 1024;
@@ -55,16 +59,45 @@ pub fn fit(v: &mut Vec<Entry>) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     List,
-    Trace { reference: Reference, incoming: bool },
-    Impact { id: u64 },
-    ProposeText { id:u64, base:u64, text:String, reason:String },
-    ReviewProposal { proposal:u64 },
-    ApproveProposal { proposal:u64, digest:[u8;32] },
-    ReadProperties { id: u64, rev: u64 },
-    WriteProperties { id: u64, base: u64, properties: Properties },
+    Trace {
+        reference: Reference,
+        incoming: bool,
+    },
+    Impact {
+        id: u64,
+    },
+    ProposeText {
+        id: u64,
+        base: u64,
+        text: String,
+        reason: String,
+    },
+    ReviewProposal {
+        proposal: u64,
+    },
+    ApproveProposal {
+        proposal: u64,
+        digest: [u8; 32],
+    },
+    ReadProperties {
+        id: u64,
+        rev: u64,
+    },
+    WriteProperties {
+        id: u64,
+        base: u64,
+        properties: Properties,
+    },
     /// Attenuate a delegated channel to one existing object, optionally read-only.
-    DelegateObject { id: u64, write: bool },
-    PreviewText { id: u64, base: u64, text: String },
+    DelegateObject {
+        id: u64,
+        write: bool,
+    },
+    PreviewText {
+        id: u64,
+        base: u64,
+        text: String,
+    },
     /// `rev` 0: the current revision; the text from byte `offset` on (a character boundary).
     Read {
         id: u64,
@@ -127,21 +160,44 @@ pub enum Request {
         time: u64,
     },
     /// Makes `id` a type, or a new revision of its definition (broad writers only).
-    DefineSchema { id: u64, base: u64, schema: crate::schema::Schema },
+    DefineSchema {
+        id: u64,
+        base: u64,
+        schema: crate::schema::Schema,
+    },
     /// Makes `id` an entity of type `binding` (pinned), or moves it to another revision
     /// of the same type, with all its fields (broad writers only).
-    BindSchema { id: u64, base: u64, binding: Reference, properties: Properties },
+    BindSchema {
+        id: u64,
+        base: u64,
+        binding: Reference,
+        properties: Properties,
+    },
     /// The type definition of revision `rev` (0: latest) of `id`. Answered by `Schema`.
-    ReadSchema { id: u64, rev: u64 },
+    ReadSchema {
+        id: u64,
+        rev: u64,
+    },
     /// Like `Append`, for file content of any kind (ADR-0024): parts for `PutBytes`.
-    AppendBytes { offset: u32, data: Vec<u8> },
+    AppendBytes {
+        offset: u32,
+        data: Vec<u8>,
+    },
     /// The appended parts as file content: object `id` named `name` if `base` is 0 (`id`
     /// ignored: the next one), else its revision after `base` (`name` empty). Broad
     /// writers only. Answered by `Committed`.
-    PutBytes { id: u64, base: u64, name: String },
+    PutBytes {
+        id: u64,
+        base: u64,
+        name: String,
+    },
     /// Part of the file content of revision `rev` (0: latest) of `id`, from `offset`.
     /// Answered by `Bytes`.
-    ReadBytes { id: u64, rev: u64, offset: u32 },
+    ReadBytes {
+        id: u64,
+        rev: u64,
+        offset: u32,
+    },
     /// How much of the journal is used. Answered by `Usage`.
     Usage,
     /// The journal's bytes from `offset` (a backup; needs the backup grant). The journal
@@ -197,7 +253,15 @@ pub struct RevInfo {
 
 /// Drops the oldest revisions until a history fits in one reply.
 pub fn fit_history(v: &mut Vec<RevInfo>) {
-    let size = |h: &RevInfo| 8 + 4 + 8 + 4 + 1 + h.stamp.as_ref().map_or(0, |t| 8 + 1 + 4 + t.source.len() + 4 + t.reason.len());
+    let size = |h: &RevInfo| {
+        8 + 4
+            + 8
+            + 4
+            + 1
+            + h.stamp
+                .as_ref()
+                .map_or(0, |t| 8 + 1 + 4 + t.source.len() + 4 + t.reason.len())
+    };
     let (mut n, mut bytes) = (0, 4 + 1 + 8 + 4);
     for h in v.iter().rev() {
         if n == MAX_ENTRIES || bytes + size(h) > MAX_REPLY {
@@ -214,10 +278,26 @@ pub fn fit_history(v: &mut Vec<RevInfo>) {
 pub enum Reply {
     Listing(Vec<Entry>),
     Trace(Vec<Edge>),
-    Proposal { proposal:u64, id:u64, base:u64, principal:u32, text:String, reason:String, digest:[u8;32], impact:Vec<Impact> },
-    Properties { rev: u64, properties: Properties, binding: Option<Reference> },
+    Proposal {
+        proposal: u64,
+        id: u64,
+        base: u64,
+        principal: u32,
+        text: String,
+        reason: String,
+        digest: [u8; 32],
+        impact: Vec<Impact>,
+    },
+    Properties {
+        rev: u64,
+        properties: Properties,
+        binding: Option<Reference>,
+    },
     Impact(Vec<Impact>),
-    Preview { head: [u8; 32], impact: Vec<Impact> },
+    Preview {
+        head: [u8; 32],
+        impact: Vec<Impact>,
+    },
     /// The part of revision `rev`'s text that starts at the requested offset; `total` is
     /// the text's whole length in bytes.
     Document {
@@ -251,9 +331,16 @@ pub enum Reply {
     /// A `Note` is held for the next request.
     Noted,
     /// Up to `CHUNK` bytes of a revision's file content of `total` bytes.
-    Bytes { rev: u64, total: u32, data: Vec<u8> },
+    Bytes {
+        rev: u64,
+        total: u32,
+        data: Vec<u8>,
+    },
     /// The definition of a type revision (None: that revision is not a type).
-    Schema { rev: u64, schema: Option<crate::schema::Schema> },
+    Schema {
+        rev: u64,
+        schema: Option<crate::schema::Schema>,
+    },
     /// `rev` was current at the time asked (0: none: before `first`, the earliest dated
     /// record, 0 if there is none, or before the object existed); `name` its name then.
     AsOf {
@@ -291,15 +378,31 @@ impl Request {
         w.u32(seq);
         match self {
             Request::List => w.u8(1),
-            Request::Trace { reference, incoming } => w.u8(14).u64(reference.id).u64(reference.revision).u8(*incoming as u8),
+            Request::Trace {
+                reference,
+                incoming,
+            } => w
+                .u8(14)
+                .u64(reference.id)
+                .u64(reference.revision)
+                .u8(*incoming as u8),
             Request::Impact { id } => w.u8(15).u64(*id),
-            Request::ProposeText { id,base,text,reason } => w.u8(20).u64(*id).u64(*base).str(text).str(reason),
+            Request::ProposeText {
+                id,
+                base,
+                text,
+                reason,
+            } => w.u8(20).u64(*id).u64(*base).str(text).str(reason),
             Request::ReviewProposal { proposal } => w.u8(21).u64(*proposal),
-            Request::ApproveProposal { proposal,digest } => w.u8(22).u64(*proposal).bytes(digest),
+            Request::ApproveProposal { proposal, digest } => w.u8(22).u64(*proposal).bytes(digest),
             Request::ReadProperties { id, rev } => w.u8(18).u64(*id).u64(*rev),
-            Request::WriteProperties { id, base, properties } => {
+            Request::WriteProperties {
+                id,
+                base,
+                properties,
+            } => {
                 w.u8(19).u64(*id).u64(*base);
-                semantic::encode(properties,&mut w);
+                semantic::encode(properties, &mut w);
                 &mut w
             }
             Request::PreviewText { id, base, text } => w.u8(16).u64(*id).u64(*base).str(text),
@@ -324,8 +427,17 @@ impl Request {
                 crate::schema::encode(schema, &mut w);
                 &mut w
             }
-            Request::BindSchema { id, base, binding, properties } => {
-                w.u8(26).u64(*id).u64(*base).u64(binding.id).u64(binding.revision);
+            Request::BindSchema {
+                id,
+                base,
+                binding,
+                properties,
+            } => {
+                w.u8(26)
+                    .u64(*id)
+                    .u64(*base)
+                    .u64(binding.id)
+                    .u64(binding.revision);
                 semantic::encode(properties, &mut w);
                 &mut w
             }
@@ -345,14 +457,43 @@ impl Request {
         let seq = r.u32()?;
         let req = match r.u8()? {
             1 => Request::List,
-            14 => Request::Trace { reference: Reference { id: r.u64()?, revision: r.u64()? }, incoming: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
+            14 => Request::Trace {
+                reference: Reference {
+                    id: r.u64()?,
+                    revision: r.u64()?,
+                },
+                incoming: match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::Malformed),
+                },
+            },
             15 => Request::Impact { id: r.u64()? },
-            20 => Request::ProposeText { id:r.u64()?,base:r.u64()?,text:r.str(CHUNK)?,reason:r.str(MAX_NAME)? },
-            21 => Request::ReviewProposal { proposal:r.u64()? },
-            22 => Request::ApproveProposal { proposal:r.u64()?,digest:r.bytes(32)?.try_into().map_err(|_|Error::Malformed)? },
-            18 => Request::ReadProperties { id:r.u64()?,rev:r.u64()? },
-            19 => Request::WriteProperties { id:r.u64()?,base:r.u64()?,properties:semantic::decode(&mut r)? },
-            16 => Request::PreviewText { id: r.u64()?, base: r.u64()?, text: r.str(CHUNK)? },
+            20 => Request::ProposeText {
+                id: r.u64()?,
+                base: r.u64()?,
+                text: r.str(CHUNK)?,
+                reason: r.str(MAX_NAME)?,
+            },
+            21 => Request::ReviewProposal { proposal: r.u64()? },
+            22 => Request::ApproveProposal {
+                proposal: r.u64()?,
+                digest: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?,
+            },
+            18 => Request::ReadProperties {
+                id: r.u64()?,
+                rev: r.u64()?,
+            },
+            19 => Request::WriteProperties {
+                id: r.u64()?,
+                base: r.u64()?,
+                properties: semantic::decode(&mut r)?,
+            },
+            16 => Request::PreviewText {
+                id: r.u64()?,
+                base: r.u64()?,
+                text: r.str(CHUNK)?,
+            },
             2 => Request::Read {
                 id: r.u64()?,
                 rev: r.u64()?,
@@ -374,7 +515,14 @@ impl Request {
                 rev: r.u64()?,
             },
             7 => Request::Delegate,
-            17 => Request::DelegateObject { id: r.u64()?, write: match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) } },
+            17 => Request::DelegateObject {
+                id: r.u64()?,
+                write: match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::Malformed),
+                },
+            },
             8 => Request::Set {
                 id: r.u64()?,
                 field: Field::decode(&mut r)?,
@@ -386,19 +534,46 @@ impl Request {
                 offset: r.u32()?,
                 text: r.str(CHUNK)?,
             },
-            23 => Request::Note { source: r.str(MAX_NAME)?, reason: r.str(MAX_NAME)? },
-            24 => Request::AsOf { id: r.u64()?, time: r.u64()? },
-            25 => Request::DefineSchema { id: r.u64()?, base: r.u64()?, schema: crate::schema::decode(&mut r)? },
+            23 => Request::Note {
+                source: r.str(MAX_NAME)?,
+                reason: r.str(MAX_NAME)?,
+            },
+            24 => Request::AsOf {
+                id: r.u64()?,
+                time: r.u64()?,
+            },
+            25 => Request::DefineSchema {
+                id: r.u64()?,
+                base: r.u64()?,
+                schema: crate::schema::decode(&mut r)?,
+            },
             26 => Request::BindSchema {
                 id: r.u64()?,
                 base: r.u64()?,
-                binding: Reference { id: r.u64()?, revision: r.u64()? },
+                binding: Reference {
+                    id: r.u64()?,
+                    revision: r.u64()?,
+                },
                 properties: semantic::decode(&mut r)?,
             },
-            27 => Request::ReadSchema { id: r.u64()?, rev: r.u64()? },
-            28 => Request::AppendBytes { offset: r.u32()?, data: r.bytes(CHUNK)?.into() },
-            29 => Request::PutBytes { id: r.u64()?, base: r.u64()?, name: r.str(MAX_NAME)? },
-            30 => Request::ReadBytes { id: r.u64()?, rev: r.u64()?, offset: r.u32()? },
+            27 => Request::ReadSchema {
+                id: r.u64()?,
+                rev: r.u64()?,
+            },
+            28 => Request::AppendBytes {
+                offset: r.u32()?,
+                data: r.bytes(CHUNK)?.into(),
+            },
+            29 => Request::PutBytes {
+                id: r.u64()?,
+                base: r.u64()?,
+                name: r.str(MAX_NAME)?,
+            },
+            30 => Request::ReadBytes {
+                id: r.u64()?,
+                rev: r.u64()?,
+                offset: r.u32()?,
+            },
             11 => Request::Usage,
             12 => Request::Backup { offset: r.u64()? },
             13 => Request::RestoreBackup {
@@ -417,16 +592,22 @@ impl Request {
 
 fn encode_impact(w: &mut Writer, impact: &[Impact]) {
     w.u32(impact.len() as u32);
-    for e in impact { w.u64(e.id).u64(e.distance as u64); }
+    for e in impact {
+        w.u64(e.id).u64(e.distance as u64);
+    }
 }
 fn decode_impact(r: &mut Reader) -> Result<Vec<Impact>, Error> {
     let n = r.u32()? as usize;
-    if n > MAX_ENTRIES { return Err(Error::Malformed); }
+    if n > MAX_ENTRIES {
+        return Err(Error::Malformed);
+    }
     let mut impact = Vec::with_capacity(n);
     for _ in 0..n {
         let id = r.u64()?;
         let distance = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?;
-        if id == 0 || distance == 0 { return Err(Error::Malformed); }
+        if id == 0 || distance == 0 {
+            return Err(Error::Malformed);
+        }
         impact.push(Impact { id, distance });
     }
     Ok(impact)
@@ -437,15 +618,35 @@ impl Reply {
         let mut w = Writer::default();
         w.u32(seq);
         match self {
-            Reply::Proposal { proposal,id,base,principal,text,reason,digest,impact } => {
-                w.u8(16).u64(*proposal).u64(*id).u64(*base).u32(*principal).str(text).str(reason).bytes(digest);
-                encode_impact(&mut w,impact);
+            Reply::Proposal {
+                proposal,
+                id,
+                base,
+                principal,
+                text,
+                reason,
+                digest,
+                impact,
+            } => {
+                w.u8(16)
+                    .u64(*proposal)
+                    .u64(*id)
+                    .u64(*base)
+                    .u32(*principal)
+                    .str(text)
+                    .str(reason)
+                    .bytes(digest);
+                encode_impact(&mut w, impact);
             }
             Reply::Trace(edges) => {
                 w.u8(12).u32(edges.len() as u32);
                 for e in edges {
-                    w.u64(e.source.id).u64(e.source.revision).u64(e.target.id)
-                        .u64(e.target.revision).u64(e.resolved_revision).u32(e.principal);
+                    w.u64(e.source.id)
+                        .u64(e.source.revision)
+                        .u64(e.target.id)
+                        .u64(e.target.revision)
+                        .u64(e.resolved_revision)
+                        .u32(e.principal);
                     match &e.relation {
                         Relation::Property(key) => w.u8(1).str(key),
                         Relation::Schema => w.u8(2),
@@ -453,16 +654,30 @@ impl Reply {
                     };
                 }
             }
-            Reply::Properties { rev, properties, binding } => {
+            Reply::Properties {
+                rev,
+                properties,
+                binding,
+            } => {
                 w.u8(15).u64(*rev);
                 match binding {
-                    Some(b) => { w.u8(1).u64(b.id).u64(b.revision); }
-                    None => { w.u8(0); }
+                    Some(b) => {
+                        w.u8(1).u64(b.id).u64(b.revision);
+                    }
+                    None => {
+                        w.u8(0);
+                    }
                 }
-                semantic::encode(properties,&mut w);
+                semantic::encode(properties, &mut w);
             }
-            Reply::Impact(impact) => { w.u8(13); encode_impact(&mut w, impact); }
-            Reply::Preview { head, impact } => { w.u8(14).bytes(head); encode_impact(&mut w, impact); }
+            Reply::Impact(impact) => {
+                w.u8(13);
+                encode_impact(&mut w, impact);
+            }
+            Reply::Preview { head, impact } => {
+                w.u8(14).bytes(head);
+                encode_impact(&mut w, impact);
+            }
             Reply::Listing(v) => {
                 w.u8(1).u32(v.len() as u32);
                 for e in v {
@@ -541,10 +756,23 @@ impl Reply {
                     }
                 }
             }
-            Reply::AsOf { rev, name, first, links } => {
-                w.u8(18).u64(*rev).str(name).u64(*first).u32(links.len() as u32);
+            Reply::AsOf {
+                rev,
+                name,
+                first,
+                links,
+            } => {
+                w.u8(18)
+                    .u64(*rev)
+                    .str(name)
+                    .u64(*first)
+                    .u32(links.len() as u32);
                 for l in links {
-                    w.str(&l.key).u64(l.id).u64(l.rev).u8(l.pinned as u8).str(&l.name);
+                    w.str(&l.key)
+                        .u64(l.id)
+                        .u64(l.rev)
+                        .u8(l.pinned as u8)
+                        .str(&l.name);
                 }
             }
             Reply::Usage { used, limit } => {
@@ -582,7 +810,12 @@ impl Reply {
                         name: r.str(MAX_NAME)?,
                         collection: r.str(MAX_NAME)?,
                         ..match r.u8()? {
-                            f @ 0..=7 => Entry { trashed: f & 1 != 0, is_type: f & 2 != 0, is_file: f & 4 != 0, ..Entry::default() },
+                            f @ 0..=7 => Entry {
+                                trashed: f & 1 != 0,
+                                is_type: f & 2 != 0,
+                                is_file: f & 4 != 0,
+                                ..Entry::default()
+                            },
                             _ => return Err(Error::Malformed),
                         }
                     });
@@ -628,7 +861,11 @@ impl Reply {
             7 => Reply::Session,
             8 => Reply::Staged { len: r.u32()? },
             17 => Reply::Noted,
-            20 => Reply::Bytes { rev: r.u64()?, total: r.u32()?, data: r.bytes(CHUNK)?.into() },
+            20 => Reply::Bytes {
+                rev: r.u64()?,
+                total: r.u32()?,
+                data: r.bytes(CHUNK)?.into(),
+            },
             19 => Reply::Schema {
                 rev: r.u64()?,
                 schema: match r.u8()? {
@@ -657,7 +894,12 @@ impl Reply {
                         name: r.str(MAX_NAME)?,
                     });
                 }
-                Reply::AsOf { rev, name, first, links }
+                Reply::AsOf {
+                    rev,
+                    name,
+                    first,
+                    links,
+                }
             }
             9 => Reply::Usage {
                 used: r.u64()?,
@@ -673,12 +915,20 @@ impl Reply {
                 let mut edges = Vec::with_capacity(n);
                 for _ in 0..n {
                     edges.push(Edge {
-                        source: Reference { id: r.u64()?, revision: r.u64()? },
-                        target: Reference { id: r.u64()?, revision: r.u64()? },
-                        resolved_revision: r.u64()?, principal: r.u32()?,
+                        source: Reference {
+                            id: r.u64()?,
+                            revision: r.u64()?,
+                        },
+                        target: Reference {
+                            id: r.u64()?,
+                            revision: r.u64()?,
+                        },
+                        resolved_revision: r.u64()?,
+                        principal: r.u32()?,
                         relation: match r.u8()? {
                             1 => Relation::Property(r.str(MAX_KEY)?),
-                            2 => Relation::Schema, 3 => Relation::RestoredFrom,
+                            2 => Relation::Schema,
+                            3 => Relation::RestoredFrom,
                             _ => return Err(Error::Malformed),
                         },
                     });
@@ -686,18 +936,36 @@ impl Reply {
                 Reply::Trace(edges)
             }
             15 => {
-                let rev=r.u64()?;
-                let binding=match r.u8()? {
-                    0=>None, 1=>Some(Reference{id:r.u64()?,revision:r.u64()?}),
-                    _=>return Err(Error::Malformed),
+                let rev = r.u64()?;
+                let binding = match r.u8()? {
+                    0 => None,
+                    1 => Some(Reference {
+                        id: r.u64()?,
+                        revision: r.u64()?,
+                    }),
+                    _ => return Err(Error::Malformed),
                 };
-                Reply::Properties { rev, binding, properties:semantic::decode(&mut r)? }
+                Reply::Properties {
+                    rev,
+                    binding,
+                    properties: semantic::decode(&mut r)?,
+                }
             }
-            16 => Reply::Proposal { proposal:r.u64()?,id:r.u64()?,base:r.u64()?,principal:r.u32()?,
-                text:r.str(CHUNK)?,reason:r.str(MAX_NAME)?,digest:r.bytes(32)?.try_into().map_err(|_|Error::Malformed)?,
-                impact:decode_impact(&mut r)? },
+            16 => Reply::Proposal {
+                proposal: r.u64()?,
+                id: r.u64()?,
+                base: r.u64()?,
+                principal: r.u32()?,
+                text: r.str(CHUNK)?,
+                reason: r.str(MAX_NAME)?,
+                digest: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?,
+                impact: decode_impact(&mut r)?,
+            },
             13 => Reply::Impact(decode_impact(&mut r)?),
-            14 => Reply::Preview { head: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?, impact: decode_impact(&mut r)? },
+            14 => Reply::Preview {
+                head: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?,
+                impact: decode_impact(&mut r)?,
+            },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -719,7 +987,7 @@ pub enum Control {
     /// Ends the principal's access: its sessions fail on their next request.
     Revoke { principal: u32 },
     /// Trusted launcher only: proposal-only or approval-only channel.
-    BindGovernance { principal:u32, approve:bool },
+    BindGovernance { principal: u32, approve: bool },
 }
 
 impl Control {
@@ -735,7 +1003,9 @@ impl Control {
                 .u32(*principal)
                 .u8(*write as u8 | (*backup as u8) << 1),
             Control::Revoke { principal } => w.u8(2).u32(*principal),
-            Control::BindGovernance { principal,approve } => w.u8(3).u32(*principal).u8(*approve as u8),
+            Control::BindGovernance { principal, approve } => {
+                w.u8(3).u32(*principal).u8(*approve as u8)
+            }
         };
         w.0
     }
@@ -758,7 +1028,14 @@ impl Control {
                     backup,
                 }
             }
-            3 => Control::BindGovernance { principal:r.u32()?,approve:match r.u8()? {0=>false,1=>true,_=>return Err(Error::Malformed)} },
+            3 => Control::BindGovernance {
+                principal: r.u32()?,
+                approve: match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::Malformed),
+                },
+            },
             2 => Control::Revoke {
                 principal: r.u32()?,
             },
@@ -771,7 +1048,10 @@ impl Control {
                 principal: 0 | crate::SYSTEM,
                 ..
             }
-            | Control::BindGovernance { principal:0 | crate::SYSTEM,.. }
+            | Control::BindGovernance {
+                principal: 0 | crate::SYSTEM,
+                ..
+            }
             | Control::Revoke { principal: 0 } => Err(Error::Malformed),
             c => Ok(c),
         }
@@ -781,7 +1061,13 @@ impl Control {
 #[cfg(test)]
 fn person() -> crate::schema::Schema {
     use crate::schema::{Kind, Rule};
-    crate::schema::Schema::from([("email".into(), Rule { kind: Kind::Text, required: true })])
+    crate::schema::Schema::from([(
+        "email".into(),
+        Rule {
+            kind: Kind::Text,
+            required: true,
+        },
+    )])
 }
 
 #[cfg(test)]
@@ -839,14 +1125,40 @@ mod tests {
                 text: "part ✓".into(),
             },
             Request::Usage,
-            Request::Note { source: "import:quote.txt".into(), reason: "second offer".into() },
-            Request::AsOf { id: 4, time: 1 << 60 },
-            Request::DefineSchema { id: 5, base: 1, schema: person() },
-            Request::BindSchema { id: 6, base: 2, binding: Reference { id: 5, revision: 2 }, properties: Properties::new() },
+            Request::Note {
+                source: "import:quote.txt".into(),
+                reason: "second offer".into(),
+            },
+            Request::AsOf {
+                id: 4,
+                time: 1 << 60,
+            },
+            Request::DefineSchema {
+                id: 5,
+                base: 1,
+                schema: person(),
+            },
+            Request::BindSchema {
+                id: 6,
+                base: 2,
+                binding: Reference { id: 5, revision: 2 },
+                properties: Properties::new(),
+            },
             Request::ReadSchema { id: 5, rev: 0 },
-            Request::AppendBytes { offset: 3, data: alloc::vec![0, 0xff, 7] },
-            Request::PutBytes { id: 0, base: 0, name: "Quote.pdf".into() },
-            Request::ReadBytes { id: 5, rev: 2, offset: 9 },
+            Request::AppendBytes {
+                offset: 3,
+                data: alloc::vec![0, 0xff, 7],
+            },
+            Request::PutBytes {
+                id: 0,
+                base: 0,
+                name: "Quote.pdf".into(),
+            },
+            Request::ReadBytes {
+                id: 5,
+                rev: 2,
+                offset: 9,
+            },
             Request::Backup { offset: 1 << 40 },
             Request::RestoreBackup {
                 path: "/data/home/Backups/a.mbos".into(),
@@ -976,13 +1288,28 @@ mod tests {
 
     #[test]
     fn a_long_history_with_reasons_fits_one_reply() {
-        let stamp = Some(Stamp { time: 1, anomaly: false, source: "x".repeat(MAX_NAME), reason: "y".repeat(MAX_NAME) });
+        let stamp = Some(Stamp {
+            time: 1,
+            anomaly: false,
+            source: "x".repeat(MAX_NAME),
+            reason: "y".repeat(MAX_NAME),
+        });
         let mut v: Vec<RevInfo> = (1..=MAX_ENTRIES as u64)
-            .map(|rev| RevInfo { rev, principal: 1, restored_from: 0, len: 0, stamp: stamp.clone() })
+            .map(|rev| RevInfo {
+                rev,
+                principal: 1,
+                restored_from: 0,
+                len: 0,
+                stamp: stamp.clone(),
+            })
             .collect();
         fit_history(&mut v);
         assert!(v.len() < MAX_ENTRIES && v.last().unwrap().rev == MAX_ENTRIES as u64);
-        let bytes = Reply::History { id: 1, revisions: v }.encode(1);
+        let bytes = Reply::History {
+            id: 1,
+            revisions: v,
+        }
+        .encode(1);
         assert!(bytes.len() <= MAX_REPLY, "{}", bytes.len());
     }
 
@@ -1018,29 +1345,53 @@ mod tests {
             Reply::Restored { records: 3 },
             Reply::History {
                 id: 1,
-                revisions: alloc::vec![RevInfo {
-                    rev: 1,
-                    principal: 5,
-                    restored_from: 0,
-                    len: 9,
-                    stamp: None,
-                }, RevInfo {
-                    rev: 2,
-                    principal: 5,
-                    restored_from: 1,
-                    len: 3,
-                    stamp: Some(Stamp { time: 7, anomaly: true, source: "restore".into(), reason: "agreed".into() }),
-                }],
+                revisions: alloc::vec![
+                    RevInfo {
+                        rev: 1,
+                        principal: 5,
+                        restored_from: 0,
+                        len: 9,
+                        stamp: None,
+                    },
+                    RevInfo {
+                        rev: 2,
+                        principal: 5,
+                        restored_from: 1,
+                        len: 3,
+                        stamp: Some(Stamp {
+                            time: 7,
+                            anomaly: true,
+                            source: "restore".into(),
+                            reason: "agreed".into()
+                        }),
+                    }
+                ],
             },
             Reply::Noted,
-            Reply::Schema { rev: 2, schema: Some(person()) },
-            Reply::Schema { rev: 1, schema: None },
-            Reply::Bytes { rev: 2, total: 9, data: alloc::vec![0x89, 0, 0xff] },
+            Reply::Schema {
+                rev: 2,
+                schema: Some(person()),
+            },
+            Reply::Schema {
+                rev: 1,
+                schema: None,
+            },
+            Reply::Bytes {
+                rev: 2,
+                total: 9,
+                data: alloc::vec![0x89, 0, 0xff],
+            },
             Reply::AsOf {
                 rev: 2,
                 name: "Decisions".into(),
                 first: 9,
-                links: alloc::vec![AsOfLink { key: "quote".into(), id: 3, rev: 1, pinned: true, name: "Quote".into() }],
+                links: alloc::vec![AsOfLink {
+                    key: "quote".into(),
+                    id: 3,
+                    rev: 1,
+                    pinned: true,
+                    name: "Quote".into()
+                }],
             },
             Reply::Committed { id: 1, rev: 3 },
             Reply::Failed(Error::Conflict),
@@ -1060,24 +1411,51 @@ mod semantic_wire_tests {
     #[test]
     fn semantic_messages_round_trip_and_reject_trailing_bytes() {
         let reference = Reference { id: 4, revision: 2 };
-        for req in [Request::Trace { reference, incoming:true }, Request::Impact { id:4 }, Request::DelegateObject { id:4, write:false },
-            Request::PreviewText { id:4,base:2,text:"new".into() }] {
-            let mut b=req.encode(7);
-            assert_eq!(Request::decode(&b),Ok((7,req)));
+        for req in [
+            Request::Trace {
+                reference,
+                incoming: true,
+            },
+            Request::Impact { id: 4 },
+            Request::DelegateObject {
+                id: 4,
+                write: false,
+            },
+            Request::PreviewText {
+                id: 4,
+                base: 2,
+                text: "new".into(),
+            },
+        ] {
+            let mut b = req.encode(7);
+            assert_eq!(Request::decode(&b), Ok((7, req)));
             b.push(0);
-            assert_eq!(Request::decode(&b),Err(Error::Malformed));
+            assert_eq!(Request::decode(&b), Err(Error::Malformed));
         }
         for reply in [
-            Reply::Trace(alloc::vec![Edge { source:reference, target:Reference{id:1,revision:0},
-                resolved_revision:3,principal:7,relation:Relation::Property("ref".into()) }]),
-            Reply::Impact(alloc::vec![Impact{id:4,distance:2}]),
-            Reply::Preview{head:[7;32],impact:alloc::vec![Impact{id:4,distance:1}]},
+            Reply::Trace(alloc::vec![Edge {
+                source: reference,
+                target: Reference { id: 1, revision: 0 },
+                resolved_revision: 3,
+                principal: 7,
+                relation: Relation::Property("ref".into())
+            }]),
+            Reply::Impact(alloc::vec![Impact { id: 4, distance: 2 }]),
+            Reply::Preview {
+                head: [7; 32],
+                impact: alloc::vec![Impact { id: 4, distance: 1 }],
+            },
         ] {
-            let mut b=reply.encode(7);
-            assert_eq!(Reply::decode(&b),Ok((7,reply)));
+            let mut b = reply.encode(7);
+            assert_eq!(Reply::decode(&b), Ok((7, reply)));
             b.push(0);
-            assert_eq!(Reply::decode(&b),Err(Error::Malformed));
+            assert_eq!(Reply::decode(&b), Err(Error::Malformed));
         }
-        assert_eq!(Reply::decode(&Reply::Impact(alloc::vec![Impact{id:1,distance:1};MAX_ENTRIES+1]).encode(7)),Err(Error::Malformed));
+        assert_eq!(
+            Reply::decode(
+                &Reply::Impact(alloc::vec![Impact{id:1,distance:1};MAX_ENTRIES+1]).encode(7)
+            ),
+            Err(Error::Malformed)
+        );
     }
 }

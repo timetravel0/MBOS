@@ -500,8 +500,8 @@ fn first(t: &mut T, ctl: &Control) {
     );
     large(t, &mut a, &mut b, &mut r);
     // A guide object is present but outside the delegated document scope.
-    let other=1u64;
-    let mut scoped=Client::from_handle(a.delegate_object(id,true).unwrap());
+    let other = 1u64;
+    let mut scoped = Client::from_handle(a.delegate_object(id, true).unwrap());
     t.check(doc(&mut scoped,id,0).is_some() &&
         matches!(scoped.call(&Request::List),Ok(Reply::Listing(v)) if v.len()==1 && v[0].id==id) &&
         denied(&scoped.call(&Request::Read{id:other,rev:0,offset:0})) &&
@@ -513,19 +513,41 @@ fn first(t: &mut T, ctl: &Control) {
         denied(&scoped.call(&Request::Impact{id:other})) &&
         denied(&scoped.call(&Request::Trace{reference:mbos_client::model::semantic::Reference{id:other,revision:0},incoming:false})),
         "object scope mediates read, history, listing, write, create, backup, usage and graph");
-    t.check(matches!(scoped.delegate_object(other,false),Err(Failure::Service(E::Denied))) &&
-        matches!(r.delegate_object(id,true),Err(Failure::Service(E::Denied))),
-        "object scope and read-only rights cannot be widened");
-    let mut child=Client::from_handle(scoped.delegate().unwrap());
-    t.check(doc(&mut child,id,0).is_some() &&
-        denied(&child.call(&Request::Read{id:other,rev:0,offset:0})),
-        "legacy redelegation preserves scope");
-    let mut readonly=Client::from_handle(scoped.delegate_object(id,false).unwrap());
-    t.check(doc(&mut readonly,id,0).is_some() &&
-        denied(&readonly.call(&Request::Write{id,base:2,text:"no".into()})) &&
-        matches!(readonly.delegate_object(id,true),Err(Failure::Service(E::Denied))),
-        "attenuated read-only child cannot write or elevate");
-    drop((scoped,child,readonly));
+    t.check(
+        matches!(
+            scoped.delegate_object(other, false),
+            Err(Failure::Service(E::Denied))
+        ) && matches!(
+            r.delegate_object(id, true),
+            Err(Failure::Service(E::Denied))
+        ),
+        "object scope and read-only rights cannot be widened",
+    );
+    let mut child = Client::from_handle(scoped.delegate().unwrap());
+    t.check(
+        doc(&mut child, id, 0).is_some()
+            && denied(&child.call(&Request::Read {
+                id: other,
+                rev: 0,
+                offset: 0,
+            })),
+        "legacy redelegation preserves scope",
+    );
+    let mut readonly = Client::from_handle(scoped.delegate_object(id, false).unwrap());
+    t.check(
+        doc(&mut readonly, id, 0).is_some()
+            && denied(&readonly.call(&Request::Write {
+                id,
+                base: 2,
+                text: "no".into(),
+            }))
+            && matches!(
+                readonly.delegate_object(id, true),
+                Err(Failure::Service(E::Denied))
+            ),
+        "attenuated read-only child cannot write or elevate",
+    );
+    drop((scoped, child, readonly));
 
     let mut d = r.delegate().map(Client::from_handle);
     t.check(
@@ -577,21 +599,37 @@ fn first(t: &mut T, ctl: &Control) {
         doc(&mut a, id, 0) == Some((5, "Agenda: one".into())),
         "restored text",
     );
-    let source=mbos_client::model::semantic::Reference{id,revision:5};
-    let edges=r.trace(source,false);
-    t.check(edges.as_ref().is_ok_and(|v|v.len()==1 &&
-        v[0].source==source && v[0].target.id==id && v[0].resolved_revision==1 &&
-        v[0].principal==USER && v[0].relation==mbos_client::model::trace::Relation::RestoredFrom),
-        "read-only native client traces restored revision");
-    t.check(r.trace(mbos_client::model::semantic::Reference{id,revision:1},true)==edges,
-        "incoming trace matches outgoing provenance");
-    let used=a.usage();
-    t.check(r.impact(id)==Ok(Vec::new()) &&
-        a.preview_text(id,5,"proposed").is_ok_and(|(_,v)|v.is_empty()) &&
-        r.preview_text(id,5,"proposed")==Err(Failure::Service(E::Denied)) &&
-        a.preview_text(id,4,"stale")==Err(Failure::Service(E::Conflict)) &&
-        a.usage()==used && doc(&mut a,id,0)==Some((5,"Agenda: one".into())),
-        "mediated impact and preview: read-only denial, stale denial, no commit");
+    let source = mbos_client::model::semantic::Reference { id, revision: 5 };
+    let edges = r.trace(source, false);
+    t.check(
+        edges.as_ref().is_ok_and(|v| {
+            v.len() == 1
+                && v[0].source == source
+                && v[0].target.id == id
+                && v[0].resolved_revision == 1
+                && v[0].principal == USER
+                && v[0].relation == mbos_client::model::trace::Relation::RestoredFrom
+        }),
+        "read-only native client traces restored revision",
+    );
+    t.check(
+        r.trace(
+            mbos_client::model::semantic::Reference { id, revision: 1 },
+            true,
+        ) == edges,
+        "incoming trace matches outgoing provenance",
+    );
+    let used = a.usage();
+    t.check(
+        r.impact(id) == Ok(Vec::new())
+            && a.preview_text(id, 5, "proposed")
+                .is_ok_and(|(_, v)| v.is_empty())
+            && r.preview_text(id, 5, "proposed") == Err(Failure::Service(E::Denied))
+            && a.preview_text(id, 4, "stale") == Err(Failure::Service(E::Conflict))
+            && a.usage() == used
+            && doc(&mut a, id, 0) == Some((5, "Agenda: one".into())),
+        "mediated impact and preview: read-only denial, stale denial, no commit",
+    );
     let h = history(&mut a, id);
     t.check(
         h.len() == 5 && h[4] == (5, USER, 1) && h[0] == (1, USER, 0),
@@ -630,9 +668,16 @@ fn first(t: &mut T, ctl: &Control) {
     t.check(
         cut(&set(&mut x, id, Field::Name("no".into())))
             && cut(&x.call(&Request::Search { query: "a".into() }))
-            && cut(&x.call(&Request::Trace { reference:source,incoming:false }))
+            && cut(&x.call(&Request::Trace {
+                reference: source,
+                incoming: false,
+            }))
             && cut(&x.call(&Request::Impact { id }))
-            && cut(&x.call(&Request::PreviewText { id,base:5,text:"no".into() })),
+            && cut(&x.call(&Request::PreviewText {
+                id,
+                base: 5,
+                text: "no".into(),
+            })),
         "revoked channel cannot organize or search",
     );
     t.check(
@@ -675,8 +720,8 @@ fn first(t: &mut T, ctl: &Control) {
 
     malformed(t, ctl.bind(USER, true).unwrap());
     // Real graph across native client channels, persisted before backup/restart.
-    semantic_graph(t,ctl);
-    governance(t,ctl);
+    semantic_graph(t, ctl);
+    governance(t, ctl);
     // Last: a restore stops the service, so every channel above closes.
     backups(t, ctl);
 }
@@ -708,7 +753,9 @@ fn flood(ch: &Channel) -> usize {
 /// The service still holds its end (a closed channel would release what it pins).
 fn held(ch: &Channel) -> bool {
     let now = Some(Instant::now());
-    ch.as_handle().wait(vibe_rt::abi::signals::PEER_CLOSED, now).is_err()
+    ch.as_handle()
+        .wait(vibe_rt::abi::signals::PEER_CLOSED, now)
+        .is_err()
 }
 
 /// `List` for `c`, and how long it took (µs).
@@ -725,7 +772,10 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
     let stalled = Channel::from_handle(ctl.bind(QUOTA, false).unwrap());
     let sent = flood(&stalled);
     let (ok, us) = timed_list(y);
-    println!("MBOS H3 responsive-client latency: {} us after {} stalled requests", us, sent);
+    println!(
+        "MBOS H3 responsive-client latency: {} us after {} stalled requests",
+        us, sent
+    );
     t.check(
         sent > 0 && held(&stalled) && ok && us < 1_000_000,
         "a non-reading channel is held at its endpoint budget; another principal remains responsive",
@@ -749,7 +799,12 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
     let (own, _) = timed_list(&mut live);
     let (ok, us) = timed_list(y);
     let read = doc(y, id, 0).is_some();
-    println!("MBOS H3 same-principal flood: {} channels held after {} requests; other principal List {} us", stalled.len(), sent, us);
+    println!(
+        "MBOS H3 same-principal flood: {} channels held after {} requests; other principal List {} us",
+        stalled.len(),
+        sent,
+        us
+    );
     t.check(
         all_held && refused && own && ok && read && us < 1_000_000,
         "15 stalled channels of one principal are held in its quota; its live channel and another principal are served",
@@ -787,12 +842,17 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
         slowest = slowest.max(t0.elapsed().as_micros() as u64);
     }
     let (ok, us) = timed_list(y);
-    println!("MBOS H3 notification pressure: {} commits, slowest {} us; other principal List {} us", committed, slowest, us);
+    println!(
+        "MBOS H3 notification pressure: {} commits, slowest {} us; other principal List {} us",
+        committed, slowest, us
+    );
     t.check(
         committed == 80 && slowest < 1_000_000 && ok && us < 1_000_000,
         "commits and other principals are not slowed by a watcher that does not read",
     );
-    watcher.write(&Request::List.encode(1), &mut Vec::new()).unwrap();
+    watcher
+        .write(&Request::List.encode(1), &mut Vec::new())
+        .unwrap();
     // Let the service answer while the watcher's queue is still full.
     vibe_rt::time::sleep(Duration::from_millis(500));
     let (mut notices, mut mine, mut answered) = (0, true, false);
@@ -811,7 +871,10 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
             _ => break,
         }
     }
-    println!("MBOS H3 notification pressure: watcher read {} notices, then its reply: {}", notices, answered);
+    println!(
+        "MBOS H3 notification pressure: watcher read {} notices, then its reply: {}",
+        notices, answered
+    );
     t.check(
         notices == vibe_rt::abi::limits::CHANNEL_QUEUE_MAX && mine && answered,
         "a watcher with a full queue of notices holds one queue and is answered once it reads",
@@ -825,10 +888,15 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
 
     // Revocation with replies queued: one channel with an unread reply, one stalled.
     let first = Channel::from_handle(ctl.bind(LATE, false).unwrap());
-    first.write(&Request::List.encode(1), &mut Vec::new()).unwrap();
+    first
+        .write(&Request::List.encode(1), &mut Vec::new())
+        .unwrap();
     let readable = first
         .as_handle()
-        .wait(vibe_rt::abi::signals::READABLE, Some(Instant::now() + Duration::from_secs(5)))
+        .wait(
+            vibe_rt::abi::signals::READABLE,
+            Some(Instant::now() + Duration::from_secs(5)),
+        )
         .is_ok();
     let stalled = Channel::from_handle(ctl.bind(LATE, false).unwrap());
     let sent = flood(&stalled);
@@ -843,10 +911,23 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
     while !refused && Instant::now() < end {
         refused = cut(&first.call(&Request::List));
     }
-    refused &= cut(&first.call(&Request::Read { id: nid, rev: 0, offset: 0 }));
+    refused &= cut(&first.call(&Request::Read {
+        id: nid,
+        rev: 0,
+        offset: 0,
+    }));
     let (ok, us) = timed_list(y);
     let mut regranted = Client::from_handle(ctl.bind(LATE, false).unwrap());
-    println!("MBOS H3 revoke with queued replies: {} stalled requests; other principal List {} us (readable {} queued {} held {} refused {} served {})", sent, us, readable, queued, held(&stalled), refused, ok);
+    println!(
+        "MBOS H3 revoke with queued replies: {} stalled requests; other principal List {} us (readable {} queued {} held {} refused {} served {})",
+        sent,
+        us,
+        readable,
+        queued,
+        held(&stalled),
+        refused,
+        ok
+    );
     t.check(
         readable && queued && sent > 0 && held(&stalled) && refused && ok && us < 1_000_000,
         "after revocation, replies queued earlier stay readable, nothing new is served, other principals are",
@@ -857,76 +938,208 @@ fn ipc_isolation(t: &mut T, ctl: &Control, a: &mut Client, y: &mut Client, id: u
     );
 }
 
-fn governance(t:&mut T,ctl:&Control) {
-    let mut a=Client::from_handle(ctl.bind(USER,true).unwrap());
-    let mut proposer=Client::from_handle(ctl.bind_governance(3001,false).unwrap());
-    let mut approver=Client::from_handle(ctl.bind_governance(3002,true).unwrap());
-    let mut self_approver=Client::from_handle(ctl.bind_governance(3001,true).unwrap());
-    let Ok((id,1))=a.create("Governed note","before") else {t.check(false,"governed object created");return;};
-    let ask=|c:&mut Client,base|c.call(&Request::ProposeText{id,base,text:"after".into(),reason:"reviewed change".into()});
-    let Ok(Reply::Proposal{proposal,digest,..})=ask(&mut proposer,1) else {t.check(false,"proposal prepared");return;};
-    t.check(ask(&mut proposer,0)==Err(Failure::Service(E::Conflict)) &&
-        matches!(approver.call(&Request::ReviewProposal{proposal}),Ok(Reply::Proposal{..})) &&
-        denied(&proposer.call(&Request::Write{id,base:1,text:"bypass".into()})) &&
-        denied(&self_approver.call(&Request::ApproveProposal{proposal,digest})) &&
-        denied(&a.call(&Request::ApproveProposal{proposal,digest})) &&
-        denied(&proposer.call(&Request::ApproveProposal{proposal,digest})) &&
-        doc(&mut a,id,0)==Some((1,"before".into())),
-        "proposal-only authority and independent approval");
-    t.check(a.write(id,1,"concurrent")==Ok(2) &&
-        approver.call(&Request::ApproveProposal{proposal,digest})==Err(Failure::Service(E::Conflict)),
-        "stale governed proposal rejected");
-    let Ok(Reply::Proposal{proposal,digest,..})=ask(&mut proposer,2) else {t.check(false,"new proposal prepared");return;};
-    t.check(matches!(approver.call(&Request::ReviewProposal{proposal}),Ok(Reply::Proposal{principal:3001,..})) &&
-        approver.call(&Request::ApproveProposal{proposal,digest:[0;32]})==Err(Failure::Service(E::Conflict)) &&
-        approver.call(&Request::ApproveProposal{proposal,digest})==Ok(Reply::Committed{id,rev:3}) &&
-        approver.call(&Request::ApproveProposal{proposal,digest})==Err(Failure::Service(E::NotFound)),
-        "exact candidate independently approved and consumed once");
-    t.check(doc(&mut a,id,0)==Some((3,"after".into())), "approved text committed");
-    let mut backup=Client::from_handle(ctl.bind_backup(USER).unwrap());
-    t.check(backup.backup().ok().and_then(|b|journal::replay(&b).ok()).is_some_and(|r|
-        r.store.get(id).is_some_and(|o|o.latest().principal==3001 &&
-            o.latest().approval.as_ref().is_some_and(|a|a.approver==3002&&a.reason=="reviewed change"))),
-        "approval and change share a single durable record");
+fn governance(t: &mut T, ctl: &Control) {
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let mut proposer = Client::from_handle(ctl.bind_governance(3001, false).unwrap());
+    let mut approver = Client::from_handle(ctl.bind_governance(3002, true).unwrap());
+    let mut self_approver = Client::from_handle(ctl.bind_governance(3001, true).unwrap());
+    let Ok((id, 1)) = a.create("Governed note", "before") else {
+        t.check(false, "governed object created");
+        return;
+    };
+    let ask = |c: &mut Client, base| {
+        c.call(&Request::ProposeText {
+            id,
+            base,
+            text: "after".into(),
+            reason: "reviewed change".into(),
+        })
+    };
+    let Ok(Reply::Proposal {
+        proposal, digest, ..
+    }) = ask(&mut proposer, 1)
+    else {
+        t.check(false, "proposal prepared");
+        return;
+    };
+    t.check(
+        ask(&mut proposer, 0) == Err(Failure::Service(E::Conflict))
+            && matches!(
+                approver.call(&Request::ReviewProposal { proposal }),
+                Ok(Reply::Proposal { .. })
+            )
+            && denied(&proposer.call(&Request::Write {
+                id,
+                base: 1,
+                text: "bypass".into(),
+            }))
+            && denied(&self_approver.call(&Request::ApproveProposal { proposal, digest }))
+            && denied(&a.call(&Request::ApproveProposal { proposal, digest }))
+            && denied(&proposer.call(&Request::ApproveProposal { proposal, digest }))
+            && doc(&mut a, id, 0) == Some((1, "before".into())),
+        "proposal-only authority and independent approval",
+    );
+    t.check(
+        a.write(id, 1, "concurrent") == Ok(2)
+            && approver.call(&Request::ApproveProposal { proposal, digest })
+                == Err(Failure::Service(E::Conflict)),
+        "stale governed proposal rejected",
+    );
+    let Ok(Reply::Proposal {
+        proposal, digest, ..
+    }) = ask(&mut proposer, 2)
+    else {
+        t.check(false, "new proposal prepared");
+        return;
+    };
+    t.check(
+        matches!(
+            approver.call(&Request::ReviewProposal { proposal }),
+            Ok(Reply::Proposal {
+                principal: 3001,
+                ..
+            })
+        ) && approver.call(&Request::ApproveProposal {
+            proposal,
+            digest: [0; 32],
+        }) == Err(Failure::Service(E::Conflict))
+            && approver.call(&Request::ApproveProposal { proposal, digest })
+                == Ok(Reply::Committed { id, rev: 3 })
+            && approver.call(&Request::ApproveProposal { proposal, digest })
+                == Err(Failure::Service(E::NotFound)),
+        "exact candidate independently approved and consumed once",
+    );
+    t.check(
+        doc(&mut a, id, 0) == Some((3, "after".into())),
+        "approved text committed",
+    );
+    let mut backup = Client::from_handle(ctl.bind_backup(USER).unwrap());
+    t.check(
+        backup
+            .backup()
+            .ok()
+            .and_then(|b| journal::replay(&b).ok())
+            .is_some_and(|r| {
+                r.store.get(id).is_some_and(|o| {
+                    o.latest().principal == 3001
+                        && o.latest()
+                            .approval
+                            .as_ref()
+                            .is_some_and(|a| a.approver == 3002 && a.reason == "reviewed change")
+                })
+            }),
+        "approval and change share a single durable record",
+    );
 }
 
-fn semantic_graph(t:&mut T,ctl:&Control) {
-    use mbos_client::model::{semantic::{Properties,Reference,Value},graph::Impact};
-    let mut a=Client::from_handle(ctl.bind(USER,true).unwrap());
-    let mut b=Client::from_handle(ctl.bind(READER,false).unwrap());
-    let Ok((target,1))=a.create("Semantic source","old") else {t.check(false,"semantic source created");return;};
-    let Ok((dependent,1))=a.create("Semantic dependent","links") else {t.check(false,"semantic dependent created");return;};
-    let properties=Properties::from([
-        ("live".into(),Value::Reference(Reference{id:target,revision:0})),
-        ("pinned".into(),Value::Reference(Reference{id:target,revision:1})),
-        ("enabled".into(),Value::Boolean(true)),
+fn semantic_graph(t: &mut T, ctl: &Control) {
+    use mbos_client::model::{
+        graph::Impact,
+        semantic::{Properties, Reference, Value},
+    };
+    let mut a = Client::from_handle(ctl.bind(USER, true).unwrap());
+    let mut b = Client::from_handle(ctl.bind(READER, false).unwrap());
+    let Ok((target, 1)) = a.create("Semantic source", "old") else {
+        t.check(false, "semantic source created");
+        return;
+    };
+    let Ok((dependent, 1)) = a.create("Semantic dependent", "links") else {
+        t.check(false, "semantic dependent created");
+        return;
+    };
+    let properties = Properties::from([
+        (
+            "live".into(),
+            Value::Reference(Reference {
+                id: target,
+                revision: 0,
+            }),
+        ),
+        (
+            "pinned".into(),
+            Value::Reference(Reference {
+                id: target,
+                revision: 1,
+            }),
+        ),
+        ("enabled".into(), Value::Boolean(true)),
     ]);
-    t.check(a.write_properties(dependent,1,properties.clone())==Ok(2) &&
-        b.properties(dependent,0)==Ok((2,properties.clone(),None)),
-        "native typed properties visible across channels");
-    t.check(b.write_properties(dependent,2,Properties::new())==Err(Failure::Service(E::Denied)) &&
-        a.write_properties(dependent,1,Properties::new())==Err(Failure::Service(E::Conflict)) &&
-        a.write_properties(dependent,2,Properties::from([("bad".into(),Value::Reference(Reference{id:u64::MAX,revision:0}))]))==Err(Failure::Service(E::NotFound)),
-        "semantic write rejects read-only, stale and dangling requests");
-    let mut scoped=Client::from_handle(a.delegate_object(dependent,true).unwrap());
-    t.check(scoped.properties(dependent,0)==Err(Failure::Service(E::Denied)) &&
-        scoped.write_properties(dependent,2,Properties::new())==Err(Failure::Service(E::Denied)) &&
-        scoped.trace(Reference{id:dependent,revision:0},false)==Ok(Vec::new()) &&
-        denied(&scoped.call(&Request::Restore{id:dependent,base:2,rev:1})),
-        "restricted channel cannot read hidden references or erase them");
-    let by_link=alloc::format!("live:{target}");
-    t.check(search(&mut scoped,&by_link)==Some(alloc::vec![]) &&
-        search(&mut a,&by_link)==Some(alloc::vec![dependent]),
-        "search by a link never reveals a target the channel cannot read");
-    t.check(a.preview_text(target,1,"new").is_ok_and(|(_,v)|v==alloc::vec![Impact{id:dependent,distance:1}]) &&
-        a.write(target,1,"new")==Ok(2),
-        "native preview identifies real live dependent");
-    t.check(b.trace(Reference{id:dependent,revision:0},false).is_ok_and(|v|
-        v.len()==2 && v[0].resolved_revision==2 && v[1].resolved_revision==1) &&
-        b.impact(target)==Ok(alloc::vec![Impact{id:dependent,distance:1}]),
-        "native live and pinned trace resolves exact revisions");
-    t.check(b.properties(dependent,1)==Ok((1,Properties::new(),None)),
-        "prior property snapshot unchanged");
+    t.check(
+        a.write_properties(dependent, 1, properties.clone()) == Ok(2)
+            && b.properties(dependent, 0) == Ok((2, properties.clone(), None)),
+        "native typed properties visible across channels",
+    );
+    t.check(
+        b.write_properties(dependent, 2, Properties::new()) == Err(Failure::Service(E::Denied))
+            && a.write_properties(dependent, 1, Properties::new())
+                == Err(Failure::Service(E::Conflict))
+            && a.write_properties(
+                dependent,
+                2,
+                Properties::from([(
+                    "bad".into(),
+                    Value::Reference(Reference {
+                        id: u64::MAX,
+                        revision: 0,
+                    }),
+                )]),
+            ) == Err(Failure::Service(E::NotFound)),
+        "semantic write rejects read-only, stale and dangling requests",
+    );
+    let mut scoped = Client::from_handle(a.delegate_object(dependent, true).unwrap());
+    t.check(
+        scoped.properties(dependent, 0) == Err(Failure::Service(E::Denied))
+            && scoped.write_properties(dependent, 2, Properties::new())
+                == Err(Failure::Service(E::Denied))
+            && scoped.trace(
+                Reference {
+                    id: dependent,
+                    revision: 0,
+                },
+                false,
+            ) == Ok(Vec::new())
+            && denied(&scoped.call(&Request::Restore {
+                id: dependent,
+                base: 2,
+                rev: 1,
+            })),
+        "restricted channel cannot read hidden references or erase them",
+    );
+    let by_link = alloc::format!("live:{target}");
+    t.check(
+        search(&mut scoped, &by_link) == Some(alloc::vec![])
+            && search(&mut a, &by_link) == Some(alloc::vec![dependent]),
+        "search by a link never reveals a target the channel cannot read",
+    );
+    t.check(
+        a.preview_text(target, 1, "new").is_ok_and(|(_, v)| {
+            v == alloc::vec![Impact {
+                id: dependent,
+                distance: 1
+            }]
+        }) && a.write(target, 1, "new") == Ok(2),
+        "native preview identifies real live dependent",
+    );
+    t.check(
+        b.trace(
+            Reference {
+                id: dependent,
+                revision: 0,
+            },
+            false,
+        )
+        .is_ok_and(|v| v.len() == 2 && v[0].resolved_revision == 2 && v[1].resolved_revision == 1)
+            && b.impact(target)
+                == Ok(alloc::vec![Impact {
+                    id: dependent,
+                    distance: 1
+                }]),
+        "native live and pinned trace resolves exact revisions",
+    );
+    t.check(
+        b.properties(dependent, 1) == Ok((1, Properties::new(), None)),
+        "prior property snapshot unchanged",
+    );
 }
 
 /// Waits (10 s at most) until the restarted service answers a new channel.
@@ -1064,12 +1277,27 @@ fn second(t: &mut T, ctl: &Control) {
         entry(&mut a, id).is_some_and(|e| e.collection == "Work" && !e.trashed),
         "collection and trash state after reboot",
     );
-    let graph = find(&mut a,"Semantic source").zip(find(&mut a,"Semantic dependent"));
-    t.check(graph.is_some_and(|((source,_),(dependent,_))|
-        a.impact(source)==Ok(alloc::vec![mbos_client::model::graph::Impact{id:dependent,distance:1}]) &&
-        a.trace(mbos_client::model::semantic::Reference{id:dependent,revision:0},false)
-            .is_ok_and(|v|v.len()==2 && v[0].resolved_revision==2 && v[1].resolved_revision==1)),
-        "semantic graph survives reboot");
+    let graph = find(&mut a, "Semantic source").zip(find(&mut a, "Semantic dependent"));
+    t.check(
+        graph.is_some_and(|((source, _), (dependent, _))| {
+            a.impact(source)
+                == Ok(alloc::vec![mbos_client::model::graph::Impact {
+                    id: dependent,
+                    distance: 1
+                }])
+                && a.trace(
+                    mbos_client::model::semantic::Reference {
+                        id: dependent,
+                        revision: 0,
+                    },
+                    false,
+                )
+                .is_ok_and(|v| {
+                    v.len() == 2 && v[0].resolved_revision == 2 && v[1].resolved_revision == 1
+                })
+        }),
+        "semantic graph survives reboot",
+    );
     let big = long_text(300 * 1024);
     t.check(
         find(&mut a, THESIS)
@@ -1098,13 +1326,30 @@ fn files(t: &mut T, a: &mut Client) {
         t.check(false, "files: a binary file stored as a new object");
         return;
     };
-    t.check(a.read_bytes(id, 0) == Ok((1, pdf.clone())), "a binary file reads back byte for byte");
-    t.check(search(a, "Quote.pdf") == Some(alloc::vec![id]), "a file is found by its name");
-    let v2 = alloc::vec![0xffu8, 0, 0xfe];
-    t.check(a.put_bytes(id, 1, "", &v2) == Ok((id, 2)) && a.read_bytes(id, 0) == Ok((2, v2.clone())), "an import as a new revision keeps the identity");
-    t.check(a.read_bytes(id, 1) == Ok((1, pdf.clone())), "the first content stays in the history");
     t.check(
-        a.call(&Request::Restore { id, base: 2, rev: 1 }) == Ok(Reply::Committed { id, rev: 3 }) && a.read_bytes(id, 0) == Ok((3, pdf.clone())),
+        a.read_bytes(id, 0) == Ok((1, pdf.clone())),
+        "a binary file reads back byte for byte",
+    );
+    t.check(
+        search(a, "Quote.pdf") == Some(alloc::vec![id]),
+        "a file is found by its name",
+    );
+    let v2 = alloc::vec![0xffu8, 0, 0xfe];
+    t.check(
+        a.put_bytes(id, 1, "", &v2) == Ok((id, 2)) && a.read_bytes(id, 0) == Ok((2, v2.clone())),
+        "an import as a new revision keeps the identity",
+    );
+    t.check(
+        a.read_bytes(id, 1) == Ok((1, pdf.clone())),
+        "the first content stays in the history",
+    );
+    t.check(
+        a.call(&Request::Restore {
+            id,
+            base: 2,
+            rev: 1,
+        }) == Ok(Reply::Committed { id, rev: 3 })
+            && a.read_bytes(id, 0) == Ok((3, pdf.clone())),
         "restoring a file revision brings its content back",
     );
     let malformed = Err(Failure::Service(E::Malformed));
@@ -1117,7 +1362,10 @@ fn files(t: &mut T, a: &mut Client) {
         "stale, renaming, unnamed and text reads are refused without mutation",
     );
     let mut scoped = Client::from_handle(a.delegate_object(id, true).unwrap());
-    t.check(scoped.put_bytes(id, 3, "", &v2) == Err(Failure::Service(E::Denied)), "an object-scoped channel cannot store a file");
+    t.check(
+        scoped.put_bytes(id, 3, "", &v2) == Err(Failure::Service(E::Denied)),
+        "an object-scoped channel cannot store a file",
+    );
 }
 
 /// Step 6 (ADR-0023): a type defined and revised, entities bound, migrated explicitly,
@@ -1125,32 +1373,101 @@ fn files(t: &mut T, a: &mut Client) {
 fn types(t: &mut T, a: &mut Client) {
     use mbos_client::model::schema::{Kind, Rule, Schema};
     use mbos_client::model::semantic::{Properties, Reference, Value};
-    let email = |req| Schema::from([("email".into(), Rule { kind: Kind::Text, required: req })]);
+    let email = |req| {
+        Schema::from([(
+            "email".into(),
+            Rule {
+                kind: Kind::Text,
+                required: req,
+            },
+        )])
+    };
     let malformed = Err(Failure::Service(E::Malformed));
-    let (Ok((ty, 1)), Ok((p, 1))) = (a.create("Person type", ""), a.create("Mario Rossi", "")) else {
+    let (Ok((ty, 1)), Ok((p, 1))) = (a.create("Person type", ""), a.create("Mario Rossi", ""))
+    else {
         t.check(false, "types: create the type and the entity");
         return;
     };
-    t.check(a.define_schema(ty, 1, email(true)) == Ok(2) && a.schema(ty, 0) == Ok((2, Some(email(true)))), "a type is defined and read back");
+    t.check(
+        a.define_schema(ty, 1, email(true)) == Ok(2)
+            && a.schema(ty, 0) == Ok((2, Some(email(true)))),
+        "a type is defined and read back",
+    );
     let mario = Properties::from([("email".into(), Value::Text("m.rossi@example.org".into()))]);
     t.check(
-        a.bind_schema(p, 1, Reference { id: ty, revision: 2 }, Properties::new()) == malformed
-            && a.bind_schema(p, 1, Reference { id: ty, revision: 0 }, mario.clone()) == malformed
-            && a.bind_schema(p, 1, Reference { id: ty, revision: 2 }, mario.clone()) == Ok(2),
+        a.bind_schema(
+            p,
+            1,
+            Reference {
+                id: ty,
+                revision: 2,
+            },
+            Properties::new(),
+        ) == malformed
+            && a.bind_schema(
+                p,
+                1,
+                Reference {
+                    id: ty,
+                    revision: 0,
+                },
+                mario.clone(),
+            ) == malformed
+            && a.bind_schema(
+                p,
+                1,
+                Reference {
+                    id: ty,
+                    revision: 2,
+                },
+                mario.clone(),
+            ) == Ok(2),
         "an entity needs its required field and a pinned type revision",
     );
-    t.check(a.write_properties(ty, 2, Properties::new()) == malformed, "a type cannot get fields");
-    t.check(a.write_properties(p, 2, Properties::new()) == malformed && stamps(a, p).len() == 2, "a typed entity keeps its required field");
+    t.check(
+        a.write_properties(ty, 2, Properties::new()) == malformed,
+        "a type cannot get fields",
+    );
+    t.check(
+        a.write_properties(p, 2, Properties::new()) == malformed && stamps(a, p).len() == 2,
+        "a typed entity keeps its required field",
+    );
     let mut phone = email(true);
-    phone.insert("phone".into(), Rule { kind: Kind::Text, required: true });
+    phone.insert(
+        "phone".into(),
+        Rule {
+            kind: Kind::Text,
+            required: true,
+        },
+    );
     t.check(a.define_schema(ty, 2, phone) == Ok(3), "the type evolves");
     t.check(
-        a.bind_schema(p, 2, Reference { id: ty, revision: 3 }, mario.clone()) == malformed && stamps(a, p).len() == 2,
+        a.bind_schema(
+            p,
+            2,
+            Reference {
+                id: ty,
+                revision: 3,
+            },
+            mario.clone(),
+        ) == malformed
+            && stamps(a, p).len() == 2,
         "an incompatible migration is refused without mutation",
     );
     let mut both = mario.clone();
     both.insert("phone".into(), Value::Text("+39 06 123".into()));
-    t.check(a.bind_schema(p, 2, Reference { id: ty, revision: 3 }, both) == Ok(3), "an explicit migration");
+    t.check(
+        a.bind_schema(
+            p,
+            2,
+            Reference {
+                id: ty,
+                revision: 3,
+            },
+            both,
+        ) == Ok(3),
+        "an explicit migration",
+    );
     let (by_phone, by_email) = (search(a, "phone:06"), search(a, "email:ROSSI"));
     t.check(
         by_phone == Some(alloc::vec![p]) && by_email == Some(alloc::vec![p]),
@@ -1159,7 +1476,15 @@ fn types(t: &mut T, a: &mut Client) {
     let mut scoped = Client::from_handle(a.delegate_object(p, true).unwrap());
     t.check(
         scoped.define_schema(p, 3, email(false)) == Err(Failure::Service(E::Denied))
-            && scoped.bind_schema(p, 3, Reference { id: ty, revision: 3 }, Properties::new()) == Err(Failure::Service(E::Denied))
+            && scoped.bind_schema(
+                p,
+                3,
+                Reference {
+                    id: ty,
+                    revision: 3,
+                },
+                Properties::new(),
+            ) == Err(Failure::Service(E::Denied))
             && scoped.schema(ty, 0) == Err(Failure::Service(E::Denied)),
         "an object-scoped channel neither defines nor binds nor reads other types",
     );
@@ -1172,9 +1497,13 @@ fn stamps(c: &mut Client, id: u64) -> Vec<(String, String, bool, bool)> {
     match c.call(&Request::History { id }) {
         Ok(Reply::History { revisions, .. }) => revisions
             .iter()
-            .map(|r| r.stamp.as_ref().map_or((String::new(), String::new(), false, false), |s| {
-                (s.source.clone(), s.reason.clone(), s.time > 0, s.anomaly)
-            }))
+            .map(|r| {
+                r.stamp
+                    .as_ref()
+                    .map_or((String::new(), String::new(), false, false), |s| {
+                        (s.source.clone(), s.reason.clone(), s.time > 0, s.anomaly)
+                    })
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -1182,10 +1511,16 @@ fn stamps(c: &mut Client, id: u64) -> Vec<(String, String, bool, bool)> {
 
 /// What `provenance` committed, as `stamps` reads it back.
 fn expected_stamps() -> Vec<(String, String, bool, bool)> {
-    [("desktop", "first offer"), ("desktop", "second offer"), ("desktop", ""), ("restore", "back to the first"), ("editor", "")]
-        .iter()
-        .map(|(s, r)| (String::from(*s), String::from(*r), true, false))
-        .collect()
+    [
+        ("desktop", "first offer"),
+        ("desktop", "second offer"),
+        ("desktop", ""),
+        ("restore", "back to the first"),
+        ("editor", ""),
+    ]
+    .iter()
+    .map(|(s, r)| (String::from(*s), String::from(*r), true, false))
+    .collect()
 }
 
 /// ADR-0022: every commit is stamped by the service with its clock, a source it derives
@@ -1194,24 +1529,42 @@ fn provenance(t: &mut T, ctl: &Control, a: &mut Client) {
     let note = |c: &mut Client, source: &str, reason: &str| c.note(source, reason);
     let made = note(a, "", "first offer").and_then(|()| a.create(PROVENANCE, "v1"));
     let Ok((id, 1)) = made else {
-        t.check(false, &format!("provenance: create with a reason: {made:?}"));
+        t.check(
+            false,
+            &format!("provenance: create with a reason: {made:?}"),
+        );
         return;
     };
-    t.check(note(a, "", "second offer").and_then(|()| a.write(id, 1, "v2")) == Ok(2), "a reason noted for a write");
+    t.check(
+        note(a, "", "second offer").and_then(|()| a.write(id, 1, "v2")) == Ok(2),
+        "a reason noted for a write",
+    );
     // A note belongs to the very next request: a refused one spends it.
     t.check(
-        note(a, "", "lost").is_ok() && a.write(id, 1, "stale") == Err(Failure::Service(E::Conflict)) && a.write(id, 2, "v3") == Ok(3),
+        note(a, "", "lost").is_ok()
+            && a.write(id, 1, "stale") == Err(Failure::Service(E::Conflict))
+            && a.write(id, 2, "v3") == Ok(3),
         "a note is dropped with the request it preceded",
     );
     t.check(
         note(a, "", "back to the first").is_ok()
-            && a.call(&Request::Restore { id, base: 3, rev: 1 }) == Ok(Reply::Committed { id, rev: 4 }),
+            && a.call(&Request::Restore {
+                id,
+                base: 3,
+                rev: 1,
+            }) == Ok(Reply::Committed { id, rev: 4 }),
         "a restore is stamped as a restore",
     );
     let mut editor = Client::from_handle(a.delegate_object(id, true).unwrap());
-    t.check(editor.write(id, 4, "v5") == Ok(5), "an object-scoped channel writes");
+    t.check(
+        editor.write(id, 4, "v5") == Ok(5),
+        "an object-scoped channel writes",
+    );
     let got = stamps(a, id);
-    t.check(got == expected_stamps(), &format!("time, source and reason of every revision: {got:?}"));
+    t.check(
+        got == expected_stamps(),
+        &format!("time, source and reason of every revision: {got:?}"),
+    );
     let malformed = Err(Failure::Service(E::Malformed));
     t.check(
         note(a, "restore", "") == malformed
@@ -1223,22 +1576,39 @@ fn provenance(t: &mut T, ctl: &Control, a: &mut Client) {
     );
     // Step 5: the revision current at a time, from the service's stamps.
     let times: Vec<u64> = match a.call(&Request::History { id }) {
-        Ok(Reply::History { revisions, .. }) => revisions.iter().filter_map(|r| r.stamp.as_ref().map(|s| s.time)).collect(),
+        Ok(Reply::History { revisions, .. }) => revisions
+            .iter()
+            .filter_map(|r| r.stamp.as_ref().map(|s| s.time))
+            .collect(),
         _ => Vec::new(),
     };
     t.check(
         times.len() == 5
-            && a.as_of(id, times[1]).is_ok_and(|(rev, name, first, links)| rev == 2 && name == PROVENANCE && first > 0 && first <= times[0] && links.is_empty())
+            && a.as_of(id, times[1])
+                .is_ok_and(|(rev, name, first, links)| {
+                    rev == 2
+                        && name == PROVENANCE
+                        && first > 0
+                        && first <= times[0]
+                        && links.is_empty()
+                })
             && a.as_of(id, u64::MAX).is_ok_and(|v| v.0 == 5)
             && a.as_of(id, 1).is_ok_and(|v| v.0 == 0)
             && editor.as_of(1, u64::MAX) == Err(Failure::Service(E::Denied)),
         "as of a time: the revision then; nothing before the first dated record; scope enforced",
     );
     let mut reader = Client::from_handle(ctl.bind(READER, false).unwrap());
-    t.check(note(&mut reader, "", "why") == Err(Failure::Service(E::Denied)), "a read-only channel cannot note");
+    t.check(
+        note(&mut reader, "", "why") == Err(Failure::Service(E::Denied)),
+        "a read-only channel cannot note",
+    );
     let imported = note(a, "import:quote.txt", "").and_then(|()| a.create("Imported quote", "q"));
     t.check(
-        imported.is_ok_and(|(q, _)| stamps(a, q).first().is_some_and(|s| s.0 == "import:quote.txt")),
+        imported.is_ok_and(|(q, _)| {
+            stamps(a, q)
+                .first()
+                .is_some_and(|s| s.0 == "import:quote.txt")
+        }),
         "an import names its file as the source",
     );
 }
@@ -1289,45 +1659,83 @@ fn damaged(t: &mut T, ctl: &Control) {
     );
 }
 
-const RESTORE_TARGET:&str="/data/restore-target.mbos";
-const RESTORE_OLD:&str="/data/restore-old.mbos";
+const RESTORE_TARGET: &str = "/data/restore-target.mbos";
+const RESTORE_OLD: &str = "/data/restore-old.mbos";
 
-fn restore_prepare(t:&mut T,ctl:&Control) {
-    let mut c=Client::from_handle(ctl.bind_backup(USER).unwrap());
+fn restore_prepare(t: &mut T, ctl: &Control) {
+    let mut c = Client::from_handle(ctl.bind_backup(USER).unwrap());
     // Use a large target to make staging observable; the active journal later diverges.
-    let text=long_text(900*1024);
-    let Ok((id,1))=c.create("Restore crash test",&text) else {t.check(false,"restore fixture created");return;};
+    let text = long_text(900 * 1024);
+    let Ok((id, 1)) = c.create("Restore crash test", &text) else {
+        t.check(false, "restore fixture created");
+        return;
+    };
     for base in 1..=3 {
-        let next=format!("version {base}\n{text}");
-        if c.write(id,base,&next)!=Ok(base+1) {t.check(false,"restore fixture revised");return;}
+        let next = format!("version {base}\n{text}");
+        if c.write(id, base, &next) != Ok(base + 1) {
+            t.check(false, "restore fixture revised");
+            return;
+        }
     }
-    let target=c.backup().unwrap_or_default();
-    t.check(journal::replay(&target).is_ok_and(|r|r.torn==0) &&
-        fs::write(RESTORE_TARGET,&target).is_ok(),"complete restore target saved");
+    let target = c.backup().unwrap_or_default();
+    t.check(
+        journal::replay(&target).is_ok_and(|r| r.torn == 0)
+            && fs::write(RESTORE_TARGET, &target).is_ok(),
+        "complete restore target saved",
+    );
     // Modify an existing object after saving target so both images are distinguishable.
-    t.check(c.write(id,4,"active state differs")==Ok(5),"active journal diverges from target");
-    let old=c.backup().unwrap_or_default();
-    t.check(old!=target && journal::replay(&old).is_ok_and(|r|r.torn==0) &&
-        fs::write(RESTORE_OLD,&old).is_ok(),"complete old journal saved");
+    t.check(
+        c.write(id, 4, "active state differs") == Ok(5),
+        "active journal diverges from target",
+    );
+    let old = c.backup().unwrap_or_default();
+    t.check(
+        old != target
+            && journal::replay(&old).is_ok_and(|r| r.torn == 0)
+            && fs::write(RESTORE_OLD, &old).is_ok(),
+        "complete old journal saved",
+    );
 }
 
-fn restore_crash(t:&mut T,ctl:&Control) {
-    let mut c=Client::from_handle(ctl.bind_backup(USER).unwrap());
-    let Some(head)=fs::read(RESTORE_TARGET).ok().and_then(|b|journal::replay(&b).ok()).map(|r|r.head)
-        else {t.check(false,"restore target readable");return;};
-    t.check(matches!(restore(&mut c,RESTORE_TARGET,head),Ok(Reply::Restored{..})),"restore acknowledged");
+fn restore_crash(t: &mut T, ctl: &Control) {
+    let mut c = Client::from_handle(ctl.bind_backup(USER).unwrap());
+    let Some(head) = fs::read(RESTORE_TARGET)
+        .ok()
+        .and_then(|b| journal::replay(&b).ok())
+        .map(|r| r.head)
+    else {
+        t.check(false, "restore target readable");
+        return;
+    };
+    t.check(
+        matches!(
+            restore(&mut c, RESTORE_TARGET, head),
+            Ok(Reply::Restored { .. })
+        ),
+        "restore acknowledged",
+    );
     println!("MBOS RESTORE ACKNOWLEDGED");
 }
 
-fn restore_verify(t:&mut T,ctl:&Control) {
-    let mut c=Client::from_handle(ctl.bind_backup(USER).unwrap());
-    let current=c.backup().unwrap_or_default();
-    let old=fs::read(RESTORE_OLD).unwrap_or_default();
-    let target=fs::read(RESTORE_TARGET).unwrap_or_default();
-    t.check(!current.is_empty() && (current==old || current==target) &&
-        journal::replay(&current).is_ok_and(|r|r.torn==0),"exact old or target journal after cut");
-    println!("MBOS RESTORE RECOVERED {}",if current==target {"target"} else {"old"});
-    t.check(find(&mut c,"Restore crash test").is_some(),"restored service usable");
+fn restore_verify(t: &mut T, ctl: &Control) {
+    let mut c = Client::from_handle(ctl.bind_backup(USER).unwrap());
+    let current = c.backup().unwrap_or_default();
+    let old = fs::read(RESTORE_OLD).unwrap_or_default();
+    let target = fs::read(RESTORE_TARGET).unwrap_or_default();
+    t.check(
+        !current.is_empty()
+            && (current == old || current == target)
+            && journal::replay(&current).is_ok_and(|r| r.torn == 0),
+        "exact old or target journal after cut",
+    );
+    println!(
+        "MBOS RESTORE RECOVERED {}",
+        if current == target { "target" } else { "old" }
+    );
+    t.check(
+        find(&mut c, "Restore crash test").is_some(),
+        "restored service usable",
+    );
 }
 
 fn hammer(ctl: &Control) {
@@ -1378,12 +1786,21 @@ fn verify(t: &mut T, ctl: &Control) {
     }
     t.check(intact, &format!("all {rev} revisions intact"));
     let dated = find(&mut a, PROVENANCE).map(|(p, _)| stamps(&mut a, p));
-    t.check(dated == Some(expected_stamps()), "time, source and reason survive power cuts");
+    t.check(
+        dated == Some(expected_stamps()),
+        "time, source and reason survive power cuts",
+    );
     let times = match a.call(&Request::History { id }) {
-        Ok(Reply::History { revisions, .. }) => revisions.iter().filter_map(|r| r.stamp.as_ref().map(|s| s.time)).collect(),
+        Ok(Reply::History { revisions, .. }) => revisions
+            .iter()
+            .filter_map(|r| r.stamp.as_ref().map(|s| s.time))
+            .collect(),
         _ => Vec::new(),
     };
-    t.check(!times.is_empty() && times.iter().all(|&t| t > 0), &format!("power-cut revisions are dated ({} stamped)", times.len()));
+    t.check(
+        !times.is_empty() && times.iter().all(|&t| t > 0),
+        &format!("power-cut revisions are dated ({} stamped)", times.len()),
+    );
     t.check(
         a.call(&Request::Write {
             id,
@@ -1411,9 +1828,9 @@ fn main() -> i32 {
         "damaged" => damaged(&mut t, &ctl),
         "hammer" => hammer(&ctl),
         "verify" => verify(&mut t, &ctl),
-        "restore-prepare" => restore_prepare(&mut t,&ctl),
-        "restore-crash" => restore_crash(&mut t,&ctl),
-        "restore-verify" => restore_verify(&mut t,&ctl),
+        "restore-prepare" => restore_prepare(&mut t, &ctl),
+        "restore-crash" => restore_crash(&mut t, &ctl),
+        "restore-verify" => restore_verify(&mut t, &ctl),
         _ => t.check(false, "unknown phase"),
     }
     if t.failed == 0 {
