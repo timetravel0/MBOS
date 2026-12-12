@@ -64,8 +64,8 @@ use alloc::vec::Vec;
 use mbos_client::model::proto::{Entry, Reply, Request as Req, RevInfo};
 use mbos_client::model::schema::{Kind, Rule, Schema};
 use mbos_client::model::semantic::{Reference, Value};
-use mbos_client::model::trace::Relation;
 use mbos_client::model::store::{Field, valid_name};
+use mbos_client::model::trace::Relation;
 use mbos_client::model::{Error as ModelError, MAX_JOURNAL, MAX_NAME, MAX_TEXT};
 use mbos_client::{Client, Failure};
 use vibe_app::dialogs::{DialogMsg, Dialogs, FileDialog, MessageBox};
@@ -216,8 +216,19 @@ fn parse_time(s: &str) -> Option<u64> {
     if !(2..=3).contains(&c.len()) {
         return None;
     }
-    let (h, mi, sec, end) = (c[0], c[1], c.get(2).copied().unwrap_or(59), 1_000_000_000 - 1);
-    if !(1970..=2500).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || mi > 59 || sec > 59 {
+    let (h, mi, sec, end) = (
+        c[0],
+        c[1],
+        c.get(2).copied().unwrap_or(59),
+        1_000_000_000 - 1,
+    );
+    if !(1970..=2500).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&day)
+        || h > 23
+        || mi > 59
+        || sec > 59
+    {
         return None;
     }
     // Howard Hinnant's days_from_civil.
@@ -247,9 +258,20 @@ fn kind_name(k: Kind) -> &'static str {
 /// A change held while its impact is shown: committed on confirmation, dropped on Cancel.
 enum Pending {
     /// Object, base, key, removal, the whole new field map.
-    Field(u64, u64, String, bool, mbos_client::model::semantic::Properties),
+    Field(
+        u64,
+        u64,
+        String,
+        bool,
+        mbos_client::model::semantic::Properties,
+    ),
     /// Object, base, the type revision, the fields it keeps.
-    Bind(u64, u64, Reference, mbos_client::model::semantic::Properties),
+    Bind(
+        u64,
+        u64,
+        Reference,
+        mbos_client::model::semantic::Properties,
+    ),
     /// Object, base, the revision restored.
     Restore(u64, u64, u64),
     /// The file, the object it revises, base.
@@ -257,7 +279,11 @@ enum Pending {
 }
 
 fn steps(distance: usize) -> String {
-    if distance == 1 { String::from("direct") } else { format!("{distance} steps") }
+    if distance == 1 {
+        String::from("direct")
+    } else {
+        format!("{distance} steps")
+    }
 }
 
 /// "2026-12-09 14:03:22 UTC", or why there is no time.
@@ -266,7 +292,10 @@ fn long_time(ns: u64) -> String {
         return String::from("time not available (no clock)");
     }
     let d = DateTime::from_unix_ns(ns);
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", d.year, d.month, d.day, d.hour, d.minute, d.second)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        d.year, d.month, d.day, d.hour, d.minute, d.second
+    )
 }
 
 /// "12-09 14:03" for the history list.
@@ -276,7 +305,14 @@ fn short_time(r: &RevInfo) -> String {
         Some(t) if t.time == 0 => String::from("no clock"),
         Some(t) => {
             let d = DateTime::from_unix_ns(t.time);
-            format!("{:02}-{:02} {:02}:{:02}{}", d.month, d.day, d.hour, d.minute, if t.anomaly { " !" } else { "" })
+            format!(
+                "{:02}-{:02} {:02}:{:02}{}",
+                d.month,
+                d.day,
+                d.hour,
+                d.minute,
+                if t.anomaly { " !" } else { "" }
+            )
         }
     }
 }
@@ -1064,12 +1100,25 @@ impl Explorer {
         self.noted(ui);
         let kind = if text.is_some() { "text" } else { "file" };
         if into.is_some() {
-            println!("objects: imported {} as revision {} of object {} ({}, {} bytes)", path, rev, id, kind, bytes.len());
+            println!(
+                "objects: imported {} as revision {} of object {} ({}, {} bytes)",
+                path,
+                rev,
+                id,
+                kind,
+                bytes.len()
+            );
             self.say(ui, &format!("Imported {file} as revision {rev}"));
             self.rev = 0;
             return self.reload(ui, Some(id));
         }
-        println!("objects: imported {} as object {} ({}, {} bytes)", path, id, kind, bytes.len());
+        println!(
+            "objects: imported {} as object {} ({}, {} bytes)",
+            path,
+            id,
+            kind,
+            bytes.len()
+        );
         self.say(ui, &format!("Imported \u{201c}{name}\u{201d}"));
         self.show_new(ui, id);
     }
@@ -1247,8 +1296,16 @@ impl Explorer {
             // A file revision has no text: say what it is instead (no viewer, D3).
             if text.is_empty() {
                 if let Some(Ok((_, b))) = self.client.as_mut().map(|c| c.read_bytes(id, self.rev)) {
-                    text = format!("File, {} bytes. Documents keeps it as it is: export it (Ctrl+E) to open it in another program.", b.len());
-                    println!("objects: file object {} revision {}: {} bytes", id, self.rev, b.len());
+                    text = format!(
+                        "File, {} bytes. Documents keeps it as it is: export it (Ctrl+E) to open it in another program.",
+                        b.len()
+                    );
+                    println!(
+                        "objects: file object {} revision {}: {} bytes",
+                        id,
+                        self.rev,
+                        b.len()
+                    );
                 }
             }
             ui.set_text(self.preview, &text);
@@ -1266,7 +1323,15 @@ impl Explorer {
 
     /// The field editor (and Restore) work on the present only.
     fn editable(&mut self, ui: &mut Ui<Msg>, on: bool) {
-        for w in [self.fname, self.kind, self.set_btn, self.remove_btn, self.required, self.type_pick, self.apply_btn] {
+        for w in [
+            self.fname,
+            self.kind,
+            self.set_btn,
+            self.remove_btn,
+            self.required,
+            self.type_pick,
+            self.apply_btn,
+        ] {
             ui.set_enabled(w, on);
         }
         if on {
@@ -1292,7 +1357,10 @@ impl Explorer {
             return;
         }
         let Some(time) = parse_time(&typed) else {
-            return self.say(ui, "Type a date as YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS (UTC).");
+            return self.say(
+                ui,
+                "Type a date as YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS (UTC).",
+            );
         };
         let (rev, name, first, links) = match self.client.as_mut().map(|c| c.as_of(id, time)) {
             Some(Ok(v)) => v,
@@ -1301,14 +1369,22 @@ impl Explorer {
         };
         if rev == 0 {
             let why = if first == 0 || time < first {
-                format!("No dated history before {}: nothing to show.", long_time(first))
+                format!(
+                    "No dated history before {}: nothing to show.",
+                    long_time(first)
+                )
             } else {
-                format!("\u{201c}{name}\u{201d} did not exist yet at {}.", long_time(time))
+                format!(
+                    "\u{201c}{name}\u{201d} did not exist yet at {}.",
+                    long_time(time)
+                )
             };
             println!("objects: as of: object {} refused: {}", id, why);
             return self.say(ui, &why);
         }
-        let Some(text) = self.read(ui, id, rev) else { return };
+        let Some(text) = self.read(ui, id, rev) else {
+            return;
+        };
         let properties = match self.client.as_mut().map(|c| c.properties(id, rev)) {
             Some(Ok((_, p, _))) => p,
             Some(Err(f)) => return self.say(ui, &describe(f)),
@@ -1320,7 +1396,10 @@ impl Explorer {
         let mut rows: Vec<DetailRow> = alloc::vec![(
             None,
             None,
-            format!("As of {}, read-only: revision {rev} \u{b7} {name}", long_time(time)),
+            format!(
+                "As of {}, read-only: revision {rev} \u{b7} {name}",
+                long_time(time)
+            ),
         )];
         rows.extend(self.provenance(rev));
         let mut nfields = 0;
@@ -1340,7 +1419,11 @@ impl Explorer {
                 (false, 0) => String::from("live, did not exist then"),
                 (false, r) => format!("live, then rev. {r}"),
             };
-            rows.push((Some(l.id), None, format!("Link  {} -> {} ({how})", l.key, l.name)));
+            rows.push((
+                Some(l.id),
+                None,
+                format!("Link  {} -> {} ({how})", l.key, l.name),
+            ));
         }
         if nfields == 0 && links.is_empty() {
             rows.push((None, None, String::from("No fields or links")));
@@ -1351,7 +1434,13 @@ impl Explorer {
             .and_then(|l| l.0.iter().position(|(r, _)| r.rev == rev));
         ui.set_selected(self.revs, sel);
         self.editable(ui, false);
-        self.say(ui, &format!("Viewing as of {} (read-only). Clear \u{201c}As of\u{201d} to go back.", long_time(time)));
+        self.say(
+            ui,
+            &format!(
+                "Viewing as of {} (read-only). Clear \u{201c}As of\u{201d} to go back.",
+                long_time(time)
+            ),
+        );
         println!(
             "objects: as of object {}: revision {}, {} fields, {} links",
             id,
@@ -1393,20 +1482,45 @@ impl Explorer {
         let mut rows = self.provenance(rev);
         if let Some(b) = binding {
             let latest = self.all.iter().find(|e| e.id == b.id).map_or(0, |e| e.rev);
-            let newer = if latest > b.revision { format!(", latest {latest}: Apply type to move") } else { String::new() };
-            rows.push((Some(b.id), None, format!("Type: {} (revision {}{newer})", self.name_of(b.id), b.revision)));
+            let newer = if latest > b.revision {
+                format!(", latest {latest}: Apply type to move")
+            } else {
+                String::new()
+            };
+            rows.push((
+                Some(b.id),
+                None,
+                format!(
+                    "Type: {} (revision {}{newer})",
+                    self.name_of(b.id),
+                    b.revision
+                ),
+            ));
         }
         self.is_type = schema.is_some();
         if let Some(schema) = &schema {
-            rows.push((None, None, String::from("This is a type: Set and Remove change its fields")));
+            rows.push((
+                None,
+                None,
+                String::from("This is a type: Set and Remove change its fields"),
+            ));
             for (k, r) in schema {
-                rows.push((None, None, format!(
-                    "Type field  {k} \u{b7} {}{}",
-                    kind_name(r.kind),
-                    if r.required { " \u{b7} required" } else { "" }
-                )));
+                rows.push((
+                    None,
+                    None,
+                    format!(
+                        "Type field  {k} \u{b7} {}{}",
+                        kind_name(r.kind),
+                        if r.required { " \u{b7} required" } else { "" }
+                    ),
+                ));
             }
-            println!("objects: type object {} revision {}: {} fields", id, rev, schema.len());
+            println!(
+                "objects: type object {} revision {}: {} fields",
+                id,
+                rev,
+                schema.len()
+            );
         }
         let fields: Vec<DetailRow> = properties
             .iter()
@@ -1432,9 +1546,17 @@ impl Explorer {
                     Some(e.target.id),
                     Some((k.clone(), Value::Reference(e.target))),
                     if e.target.revision == 0 {
-                        format!("Link  {k} -> {} (live, now rev. {})", self.name_of(e.target.id), e.resolved_revision)
+                        format!(
+                            "Link  {k} -> {} (live, now rev. {})",
+                            self.name_of(e.target.id),
+                            e.resolved_revision
+                        )
                     } else {
-                        format!("Link  {k} -> {} (pinned, rev. {})", self.name_of(e.target.id), e.target.revision)
+                        format!(
+                            "Link  {k} -> {} (pinned, rev. {})",
+                            self.name_of(e.target.id),
+                            e.target.revision
+                        )
                     },
                 )),
                 _ => None,
@@ -1455,7 +1577,11 @@ impl Explorer {
                     format!("Used by  {} \u{b7} {k} (live)", self.name_of(e.source.id)),
                 )),
                 Relation::Property(_) => None,
-                Relation::Schema => Some((Some(e.source.id), None, format!("Used by  {} \u{b7} type", self.name_of(e.source.id)))),
+                Relation::Schema => Some((
+                    Some(e.source.id),
+                    None,
+                    format!("Used by  {} \u{b7} type", self.name_of(e.source.id)),
+                )),
                 Relation::RestoredFrom => None,
             })
             .collect();
@@ -1482,14 +1608,29 @@ impl Explorer {
         rows.extend(users);
         // What a change to it now can affect: live links only, followed transitively.
         let (affects, naffects) = match impact {
-            Ok(v) if v.is_empty() => (alloc::vec![(None, None, String::from("Affects no other documents"))], 0),
+            Ok(v) if v.is_empty() => (
+                alloc::vec![(None, None, String::from("Affects no other documents"))],
+                0,
+            ),
             Ok(v) => {
                 let n = v.len();
-                (v.iter().map(|i| (Some(i.id), None, format!("Affects  {} ({})", self.name_of(i.id), steps(i.distance)))).collect(), n)
+                (
+                    v.iter()
+                        .map(|i| {
+                            (
+                                Some(i.id),
+                                None,
+                                format!("Affects  {} ({})", self.name_of(i.id), steps(i.distance)),
+                            )
+                        })
+                        .collect(),
+                    n,
+                )
             }
-            Err(Failure::Service(ModelError::Exhausted)) => {
-                (alloc::vec![(None, None, String::from("Affects more than 256 documents"))], usize::MAX)
-            }
+            Err(Failure::Service(ModelError::Exhausted)) => (
+                alloc::vec![(None, None, String::from("Affects more than 256 documents"))],
+                usize::MAX,
+            ),
             Err(f) => return Err(f),
         };
         rows.extend(affects);
@@ -1498,7 +1639,11 @@ impl Explorer {
         println!(
             "objects: impact object {}: {} affected, {} pinned not affected",
             id,
-            if naffects == usize::MAX { String::from("more than 256") } else { format!("{naffects}") },
+            if naffects == usize::MAX {
+                String::from("more than 256")
+            } else {
+                format!("{naffects}")
+            },
             npinned
         );
         println!(
@@ -1520,18 +1665,39 @@ impl Explorer {
         };
         let mut rows = Vec::new();
         match &r.stamp {
-            None => rows.push((None, None, format!("Changed  time not recorded \u{b7} {who}"))),
+            None => rows.push((
+                None,
+                None,
+                format!("Changed  time not recorded \u{b7} {who}"),
+            )),
             Some(t) => {
-                rows.push((None, None, format!("Changed  {} \u{b7} {who} \u{b7} {}", long_time(t.time), t.source)));
+                rows.push((
+                    None,
+                    None,
+                    format!(
+                        "Changed  {} \u{b7} {who} \u{b7} {}",
+                        long_time(t.time),
+                        t.source
+                    ),
+                ));
                 if t.anomaly {
-                    rows.push((None, None, String::from("Clock anomaly: earlier than the change before it")));
+                    rows.push((
+                        None,
+                        None,
+                        String::from("Clock anomaly: earlier than the change before it"),
+                    ));
                 }
                 if !t.reason.is_empty() {
                     rows.push((None, None, format!("Reason  {}", t.reason)));
                 }
                 println!(
                     "objects: provenance object {} revision {}: time {} anomaly {} source {} reason \"{}\"",
-                    self.id.unwrap_or(0), rev, t.time, t.anomaly, t.source, t.reason
+                    self.id.unwrap_or(0),
+                    rev,
+                    t.time,
+                    t.anomaly,
+                    t.source,
+                    t.reason
                 );
             }
         }
@@ -1601,7 +1767,12 @@ impl Explorer {
 
     /// The link-target dropdown offers every readable document outside the Trash.
     fn update_targets(&mut self, ui: &mut Ui<Msg>) {
-        let targets: Vec<u64> = self.all.iter().filter(|e| !e.trashed).map(|e| e.id).collect();
+        let targets: Vec<u64> = self
+            .all
+            .iter()
+            .filter(|e| !e.trashed)
+            .map(|e| e.id)
+            .collect();
         if targets != self.targets {
             let names: Vec<String> = targets.iter().map(|&t| self.name_of(t)).collect();
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1609,7 +1780,12 @@ impl Explorer {
             ui.set_selected(self.target, if targets.is_empty() { None } else { Some(0) });
             self.targets = targets;
         }
-        let types: Vec<u64> = self.all.iter().filter(|e| e.is_type && !e.trashed).map(|e| e.id).collect();
+        let types: Vec<u64> = self
+            .all
+            .iter()
+            .filter(|e| e.is_type && !e.trashed)
+            .map(|e| e.id)
+            .collect();
         if types != self.types {
             let mut names = alloc::vec![String::from(MAKE_TYPE)];
             names.extend(types.iter().map(|&t| format!("Type: {}", self.name_of(t))));
@@ -1641,32 +1817,47 @@ impl Explorer {
         if pick == 0 {
             let key = String::from(ui.text(self.fname).trim());
             if !mbos_client::model::semantic::valid_key(&key) {
-                self.say(ui, "Name its first field on the left: a type has at least one field.");
+                self.say(
+                    ui,
+                    "Name its first field on the left: a type has at least one field.",
+                );
                 ui.focus(self.fname);
                 return;
             }
-            let rule = Rule { kind: self.rule_kind(ui), required: ui.checked(self.required) };
+            let rule = Rule {
+                kind: self.rule_kind(ui),
+                required: ui.checked(self.required),
+            };
             if !self.note(ui, "") {
                 return;
             }
             let schema = Schema::from([(key, rule)]);
-            return match self.client.as_mut().map(|c| c.define_schema(id, base, schema)) {
+            return match self
+                .client
+                .as_mut()
+                .map(|c| c.define_schema(id, base, schema))
+            {
                 Some(Ok(rev)) => {
                     println!("objects: object {} is a type at revision {}", id, rev);
                     self.rev = 0;
                     self.reload(ui, Some(id));
                 }
-                Some(Err(Failure::Service(ModelError::Malformed))) => {
-                    self.say(ui, "Only a document without fields or type can become a type.")
-                }
+                Some(Err(Failure::Service(ModelError::Malformed))) => self.say(
+                    ui,
+                    "Only a document without fields or type can become a type.",
+                ),
                 Some(Err(f)) => self.say(ui, &describe(f)),
                 None => {}
             };
         }
-        let Some(&tid) = self.types.get(pick - 1) else { return };
+        let Some(&tid) = self.types.get(pick - 1) else {
+            return;
+        };
         let (Some((trev, Some(schema))), Some((_, properties, _))) = (
             self.client.as_mut().and_then(|c| c.schema(tid, 0).ok()),
-            self.client.as_mut().and_then(|c| c.properties(id, base).ok()),
+            self.client
+                .as_mut()
+                .and_then(|c| c.properties(id, base).ok()),
         ) else {
             return self.say(ui, "The type or the document could not be read.");
         };
@@ -1681,7 +1872,9 @@ impl Explorer {
             };
             match schema.get(k) {
                 None => wrong.push(format!("{k}: not a field of {tname}")),
-                Some(r) if r.kind != kind => wrong.push(format!("{k}: should be {}", kind_name(r.kind))),
+                Some(r) if r.kind != kind => {
+                    wrong.push(format!("{k}: should be {}", kind_name(r.kind)))
+                }
                 Some(_) => {}
             }
         }
@@ -1691,20 +1884,45 @@ impl Explorer {
             }
         }
         if !wrong.is_empty() {
-            println!("objects: type {} revision {} refused for object {}: {}", tid, trev, id, wrong.join("; "));
-            let mut text = format!("\u{201c}{}\u{201d} does not fit {tname} (revision {trev}). Nothing was changed.", self.name_of(id));
+            println!(
+                "objects: type {} revision {} refused for object {}: {}",
+                tid,
+                trev,
+                id,
+                wrong.join("; ")
+            );
+            let mut text = format!(
+                "\u{201c}{}\u{201d} does not fit {tname} (revision {trev}). Nothing was changed.",
+                self.name_of(id)
+            );
             for w in &wrong {
                 text.push_str(&format!("\n\u{2022} {w}"));
             }
             self.dialogs.message(
                 ui,
-                MessageBox::new("Fields do not fit the type", &text).icon(Icon::Warning).button("OK"),
+                MessageBox::new("Fields do not fit the type", &text)
+                    .icon(Icon::Warning)
+                    .button("OK"),
                 Msg::StaleAnswer,
             );
             return;
         }
         let title = format!("Apply type \u{201c}{tname}\u{201d}?");
-        self.confirm(ui, id, &title, "Apply", Pending::Bind(id, base, Reference { id: tid, revision: trev }, properties));
+        self.confirm(
+            ui,
+            id,
+            &title,
+            "Apply",
+            Pending::Bind(
+                id,
+                base,
+                Reference {
+                    id: tid,
+                    revision: trev,
+                },
+                properties,
+            ),
+        );
     }
 
     /// Commits a type binding (confirmed, or affecting nothing).
@@ -1741,25 +1959,45 @@ impl Explorer {
     /// pinned until "Apply type" moves them.
     fn edit_type(&mut self, ui: &mut Ui<Msg>, id: u64, key: String, remove: bool) {
         let base = self.rev;
-        let Some(Ok((_, Some(mut schema)))) = self.client.as_mut().map(|c| c.schema(id, base)) else {
+        let Some(Ok((_, Some(mut schema)))) = self.client.as_mut().map(|c| c.schema(id, base))
+        else {
             return self.say(ui, "The type could not be read.");
         };
         if remove {
             if schema.remove(&key).is_none() {
-                return self.say(ui, &format!("{} has no field \u{201c}{key}\u{201d}.", self.name_of(id)));
+                return self.say(
+                    ui,
+                    &format!("{} has no field \u{201c}{key}\u{201d}.", self.name_of(id)),
+                );
             }
             if schema.is_empty() {
                 return self.say(ui, "A type keeps at least one field.");
             }
         } else {
-            schema.insert(key.clone(), Rule { kind: self.rule_kind(ui), required: ui.checked(self.required) });
+            schema.insert(
+                key.clone(),
+                Rule {
+                    kind: self.rule_kind(ui),
+                    required: ui.checked(self.required),
+                },
+            );
         }
         if !self.note(ui, "") {
             return;
         }
-        match self.client.as_mut().map(|c| c.define_schema(id, base, schema)) {
+        match self
+            .client
+            .as_mut()
+            .map(|c| c.define_schema(id, base, schema))
+        {
             Some(Ok(rev)) => {
-                println!("objects: {} type field {} of object {} as revision {}", if remove { "removed" } else { "set" }, key, id, rev);
+                println!(
+                    "objects: {} type field {} of object {} as revision {}",
+                    if remove { "removed" } else { "set" },
+                    key,
+                    id,
+                    rev
+                );
                 self.rev = 0;
                 self.reload(ui, Some(id));
             }
@@ -1772,9 +2010,14 @@ impl Explorer {
     fn field_value(&self, ui: &Ui<Msg>) -> Result<Value, String> {
         let text = ui.text(self.fvalue).trim();
         match ui.selected(self.kind).unwrap_or(0) {
-            0 if text.len() > mbos_client::model::semantic::MAX_VALUE => Err("A text value holds up to 1024 bytes.".into()),
+            0 if text.len() > mbos_client::model::semantic::MAX_VALUE => {
+                Err("A text value holds up to 1024 bytes.".into())
+            }
             0 => Ok(Value::Text(text.into())),
-            1 => text.parse::<i64>().map(Value::Integer).map_err(|_| format!("\u{201c}{text}\u{201d} is not a whole number.")),
+            1 => text
+                .parse::<i64>()
+                .map(Value::Integer)
+                .map_err(|_| format!("\u{201c}{text}\u{201d} is not a whole number.")),
             2 => match text.to_lowercase().as_str() {
                 "yes" | "true" | "y" | "1" => Ok(Value::Boolean(true)),
                 "no" | "false" | "n" | "0" => Ok(Value::Boolean(false)),
@@ -1836,7 +2079,13 @@ impl Explorer {
         }
         let action = if remove { "Remove" } else { "Set" };
         let title = format!("{action} field \u{201c}{key}\u{201d}?");
-        self.confirm(ui, id, &title, action, Pending::Field(id, base, key, remove, properties));
+        self.confirm(
+            ui,
+            id,
+            &title,
+            action,
+            Pending::Field(id, base, key, remove, properties),
+        );
     }
 
     /// Before a change to `id` commits: what it can affect through live links, transitively.
@@ -1859,7 +2108,11 @@ impl Explorer {
                     if v.len() == 1 { "" } else { "s" }
                 );
                 for i in v.iter().take(8) {
-                    t.push_str(&format!("\n\u{2022} {} ({})", self.name_of(i.id), steps(i.distance)));
+                    t.push_str(&format!(
+                        "\n\u{2022} {} ({})",
+                        self.name_of(i.id),
+                        steps(i.distance)
+                    ));
                 }
                 if v.len() > 8 {
                     t.push_str(&format!("\n\u{2022} and {} more", v.len() - 8));
@@ -1867,16 +2120,23 @@ impl Explorer {
                 t.push_str("\nDocuments that pin a revision are not affected.");
                 t
             }
-            None => String::from("This change can affect more than 256 other documents through live links."),
+            None => String::from(
+                "This change can affect more than 256 other documents through live links.",
+            ),
         };
         println!(
             "objects: confirm change to object {}: affects {}",
             id,
-            affected.as_ref().map_or(String::from("more than 256"), |v| format!("{}", v.len()))
+            affected
+                .as_ref()
+                .map_or(String::from("more than 256"), |v| format!("{}", v.len()))
         );
         self.dialogs.message(
             ui,
-            MessageBox::new(title, &text).icon(Icon::Info).button(action).cancel("Cancel"),
+            MessageBox::new(title, &text)
+                .icon(Icon::Info)
+                .button(action)
+                .cancel("Cancel"),
             Msg::ImpactAnswer,
         );
     }
@@ -1887,7 +2147,9 @@ impl Explorer {
             Some(Pending::Field(id, base, key, remove, properties)) => {
                 self.save_field(ui, id, base, key, remove, properties)
             }
-            Some(Pending::Bind(id, base, ty, properties)) => self.bind(ui, id, base, ty, properties),
+            Some(Pending::Bind(id, base, ty, properties)) => {
+                self.bind(ui, id, base, ty, properties)
+            }
             Some(Pending::Restore(id, base, rev)) => self.commit_restore(ui, id, base, rev),
             Some(Pending::Revision(path, id, base)) => self.import(ui, &path, Some((id, base))),
             None => {}
@@ -1907,7 +2169,11 @@ impl Explorer {
         if !self.note(ui, "") {
             return;
         }
-        match self.client.as_mut().map(|c| c.write_properties(id, base, properties)) {
+        match self
+            .client
+            .as_mut()
+            .map(|c| c.write_properties(id, base, properties))
+        {
             Some(Ok(rev)) => {
                 self.noted(ui);
                 println!(
@@ -1917,13 +2183,22 @@ impl Explorer {
                     id,
                     rev
                 );
-                self.say(ui, &format!("{} \u{201c}{key}\u{201d}", if remove { "Removed" } else { "Set" }));
+                self.say(
+                    ui,
+                    &format!(
+                        "{} \u{201c}{key}\u{201d}",
+                        if remove { "Removed" } else { "Set" }
+                    ),
+                );
                 ui.set_text(self.fvalue, "");
                 self.rev = 0;
                 self.reload(ui, Some(id));
             }
             Some(Err(Failure::Service(ModelError::Conflict))) => {
-                println!("objects: field change on object {} refused: revision {} is not the latest", id, base);
+                println!(
+                    "objects: field change on object {} refused: revision {} is not the latest",
+                    id, base
+                );
                 let text = format!(
                     "This change was made on revision {base}, but the document is now at revision {}. Nothing was saved. Reload shows the latest revision; then make the change again.",
                     self.latest.max(base + 1)
@@ -1937,9 +2212,10 @@ impl Explorer {
                     Msg::StaleAnswer,
                 );
             }
-            Some(Err(Failure::Service(ModelError::NotFound))) => {
-                self.say(ui, "The linked document does not exist (any more): nothing saved.")
-            }
+            Some(Err(Failure::Service(ModelError::NotFound))) => self.say(
+                ui,
+                "The linked document does not exist (any more): nothing saved.",
+            ),
             Some(Err(Failure::Service(ModelError::Malformed))) => self.say(
                 ui,
                 "Not accepted: too many fields, or not what this document's type allows.",
@@ -1984,9 +2260,12 @@ impl Explorer {
         let Some(id) = self.id else { return };
         // D3: files are kept and exported, not opened.
         if self.is_file(id) {
-            return self.say(ui, "A file is kept as it is: export it (Ctrl+E) to use it in another program.");
+            return self.say(
+                ui,
+                "A file is kept as it is: export it (Ctrl+E) to use it in another program.",
+            );
         }
-        let h = match self.client.as_mut().map(|c| c.delegate_object(id,true)) {
+        let h = match self.client.as_mut().map(|c| c.delegate_object(id, true)) {
             Some(Ok(h)) => h,
             Some(Err(f)) => return self.say(ui, &describe(f)),
             None => return,
@@ -2025,7 +2304,11 @@ impl Explorer {
             .spawn()
         {
             Ok(p) => {
-                println!("objects: opened the thread of object {} (pid {})", id, p.pid());
+                println!(
+                    "objects: opened the thread of object {} (pid {})",
+                    id,
+                    p.pid()
+                );
                 self.say(ui, "Opened the Thread view");
             }
             Err(e) => self.say(ui, &format!("Cannot start Thread ({e:?})")),
@@ -2143,13 +2426,19 @@ impl App for Explorer {
                     self.set(ui, Field::Trashed(!self.trashed));
                 }
             }
-            Msg::Import => self.dialogs.file(ui, FileDialog::open().title("Import a File"), Msg::Imported),
+            Msg::Import => {
+                self.dialogs
+                    .file(ui, FileDialog::open().title("Import a File"), Msg::Imported)
+            }
             Msg::Imported(Some(p)) => self.import(ui, &p, None),
             Msg::ImportRevision => {
                 if let Some(id) = self.id {
                     self.dialogs.file(
                         ui,
-                        FileDialog::open().title(&format!("Import as a New Revision of \u{201c}{}\u{201d}", self.name_of(id))),
+                        FileDialog::open().title(&format!(
+                            "Import as a New Revision of \u{201c}{}\u{201d}",
+                            self.name_of(id)
+                        )),
                         Msg::ImportedRevision,
                     );
                 }
@@ -2168,7 +2457,9 @@ impl App for Explorer {
                     let dialog = if self.id.is_some_and(|id| self.is_file(id)) {
                         FileDialog::save(&name).title("Export File")
                     } else {
-                        FileDialog::save(&format!("{name}.txt")).title("Export Document").filter("Text", &["txt"])
+                        FileDialog::save(&format!("{name}.txt"))
+                            .title("Export Document")
+                            .filter("Text", &["txt"])
                     };
                     self.dialogs.file(ui, dialog, Msg::Exported);
                 }

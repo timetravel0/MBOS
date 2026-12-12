@@ -4,13 +4,13 @@
 //! (`revisions`, `refs`, `baselines`) is a projection derived from it by [`apply`] and can be
 //! rebuilt from scratch with [`Store::replay`].
 
-pub mod model_api;
-pub mod ontology;
-pub mod semantic;
 pub mod analysis;
 pub mod capability;
 pub mod extract;
+pub mod model_api;
 pub mod native_app;
+pub mod ontology;
+pub mod semantic;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -30,7 +30,11 @@ pub const POLICY: &str = "runtime-policy";
 
 /// Journal actor for an authenticated Linux UID: root is the administrator, others `uid:N`.
 pub fn principal(uid: u32) -> String {
-    if uid == 0 { ADMIN.to_owned() } else { format!("uid:{uid}") }
+    if uid == 0 {
+        ADMIN.to_owned()
+    } else {
+        format!("uid:{uid}")
+    }
 }
 
 /// `prev` of the first journal record.
@@ -57,20 +61,40 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let c = Connection::open(path)?;
         c.busy_timeout(std::time::Duration::from_secs(5))?;
-        c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        c.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+        )?;
         let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let tables: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table'", [], |r| r.get(0))?;
+        let tables: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )?;
         if tables > 0 && version != SCHEMA {
-            return Err(format!("unsupported database schema {version} (expected {SCHEMA}); create a new database").into());
+            return Err(format!(
+                "unsupported database schema {version} (expected {SCHEMA}); create a new database"
+            )
+            .into());
         }
-        c.execute_batch(&format!("BEGIN IMMEDIATE; {TABLES} PRAGMA user_version={SCHEMA}; COMMIT;"))?;
+        c.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {TABLES} PRAGMA user_version={SCHEMA}; COMMIT;"
+        ))?;
         Ok(Self(c))
     }
 
     /// Create or update an object. The creating actor becomes the object's authority;
     /// later revisions are accepted only from the current authority (ADR-0004).
-    pub fn put(&mut self, id: &str, kind: &str, expected: i64, value: Value, actor: &str) -> Result<i64> {
-        if matches!(kind,"artifact"|"import_receipt"){return Err("import records require semantic import".into());}
+    pub fn put(
+        &mut self,
+        id: &str,
+        kind: &str,
+        expected: i64,
+        value: Value,
+        actor: &str,
+    ) -> Result<i64> {
+        if matches!(kind, "artifact" | "import_receipt") {
+            return Err("import records require semantic import".into());
+        }
         let authority = self.authority(id)?.unwrap_or_else(|| actor.to_owned());
         self.write("put", id, kind, expected, value, actor, &authority)
     }
@@ -92,55 +116,95 @@ impl Store {
     pub fn list(&self) -> Result<Value> {
         let mut q = self.0.prepare(&format!("SELECT r.id,r.rev,r.kind,r.authority FROM revisions r JOIN ({LATEST}) l ON l.id=r.id AND l.rev=r.rev ORDER BY r.id"))?;
         let rows = q.query_map([], |r| Ok(json!({"id":r.get::<_,String>(0)?,"rev":r.get::<_,i64>(1)?,"kind":r.get::<_,String>(2)?,"authority":r.get::<_,String>(3)?})))?;
-        Ok(json!(rows.collect::<std::result::Result<Vec<_>,_>>()?))
+        Ok(json!(rows.collect::<std::result::Result<Vec<_>, _>>()?))
     }
 
     /// A flat, live file namespace. Each file read uses one database snapshot.
     pub fn model_files(&self) -> Result<Vec<String>> {
         let mut q=self.0.prepare(&format!("SELECT r.id,r.kind FROM revisions r JOIN ({LATEST}) l ON r.id=l.id AND r.rev=l.rev ORDER BY r.id"))?;
-        let rows=q.query_map([],|r| {
-            let id:String=r.get(0)?;
-            let kind:String=r.get(1)?;
-            Ok(format!("{id}.{}",if kind=="document" {"md"} else {"json"}))
+        let rows = q.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let kind: String = r.get(1)?;
+            Ok(format!(
+                "{id}.{}",
+                if kind == "document" { "md" } else { "json" }
+            ))
         })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>,_>>()?)
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    pub fn model_file(&mut self, name:&str) -> Result<String> {
-        let (id,ext)=name.rsplit_once('.').ok_or("invalid model filename")?;
+    pub fn model_file(&mut self, name: &str) -> Result<String> {
+        let (id, ext) = name.rsplit_once('.').ok_or("invalid model filename")?;
         check_id(id)?;
-        let tx=self.0.transaction()?;
-        let (kind,raw):(String,String)=tx.query_row("SELECT kind,payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        let body=match (kind.as_str(),ext) {
-            ("data"|"ontology"|"instance"|"artifact"|"import_receipt","json")=>serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)?+"\n",
-            ("document","md")=>{
-                let doc=resolve_in(&tx,id,None)?;
-                let mut text=doc["rendered"].as_str().or_else(||doc["text"].as_str()).ok_or("missing document text")?.to_owned();
+        let tx = self.0.transaction()?;
+        let (kind, raw): (String, String) = tx.query_row(
+            "SELECT kind,payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let body = match (kind.as_str(), ext) {
+            ("data" | "ontology" | "instance" | "artifact" | "import_receipt", "json") => {
+                serde_json::to_string_pretty(&serde_json::from_str::<Value>(&raw)?)? + "\n"
+            }
+            ("document", "md") => {
+                let doc = resolve_in(&tx, id, None)?;
+                let mut text = doc["rendered"]
+                    .as_str()
+                    .or_else(|| doc["text"].as_str())
+                    .ok_or("missing document text")?
+                    .to_owned();
                 text.push_str("\n\n");
-                for r in doc["resolved"].as_array().into_iter().flatten(){
-                    text+=&format!("- `{}.{}` = {} (revision {})\n",r["id"].as_str().unwrap_or_default(),r["field"].as_str().unwrap_or_default(),r["value"],r["rev"]);
+                for r in doc["resolved"].as_array().into_iter().flatten() {
+                    text += &format!(
+                        "- `{}.{}` = {} (revision {})\n",
+                        r["id"].as_str().unwrap_or_default(),
+                        r["field"].as_str().unwrap_or_default(),
+                        r["value"],
+                        r["rev"]
+                    );
                 }
                 text
             }
-            _=>return Err("file type mismatch".into()),
+            _ => return Err("file type mismatch".into()),
         };
         tx.commit()?;
         Ok(body)
     }
 
-    pub fn classify(&self,id:&str,baseline:Option<&str>)->Result<Value>{analysis::classify(&self.0,id,baseline)}
-    pub fn what_if(&mut self,id:&str,expected:i64,value:Value,actor:&str)->Result<Value>{analysis::what_if(&mut self.0,id,expected,value,actor)}
-    pub fn coverage(&self,rule:&Value,baseline:Option<&str>)->Result<Value>{analysis::coverage(&self.0,rule,baseline)}
-    pub fn reconcile(&self,plan:&Value)->Result<Value>{analysis::reconcile(&self.0,plan)}
-    pub fn semantic_context(&self) -> Result<Value> { semantic::context(&self.0) }
-    pub fn trace(&self,id:&str,baseline:Option<&str>,limit:usize)->Result<Value>{semantic::trace(&self.0,id,baseline,limit)}
-    pub fn semantic_import(&mut self,plan:&Value,actor:&str,approve:Option<&str>)->Result<Value>{semantic::import(&mut self.0,plan,actor,approve)}
-    pub fn ontologies(&self) -> Result<Value> { ontology::catalog(&self.0) }
+    pub fn classify(&self, id: &str, baseline: Option<&str>) -> Result<Value> {
+        analysis::classify(&self.0, id, baseline)
+    }
+    pub fn what_if(&mut self, id: &str, expected: i64, value: Value, actor: &str) -> Result<Value> {
+        analysis::what_if(&mut self.0, id, expected, value, actor)
+    }
+    pub fn coverage(&self, rule: &Value, baseline: Option<&str>) -> Result<Value> {
+        analysis::coverage(&self.0, rule, baseline)
+    }
+    pub fn reconcile(&self, plan: &Value) -> Result<Value> {
+        analysis::reconcile(&self.0, plan)
+    }
+    pub fn semantic_context(&self) -> Result<Value> {
+        semantic::context(&self.0)
+    }
+    pub fn trace(&self, id: &str, baseline: Option<&str>, limit: usize) -> Result<Value> {
+        semantic::trace(&self.0, id, baseline, limit)
+    }
+    pub fn semantic_import(
+        &mut self,
+        plan: &Value,
+        actor: &str,
+        approve: Option<&str>,
+    ) -> Result<Value> {
+        semantic::import(&mut self.0, plan, actor, approve)
+    }
+    pub fn ontologies(&self) -> Result<Value> {
+        ontology::catalog(&self.0)
+    }
 
     pub fn list_baselines(&self) -> Result<Value> {
         let mut q = self.0.prepare("SELECT name FROM baselines ORDER BY name")?;
-        let rows = q.query_map([], |r| r.get::<_,String>(0))?;
-        Ok(json!(rows.collect::<std::result::Result<Vec<_>,_>>()?))
+        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(json!(rows.collect::<std::result::Result<Vec<_>, _>>()?))
     }
 
     /// Ids of existing objects starting with `prefix`, in order; uses the primary-key index.
@@ -151,33 +215,63 @@ impl Store {
     }
     /// Latest revision number of `id`, without reading its payload.
     pub fn rev(&self, id: &str) -> Result<Option<i64>> {
-        Ok(self.0.query_row("SELECT MAX(rev) FROM revisions WHERE id=?", [id], |r| r.get(0))?)
+        Ok(self
+            .0
+            .query_row("SELECT MAX(rev) FROM revisions WHERE id=?", [id], |r| {
+                r.get(0)
+            })?)
     }
 
     /// Current authority of `id`, or `None` if the object does not exist.
     pub fn authority(&self, id: &str) -> Result<Option<String>> {
-        Ok(self.0.query_row("SELECT authority FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [id], |r| r.get(0)).optional()?)
+        Ok(self
+            .0
+            .query_row(
+                "SELECT authority FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&mut self, op: &str, id: &str, kind: &str, expected: i64, payload: Value, actor: &str, authority: &str) -> Result<i64> {
+    fn write(
+        &mut self,
+        op: &str,
+        id: &str,
+        kind: &str,
+        expected: i64,
+        payload: Value,
+        actor: &str,
+        authority: &str,
+    ) -> Result<i64> {
         let rev = expected.checked_add(1).ok_or("revision overflow")?;
-        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let record = seal(&tx, json!({"op": op, "id": id, "rev": rev, "kind": kind, "payload": payload, "actor": actor, "authority": authority}))?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let record = seal(
+            &tx,
+            json!({"op": op, "id": id, "rev": rev, "kind": kind, "payload": payload, "actor": actor, "authority": authority}),
+        )?;
         apply(&tx, &record)?;
         tx.commit()?;
         Ok(rev)
     }
 
     pub fn baseline(&mut self, name: &str, actor: &str) -> Result<Value> {
-        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let manifest: BTreeMap<String, i64> = {
             let mut q = tx.prepare(&format!("{LATEST} ORDER BY id"))?;
             let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<std::result::Result<_, _>>()?
         };
         let manifest = serde_json::to_value(manifest)?;
-        let record = seal(&tx, json!({"op": "baseline", "name": name, "manifest": manifest, "actor": actor}))?;
+        let record = seal(
+            &tx,
+            json!({"op": "baseline", "name": name, "manifest": manifest, "actor": actor}),
+        )?;
         apply(&tx, &record)?;
         tx.commit()?;
         Ok(manifest)
@@ -251,7 +345,9 @@ impl Store {
             return Err("projections differ from journal".into());
         }
         let digest = head(&snapshot)?;
-        if digest != fresh.head()? { return Err("journal head differs from replay".into()); }
+        if digest != fresh.head()? {
+            return Err("journal head differs from replay".into());
+        }
         snapshot.commit()?;
         Ok(json!({"records": records, "head": digest}))
     }
@@ -265,9 +361,15 @@ impl Store {
         let snapshot_head = head(&tx)?;
         let objects: Vec<(String, i64)> = match baseline {
             Some(name) => {
-                let raw: String = tx.query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| r.get(0))
-                    .optional()?.ok_or("unknown baseline")?;
-                serde_json::from_str::<BTreeMap<String, i64>>(&raw)?.into_iter().collect()
+                let raw: String = tx
+                    .query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .ok_or("unknown baseline")?;
+                serde_json::from_str::<BTreeMap<String, i64>>(&raw)?
+                    .into_iter()
+                    .collect()
             }
             None => {
                 let mut q = tx.prepare(&format!("{LATEST} ORDER BY id"))?;
@@ -276,13 +378,22 @@ impl Store {
             }
         };
         // Build in a sibling directory and rename at the end, so a failure leaves no partial view.
-        let partial = dir.with_file_name(format!(".{}.partial-{}", dir.file_name().ok_or("invalid directory")?.to_string_lossy(), std::process::id()));
+        let partial = dir.with_file_name(format!(
+            ".{}.partial-{}",
+            dir.file_name()
+                .ok_or("invalid directory")?
+                .to_string_lossy(),
+            std::process::id()
+        ));
         if dir.exists() {
             return Err("render destination must not exist".into());
         }
         std::fs::create_dir(&partial)?;
         let written = Self::render_into(&tx, &partial, &objects, baseline, &snapshot_head);
-        match written.and_then(|()| { tx.commit()?; Ok(std::fs::rename(&partial, dir)?) }) {
+        match written.and_then(|()| {
+            tx.commit()?;
+            Ok(std::fs::rename(&partial, dir)?)
+        }) {
             Ok(()) => Ok(json!({"dir": dir, "files": objects.len(), "head": snapshot_head})),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&partial);
@@ -291,7 +402,13 @@ impl Store {
         }
     }
 
-    fn render_into(tx: &Connection, partial: &Path, objects: &[(String, i64)], baseline: Option<&str>, snapshot_head: &str) -> Result<()> {
+    fn render_into(
+        tx: &Connection,
+        partial: &Path,
+        objects: &[(String, i64)],
+        baseline: Option<&str>,
+        snapshot_head: &str,
+    ) -> Result<()> {
         let mut manifest = BTreeMap::new();
         for (id, rev) in objects {
             check_id(id)?;
@@ -302,20 +419,47 @@ impl Store {
             )?;
             let (file, body) = if kind == "document" {
                 let doc = resolve_in(tx, id, baseline)?;
-                let mut md = format!("{}\n\n", doc["rendered"].as_str().or_else(||doc["text"].as_str()).unwrap_or_default());
+                let mut md = format!(
+                    "{}\n\n",
+                    doc["rendered"]
+                        .as_str()
+                        .or_else(|| doc["text"].as_str())
+                        .unwrap_or_default()
+                );
                 for r in doc["resolved"].as_array().into_iter().flatten() {
-                    md += &format!("- `{}.{}` = {} (revision {})\n", r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["value"], r["rev"]);
+                    md += &format!(
+                        "- `{}.{}` = {} (revision {})\n",
+                        r["id"].as_str().unwrap_or_default(),
+                        r["field"].as_str().unwrap_or_default(),
+                        r["value"],
+                        r["rev"]
+                    );
                 }
                 (format!("{id}.md"), md)
             } else {
-                (format!("{id}.json"), serde_json::to_string_pretty(&serde_json::from_str::<Value>(&tx.query_row("SELECT payload FROM revisions WHERE id=?1 AND rev=?2", params![id, rev], |r| r.get::<_,String>(0))?)?)? + "\n")
+                (
+                    format!("{id}.json"),
+                    serde_json::to_string_pretty(&serde_json::from_str::<Value>(&tx.query_row(
+                        "SELECT payload FROM revisions WHERE id=?1 AND rev=?2",
+                        params![id, rev],
+                        |r| r.get::<_, String>(0),
+                    )?)?)?
+                        + "\n",
+                )
             };
             use std::io::Write;
-            std::fs::OpenOptions::new().write(true).create_new(true).open(partial.join(&file))?.write_all(body.as_bytes())?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(partial.join(&file))?
+                .write_all(body.as_bytes())?;
             manifest.insert(file, json!({"id": id, "rev": rev, "kind": kind, "authority": authority, "digest": digest}));
         }
         let summary = json!({"head": snapshot_head, "baseline": baseline, "files": manifest});
-        std::fs::write(partial.join(".mbos-manifest.json"), serde_json::to_string_pretty(&summary)? + "\n")?;
+        std::fs::write(
+            partial.join(".mbos-manifest.json"),
+            serde_json::to_string_pretty(&summary)? + "\n",
+        )?;
         Ok(())
     }
 
@@ -324,71 +468,88 @@ impl Store {
     pub fn replay(&self, destination: &mut Store) -> Result<usize> {
         replay_from(&self.0, destination)
     }
-
 }
 
 fn replay_from(source: &Connection, destination: &mut Store) -> Result<usize> {
-        let mut q = source.prepare("SELECT digest,record FROM journal ORDER BY seq")?;
-        let records = q.query_map([], |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
-        let tx = destination.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let occupied: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM revisions)+(SELECT COUNT(*) FROM refs)+(SELECT COUNT(*) FROM semantic_edges)+(SELECT COUNT(*) FROM baselines)", [], |r| r.get(0))?;
-        if occupied != 0 {
-            return Err("replay destination must be empty".into());
-        }
-        for (digest,raw) in &records {
-            let record:Value=serde_json::from_str(raw)?;
-            if record["digest"].as_str()!=Some(digest.as_str()){return Err("journal digest column mismatch".into());}
-            apply(&tx, &record)?;
-        }
-        tx.commit()?;
-        Ok(records.len())
+    let mut q = source.prepare("SELECT digest,record FROM journal ORDER BY seq")?;
+    let records = q
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let tx = destination
+        .0
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let occupied: i64 = tx.query_row("SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM revisions)+(SELECT COUNT(*) FROM refs)+(SELECT COUNT(*) FROM semantic_edges)+(SELECT COUNT(*) FROM baselines)", [], |r| r.get(0))?;
+    if occupied != 0 {
+        return Err("replay destination must be empty".into());
     }
+    for (digest, raw) in &records {
+        let record: Value = serde_json::from_str(raw)?;
+        if record["digest"].as_str() != Some(digest.as_str()) {
+            return Err("journal digest column mismatch".into());
+        }
+        apply(&tx, &record)?;
+    }
+    tx.commit()?;
+    Ok(records.len())
+}
 
 fn resolve_in(tx: &Connection, id: &str, baseline: Option<&str>) -> Result<Value> {
-        let manifest: Option<BTreeMap<String, i64>> = match baseline {
-            Some(name) => {
-                let raw: String = tx.query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| r.get(0))
-                    .optional()?.ok_or("unknown baseline")?;
-                Some(serde_json::from_str(&raw)?)
-            }
-            None => None,
-        };
-        let doc_rev = match &manifest {
-            Some(m) => Some(*m.get(id).ok_or("document absent from baseline")?),
-            None => None,
-        };
-        let raw: String = tx.query_row(
+    let manifest: Option<BTreeMap<String, i64>> = match baseline {
+        Some(name) => {
+            let raw: String = tx
+                .query_row("SELECT manifest FROM baselines WHERE name=?", [name], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or("unknown baseline")?;
+            Some(serde_json::from_str(&raw)?)
+        }
+        None => None,
+    };
+    let doc_rev = match &manifest {
+        Some(m) => Some(*m.get(id).ok_or("document absent from baseline")?),
+        None => None,
+    };
+    let raw: String = tx.query_row(
             "SELECT payload FROM revisions WHERE id=?1 AND kind='document' AND (?2 IS NULL OR rev=?2) ORDER BY rev DESC LIMIT 1",
             params![id, doc_rev],
             |r| r.get(0),
         )?;
-        let doc: Value = serde_json::from_str(&raw)?;
-        let mut values = Vec::new();
-        for (target, field, pin) in doc_refs("document", &doc) {
-            let wanted = match (pin, &manifest) {
-                (Some(n), _) => Some(n),
-                (None, Some(m)) => Some(*m.get(target).ok_or("target absent from baseline")?),
-                (None, None) => None,
-            };
-            let (rev, raw): (i64, String) = tx.query_row(
+    let doc: Value = serde_json::from_str(&raw)?;
+    let mut values = Vec::new();
+    for (target, field, pin) in doc_refs("document", &doc) {
+        let wanted = match (pin, &manifest) {
+            (Some(n), _) => Some(n),
+            (None, Some(m)) => Some(*m.get(target).ok_or("target absent from baseline")?),
+            (None, None) => None,
+        };
+        let (rev, raw): (i64, String) = tx.query_row(
                 "SELECT rev, payload FROM revisions WHERE id=?1 AND (?2 IS NULL OR rev=?2) ORDER BY rev DESC LIMIT 1",
                 params![target, wanted],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let p: Value = serde_json::from_str(&raw)?;
-            values.push(json!({"id": target, "field": field, "rev": rev, "value": field_value(&p,field).ok_or("missing resolved field")?}));
-        }
-        let mut result=json!({"text": doc["text"], "resolved": values});
-        if doc["template"]==json!(true) {
-            result["rendered"]=json!(interpolate(doc["text"].as_str().ok_or("invalid template text")?, &doc, &values)?);
-        }
-        Ok(result)
+        let p: Value = serde_json::from_str(&raw)?;
+        values.push(json!({"id": target, "field": field, "rev": rev, "value": field_value(&p,field).ok_or("missing resolved field")?}));
+    }
+    let mut result = json!({"text": doc["text"], "resolved": values});
+    if doc["template"] == json!(true) {
+        result["rendered"] = json!(interpolate(
+            doc["text"].as_str().ok_or("invalid template text")?,
+            &doc,
+            &values
+        )?);
+    }
+    Ok(result)
 }
 
 /// Validate one journal record against current projections, append it to the journal and
 /// update projections. Used both for new writes and for replay, so both enforce the same rules.
 fn apply(tx: &Transaction, record: &Value) -> Result<()> {
-    let s = |k: &str| record[k].as_str().ok_or_else(|| format!("journal record missing {k}"));
+    let s = |k: &str| {
+        record[k]
+            .as_str()
+            .ok_or_else(|| format!("journal record missing {k}"))
+    };
     // Integrity (ADR-0005): each record names its predecessor's digest and carries its own.
     let digest = s("digest")?;
     if record["ts"].as_u64().is_none() {
@@ -402,7 +563,8 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
     }
     match s("op")? {
         op @ ("put" | "restore" | "transfer") => {
-            let (id, kind, actor, payload) = (s("id")?, s("kind")?, s("actor")?, &record["payload"]);
+            let (id, kind, actor, payload) =
+                (s("id")?, s("kind")?, s("actor")?, &record["payload"]);
             let authority = s("authority")?;
             let rev = record["rev"].as_i64().ok_or("journal record missing rev")?;
             check_id(id)?;
@@ -421,7 +583,9 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
             // Authority rules (ADR-0004): the creator is the first authority; only the current
             // authority may write; only `transfer` may change authority, and not the payload.
             match &previous {
-                None if op != "put" || authority != actor => return Err("a new object is created by put with the actor as authority".into()),
+                None if op != "put" || authority != actor => {
+                    return Err("a new object is created by put with the actor as authority".into())
+                }
                 None => {}
                 Some((_, prev_kind, current, prev_payload)) => {
                     if prev_kind != kind {
@@ -429,10 +593,13 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     }
                     // ADR-0018: a non-authority may write (not restore or transfer) only with a
                     // write grant in the administrator's policy, as it stands at this point.
-                    if actor != current && !(op == "put" && current == ADMIN && granted(tx, actor, id, "write")?) {
+                    if actor != current
+                        && !(op == "put" && current == ADMIN && granted(tx, actor, id, "write")?)
+                    {
                         return Err(format!("actor '{actor}' is not the authority for '{id}' (authority: '{current}')").into());
                     }
-                    if op == "transfer" && serde_json::from_str::<Value>(prev_payload)? != *payload {
+                    if op == "transfer" && serde_json::from_str::<Value>(prev_payload)? != *payload
+                    {
                         return Err("transfer must not change the payload".into());
                     }
                     if op != "transfer" && authority != current {
@@ -440,11 +607,20 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     }
                 }
             }
-            if kind=="ontology" {if let Some(p)=&previous{ontology::evolution(&serde_json::from_str::<Value>(&p.3)?,payload)?;}}
-            if matches!(kind,"artifact"|"import_receipt") && previous.is_some(){return Err("immutable import record".into());}
-            if kind=="instance" {
-                let old=previous.as_ref().map(|p|serde_json::from_str::<Value>(&p.3)).transpose()?;
-                ontology::validate_instance(tx,id,payload,old.as_ref())?;
+            if kind == "ontology" {
+                if let Some(p) = &previous {
+                    ontology::evolution(&serde_json::from_str::<Value>(&p.3)?, payload)?;
+                }
+            }
+            if matches!(kind, "artifact" | "import_receipt") && previous.is_some() {
+                return Err("immutable import record".into());
+            }
+            if kind == "instance" {
+                let old = previous
+                    .as_ref()
+                    .map(|p| serde_json::from_str::<Value>(&p.3))
+                    .transpose()?;
+                ontology::validate_instance(tx, id, payload, old.as_ref())?;
             }
             for (target, field, pin) in doc_refs(kind, payload) {
                 let raw: String = tx
@@ -455,7 +631,7 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                     )
                     .optional()?
                     .ok_or("reference target not found")?;
-                if field_value(&serde_json::from_str::<Value>(&raw)?,field).is_none() {
+                if field_value(&serde_json::from_str::<Value>(&raw)?, field).is_none() {
                     return Err("missing target field".into());
                 }
             }
@@ -464,18 +640,30 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
                 "SELECT r.field FROM refs r JOIN ({LATEST}) l ON l.id=r.src AND l.rev=r.src_rev WHERE r.dst=? AND r.pin IS NULL"
             ))?;
             for field in q.query_map([id], |r| r.get::<_, String>(0))? {
-                if field_value(payload,&field?).is_none() {
+                if field_value(payload, &field?).is_none() {
                     return Err("update breaks floating reference".into());
                 }
             }
-            tx.execute("INSERT INTO journal(digest, record) VALUES (?1,?2)", [digest, &record.to_string()])?;
+            tx.execute(
+                "INSERT INTO journal(digest, record) VALUES (?1,?2)",
+                [digest, &record.to_string()],
+            )?;
             let seq = tx.last_insert_rowid();
-            tx.execute("INSERT INTO revisions VALUES (?1,?2,?3,?4,?5,?6,?7)", params![id, rev, kind, payload.to_string(), actor, authority, seq])?;
+            tx.execute(
+                "INSERT INTO revisions VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![id, rev, kind, payload.to_string(), actor, authority, seq],
+            )?;
             for (target, field, pin) in doc_refs(kind, payload) {
-                tx.execute("INSERT INTO refs VALUES (?1,?2,?3,?4,?5)", params![id, rev, target, field, pin])?;
+                tx.execute(
+                    "INSERT INTO refs VALUES (?1,?2,?3,?4,?5)",
+                    params![id, rev, target, field, pin],
+                )?;
             }
-            for (target,relation,pin) in ontology::edges(kind,payload){
-                tx.execute("INSERT INTO semantic_edges VALUES (?1,?2,?3,?4,?5)",params![id,rev,target,relation,pin])?;
+            for (target, relation, pin) in ontology::edges(kind, payload) {
+                tx.execute(
+                    "INSERT INTO semantic_edges VALUES (?1,?2,?3,?4,?5)",
+                    params![id, rev, target, relation, pin],
+                )?;
             }
         }
         "baseline" => {
@@ -483,18 +671,33 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
             if s("actor")?.trim().is_empty() {
                 return Err("missing actor".into());
             }
-            let manifest: BTreeMap<String, i64> = serde_json::from_value(record["manifest"].clone())?;
-            if tx.query_row("SELECT 1 FROM baselines WHERE name=?", [name], |_| Ok(())).optional()?.is_some() {
+            let manifest: BTreeMap<String, i64> =
+                serde_json::from_value(record["manifest"].clone())?;
+            if tx
+                .query_row("SELECT 1 FROM baselines WHERE name=?", [name], |_| Ok(()))
+                .optional()?
+                .is_some()
+            {
                 return Err("baseline already exists".into());
             }
             for (id, rev) in &manifest {
-                let exists: i64 = tx.query_row("SELECT COUNT(*) FROM revisions WHERE id=?1 AND rev=?2", params![id, rev], |r| r.get(0))?;
+                let exists: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM revisions WHERE id=?1 AND rev=?2",
+                    params![id, rev],
+                    |r| r.get(0),
+                )?;
                 if exists != 1 {
                     return Err("baseline references missing revision".into());
                 }
             }
-            tx.execute("INSERT INTO journal(digest, record) VALUES (?1,?2)", [digest, &record.to_string()])?;
-            tx.execute("INSERT INTO baselines VALUES (?1,?2)", params![name, record["manifest"].to_string()])?;
+            tx.execute(
+                "INSERT INTO journal(digest, record) VALUES (?1,?2)",
+                [digest, &record.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO baselines VALUES (?1,?2)",
+                params![name, record["manifest"].to_string()],
+            )?;
         }
         _ => return Err("unknown journal operation".into()),
     }
@@ -506,33 +709,61 @@ fn apply(tx: &Transaction, record: &Value) -> Result<()> {
 fn check_id(id: &str) -> Result<()> {
     let ok = (1..=128).contains(&id.len())
         && !id.starts_with('.')
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if ok { Ok(()) } else { Err(format!("invalid object id '{id}'").into()) }
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("invalid object id '{id}'").into())
+    }
 }
 
 /// Does the latest administrator-owned policy grant `op` on `id` to `actor` (`uid:N`)?
 fn granted(c: &Connection, actor: &str, id: &str, op: &str) -> Result<bool> {
-    let Some(uid) = actor.strip_prefix("uid:").and_then(|n| n.parse::<u64>().ok()) else { return Ok(false) };
+    let Some(uid) = actor
+        .strip_prefix("uid:")
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return Ok(false);
+    };
     let policy: Option<(String, String)> = c
-        .query_row("SELECT authority, payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1", [POLICY], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT authority, payload FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",
+            [POLICY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
-    let Some((authority, raw)) = policy else { return Ok(false) };
+    let Some((authority, raw)) = policy else {
+        return Ok(false);
+    };
     if authority != ADMIN {
         return Ok(false);
     }
     let p: Value = serde_json::from_str(&raw)?;
-    Ok(p["grants"].as_array().is_some_and(|g| g.iter().any(|g| g["uid"].as_u64() == Some(uid) && g["id"] == id && g["op"] == op)))
+    Ok(p["grants"].as_array().is_some_and(|g| {
+        g.iter()
+            .any(|g| g["uid"].as_u64() == Some(uid) && g["id"] == id && g["op"] == op)
+    }))
 }
 
 fn head(c: &Connection) -> Result<String> {
-    let last = c.query_row("SELECT digest FROM journal ORDER BY seq DESC LIMIT 1", [], |r| r.get(0)).optional()?;
+    let last = c
+        .query_row(
+            "SELECT digest FROM journal ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
     Ok(last.unwrap_or_else(|| GENESIS.to_owned()))
 }
 
 /// Add timestamp, predecessor digest and own digest to a new record.
 fn seal(c: &Connection, mut record: Value) -> Result<Value> {
     // ponytail: wall-clock ms, recorded not trusted; not monotonic across clock changes.
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
     record["ts"] = json!(ts);
     record["prev"] = json!(head(c)?);
     record["digest"] = json!(digest_of(&record));
@@ -546,56 +777,80 @@ pub fn digest_of(record: &Value) -> String {
     if let Some(o) = r.as_object_mut() {
         o.remove("digest");
     }
-    Sha256::digest(r.to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(r.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Parse explicit {{object:field}} or {{object:field@revision}} tokens.
 pub fn template_payload(text: &str) -> Result<Value> {
-    let mut refs=Vec::new();
-    for (_,token) in template_tokens(text)? {
-        let (target,field)=token.split_once(':').ok_or("template token requires object:field")?;
+    let mut refs = Vec::new();
+    for (_, token) in template_tokens(text)? {
+        let (target, field) = token
+            .split_once(':')
+            .ok_or("template token requires object:field")?;
         check_id(target)?;
-        let (field,pin)=match field.split_once('@') {
-            Some((f,n))=>(f,Some(n.parse::<i64>()?)),
-            None=>(field,None),
+        let (field, pin) = match field.split_once('@') {
+            Some((f, n)) => (f, Some(n.parse::<i64>()?)),
+            None => (field, None),
         };
-        if field.is_empty() || !field.chars().all(|c|c.is_ascii_alphanumeric() || matches!(c,'_'|'-'|'.')) || pin.is_some_and(|n|n<=0) {
+        if field.is_empty()
+            || !field
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            || pin.is_some_and(|n| n <= 0)
+        {
             return Err("invalid template field or revision".into());
         }
-        let reference=json!({"id":target,"field":field,"rev":pin});
-        if !refs.contains(&reference){refs.push(reference);}
+        let reference = json!({"id":target,"field":field,"rev":pin});
+        if !refs.contains(&reference) {
+            refs.push(reference);
+        }
     }
     Ok(json!({"text":text,"refs":refs,"template":true}))
 }
 
-fn template_tokens(text:&str)->Result<Vec<(std::ops::Range<usize>, &str)>> {
-    let mut out=Vec::new();
-    let mut offset=0;
-    while let Some(i)=text[offset..].find("{{") {
-        let start=offset+i;
-        let body=start+2;
-        let end=body+text[body..].find("}}").ok_or("unclosed template token")?;
-        let token=&text[body..end];
-        if token.contains('{') || token.contains('}') {return Err("nested template token".into());}
-        out.push((start..end+2,token));
-        offset=end+2;
+fn template_tokens(text: &str) -> Result<Vec<(std::ops::Range<usize>, &str)>> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    while let Some(i) = text[offset..].find("{{") {
+        let start = offset + i;
+        let body = start + 2;
+        let end = body + text[body..].find("}}").ok_or("unclosed template token")?;
+        let token = &text[body..end];
+        if token.contains('{') || token.contains('}') {
+            return Err("nested template token".into());
+        }
+        out.push((start..end + 2, token));
+        offset = end + 2;
     }
     Ok(out)
 }
 
-fn interpolate(text:&str,doc:&Value,values:&[Value])->Result<String> {
-    let mut result=String::new();
-    let mut offset=0;
-    for (range,token) in template_tokens(text)? {
-        let (id,field)=token.split_once(':').ok_or("invalid template token")?;
-        let (field,pin)=match field.split_once('@'){
-            Some((f,n))=>(f,Some(n.parse::<i64>()?)),None=>(field,None),
+fn interpolate(text: &str, doc: &Value, values: &[Value]) -> Result<String> {
+    let mut result = String::new();
+    let mut offset = 0;
+    for (range, token) in template_tokens(text)? {
+        let (id, field) = token.split_once(':').ok_or("invalid template token")?;
+        let (field, pin) = match field.split_once('@') {
+            Some((f, n)) => (f, Some(n.parse::<i64>()?)),
+            None => (field, None),
         };
-        let index=doc["refs"].as_array().ok_or("missing refs")?.iter().position(|r|r["id"]==id && r["field"]==field && r["rev"].as_i64()==pin).ok_or("template reference missing")?;
-        let value=&values.get(index).ok_or("unresolved template reference")?["value"];
+        let index = doc["refs"]
+            .as_array()
+            .ok_or("missing refs")?
+            .iter()
+            .position(|r| r["id"] == id && r["field"] == field && r["rev"].as_i64() == pin)
+            .ok_or("template reference missing")?;
+        let value = &values.get(index).ok_or("unresolved template reference")?["value"];
         result.push_str(&text[offset..range.start]);
-        if let Some(s)=value.as_str(){result.push_str(s);}else{result.push_str(&value.to_string());}
-        offset=range.end;
+        if let Some(s) = value.as_str() {
+            result.push_str(s);
+        } else {
+            result.push_str(&value.to_string());
+        }
+        offset = range.end;
     }
     result.push_str(&text[offset..]);
     Ok(result)
@@ -608,10 +863,16 @@ fn validate(kind: &str, value: &Value) -> Result<()> {
         "artifact" => semantic::validate_artifact(value),
         "import_receipt" => semantic::validate_receipt(value),
         "document" if value["text"].is_string() && value["refs"].is_array() => {
-            if value["template"]==json!(true) && template_payload(value["text"].as_str().ok_or("invalid template text")?)?["refs"]!=value["refs"] {return Err("template refs must match tokens".into());}
+            if value["template"] == json!(true)
+                && template_payload(value["text"].as_str().ok_or("invalid template text")?)?["refs"]
+                    != value["refs"]
+            {
+                return Err("template refs must match tokens".into());
+            }
             for r in value["refs"].as_array().into_iter().flatten() {
                 let pin_ok = r["rev"].is_null() || r["rev"].as_i64().is_some_and(|n| n > 0);
-                if r["id"].as_str().is_none_or(str::is_empty) || !r["field"].is_string() || !pin_ok {
+                if r["id"].as_str().is_none_or(str::is_empty) || !r["field"].is_string() || !pin_ok
+                {
                     return Err("invalid reference".into());
                 }
             }
@@ -626,12 +887,25 @@ fn doc_refs<'a>(kind: &str, payload: &'a Value) -> Vec<(&'a str, &'a str, Option
     if kind != "document" {
         return Vec::new();
     }
-    payload["refs"].as_array().into_iter().flatten()
-        .map(|r| (r["id"].as_str().unwrap_or_default(), r["field"].as_str().unwrap_or_default(), r["rev"].as_i64()))
+    payload["refs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap_or_default(),
+                r["field"].as_str().unwrap_or_default(),
+                r["rev"].as_i64(),
+            )
+        })
         .collect()
 }
 
 /// Exact top-level keys take precedence; typed properties use explicit properties.NAME paths.
-fn field_value<'a>(payload:&'a Value,field:&str)->Option<&'a Value>{
-    payload.get(field).or_else(||field.strip_prefix("properties.").and_then(|key|payload.get("properties")?.get(key)))
+fn field_value<'a>(payload: &'a Value, field: &str) -> Option<&'a Value> {
+    payload.get(field).or_else(|| {
+        field
+            .strip_prefix("properties.")
+            .and_then(|key| payload.get("properties")?.get(key))
+    })
 }

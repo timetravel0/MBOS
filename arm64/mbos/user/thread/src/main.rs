@@ -88,7 +88,13 @@ fn link(e: mbos_client::model::trace::Edge) -> Link {
         Relation::Schema => (Kind::Schema, String::from("type")),
         Relation::RestoredFrom => (Kind::RestoredFrom, String::from("restored from")),
     };
-    Link { from: e.source.id, to: e.target.id, label, pinned: e.target.revision, kind }
+    Link {
+        from: e.source.id,
+        to: e.target.id,
+        label,
+        pinned: e.target.revision,
+        kind,
+    }
 }
 
 fn when(ns: u64) -> String {
@@ -96,7 +102,10 @@ fn when(ns: u64) -> String {
         return String::from("no clock");
     }
     let d = DateTime::from_unix_ns(ns);
-    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", d.year, d.month, d.day, d.hour, d.minute)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        d.year, d.month, d.day, d.hour, d.minute
+    )
 }
 
 /// `core` has no `sqrt` without `std`; a few Newton steps are plenty for pixel lengths.
@@ -157,9 +166,15 @@ impl View {
                     .children(|b| {
                         b.heading("Thread").fill().bind(&mut v.heading);
                         b.button("Impact").enabled(false).on_click(Msg::Impact);
-                        b.button("Back").icon(Icon::ArrowLeft).enabled(false).on_click(Msg::Back);
+                        b.button("Back")
+                            .icon(Icon::ArrowLeft)
+                            .enabled(false)
+                            .on_click(Msg::Back);
                     });
-                b.canvas(Color::TRANSPARENT).fill().on_event(Msg::Canvas).bind(&mut v.canvas);
+                b.canvas(Color::TRANSPARENT)
+                    .fill()
+                    .on_event(Msg::Canvas)
+                    .bind(&mut v.canvas);
                 b.column()
                     .style(PanelStyle::StatusBar)
                     .insets(Insets::new(16, 6, 16, 8))
@@ -196,7 +211,9 @@ impl View {
 
     /// Builds the thread around `id` and draws it.
     fn focus(&mut self, ui: &mut Ui<Msg>, id: u64) {
-        let Some(client) = self.client.as_mut() else { return };
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
         let mut failed = None;
         let mut fetch = |n: u64, incoming: bool| {
             if failed.is_some() {
@@ -211,9 +228,16 @@ impl View {
                 }
             }
         };
-        let names: Vec<(u64, String)> = self.entries.iter().map(|e| (e.id, e.name.clone())).collect();
+        let names: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|e| (e.id, e.name.clone()))
+            .collect();
         let name = |n: u64| {
-            names.iter().find(|(i, _)| *i == n).map_or_else(|| format!("#{n}"), |(_, s)| s.clone())
+            names
+                .iter()
+                .find(|(i, _)| *i == n)
+                .map_or_else(|| format!("#{n}"), |(_, s)| s.clone())
         };
         let t = build(id, &name, &mut fetch);
         if let Some(f) = failed {
@@ -254,7 +278,9 @@ impl View {
         if t.links.iter().all(|k| k.from == k.to) {
             parts.push(String::from("No links"));
         } else if parts.is_empty() {
-            parts.push(String::from("Sources on the left, documents that use them on the right"));
+            parts.push(String::from(
+                "Sources on the left, documents that use them on the right",
+            ));
         }
         let mut s = parts.join(" \u{b7} ");
         if l.hidden_left {
@@ -270,17 +296,33 @@ impl View {
         let Some(id) = self.selected else {
             return String::from("Click a document to see what it is and when it last changed.");
         };
-        let rev = self.entries.iter().find(|e| e.id == id).map_or(0, |e| e.rev);
-        let kind = self.type_name(id).unwrap_or_else(|| String::from("no type"));
-        format!("Selected: {} \u{b7} {} \u{b7} r{} \u{b7} {}", self.name(id), kind, rev, self.last_change)
+        let rev = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .map_or(0, |e| e.rev);
+        let kind = self
+            .type_name(id)
+            .unwrap_or_else(|| String::from("no type"));
+        format!(
+            "Selected: {} \u{b7} {} \u{b7} r{} \u{b7} {}",
+            self.name(id),
+            kind,
+            rev,
+            self.last_change
+        )
     }
 
     /// One `History` request for the selection: who, when, from where and why.
     fn read_last_change(&mut self, id: u64) -> String {
-        let Some(c) = self.client.as_mut() else { return String::new() };
+        let Some(c) = self.client.as_mut() else {
+            return String::new();
+        };
         match c.call(&Req::History { id }) {
             Ok(Reply::History { revisions, .. }) => {
-                let Some(r) = revisions.last() else { return String::from("no history") };
+                let Some(r) = revisions.last() else {
+                    return String::from("no history");
+                };
                 let who = if r.principal == mbos_client::model::SYSTEM {
                     String::from("system")
                 } else {
@@ -322,9 +364,16 @@ impl View {
     fn draw(&mut self, ui: &mut Ui<Msg>) {
         let Some(t) = self.thread.take() else { return };
         let start = Instant::now();
-        let names: Vec<(u64, String)> = self.entries.iter().map(|e| (e.id, e.name.clone())).collect();
+        let names: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|e| (e.id, e.name.clone()))
+            .collect();
         let name = |n: u64| {
-            names.iter().find(|(i, _)| *i == n).map_or_else(|| format!("#{n}"), |(_, s)| s.clone())
+            names
+                .iter()
+                .find(|(i, _)| *i == n)
+                .map_or_else(|| format!("#{n}"), |(_, s)| s.clone())
         };
         let labels: Vec<(u64, String, String, bool)> = t
             .nodes
@@ -377,7 +426,9 @@ impl View {
             // Links under the boxes; labels after, above the lines.
             let mut tags: Vec<(f32, f32, String, Color)> = Vec::new();
             for k in &t.links {
-                let (Some(src), Some(dst)) = (rect(k.to), rect(k.from)) else { continue };
+                let (Some(src), Some(dst)) = (rect(k.to), rect(k.from)) else {
+                    continue;
+                };
                 if k.from == k.to {
                     continue; // restored from an earlier revision of itself: in History
                 }
@@ -404,7 +455,11 @@ impl View {
                 let c = if grey { col.text_dim } else { col.text };
                 let y = (a.y + b.y) / 2.0;
                 // Keep the line and arrowhead visible when the boxes share a row.
-                let y = if (a.y - b.y).abs() <= d.pxf(2.0) { y - d.pxf(13.0) } else { y };
+                let y = if (a.y - b.y).abs() <= d.pxf(2.0) {
+                    y - d.pxf(13.0)
+                } else {
+                    y
+                };
                 tags.push(((a.x + b.x) / 2.0, y, text, c));
             }
             let small = TextRole::Small.style(d.theme, col.text);
@@ -419,11 +474,22 @@ impl View {
                 d.text(TextRole::Small, Point::new(x, y + d.px(3)), &text, c);
             }
             for p in &l.boxes {
-                draw_box(d, p, &name(p.id), &labels, p.id == t.focus, selected == Some(p.id));
+                draw_box(
+                    d,
+                    p,
+                    &name(p.id),
+                    &labels,
+                    p.id == t.focus,
+                    selected == Some(p.id),
+                );
             }
             placed = Some(l);
         });
-        let l = placed.unwrap_or(Layout { boxes: Vec::new(), hidden_left: false, hidden_right: false });
+        let l = placed.unwrap_or(Layout {
+            boxes: Vec::new(),
+            hidden_left: false,
+            hidden_right: false,
+        });
         let n = l.boxes.len();
         self.placed = Some(l);
         self.thread = Some(t);
@@ -441,15 +507,27 @@ impl View {
 fn ends(src: thread::Rect, dst: thread::Rect) -> (PointF, PointF) {
     let my = |r: thread::Rect| (r.y + r.h / 2) as f32;
     if src.x + src.w <= dst.x {
-        (PointF::new((src.x + src.w) as f32, my(src)), PointF::new(dst.x as f32, my(dst)))
+        (
+            PointF::new((src.x + src.w) as f32, my(src)),
+            PointF::new(dst.x as f32, my(dst)),
+        )
     } else if dst.x + dst.w <= src.x {
-        (PointF::new(src.x as f32, my(src)), PointF::new((dst.x + dst.w) as f32, my(dst)))
+        (
+            PointF::new(src.x as f32, my(src)),
+            PointF::new((dst.x + dst.w) as f32, my(dst)),
+        )
     } else if src.y < dst.y {
         let x = (src.x + src.w / 2) as f32;
-        (PointF::new(x, (src.y + src.h) as f32), PointF::new(x, dst.y as f32))
+        (
+            PointF::new(x, (src.y + src.h) as f32),
+            PointF::new(x, dst.y as f32),
+        )
     } else {
         let x = (src.x + src.w / 2) as f32;
-        (PointF::new(x, src.y as f32), PointF::new(x, (dst.y + dst.h) as f32))
+        (
+            PointF::new(x, src.y as f32),
+            PointF::new(x, (dst.y + dst.h) as f32),
+        )
     }
 }
 
@@ -479,7 +557,15 @@ fn line(c: &mut Canvas<'_>, a: PointF, b: PointF, w: f32, color: Color, dash: Op
 }
 
 /// A filled arrowhead at `b`, pointing from `a`.
-fn arrow(r: &mut Rasterizer, p: &mut Path, c: &mut Canvas<'_>, a: PointF, b: PointF, size: f32, color: Color) {
+fn arrow(
+    r: &mut Rasterizer,
+    p: &mut Path,
+    c: &mut Canvas<'_>,
+    a: PointF,
+    b: PointF,
+    size: f32,
+    color: Color,
+) {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len = sqrt(dx * dx + dy * dy);
     if len < 1.0 {
@@ -489,7 +575,10 @@ fn arrow(r: &mut Rasterizer, p: &mut Path, c: &mut Canvas<'_>, a: PointF, b: Poi
     let (bx, by) = (b.x - ux * size, b.y - uy * size);
     let (nx, ny) = (-uy * size * 0.45, ux * size * 0.45);
     p.clear();
-    p.move_to(b.x, b.y).line_to(bx + nx, by + ny).line_to(bx - nx, by - ny).close();
+    p.move_to(b.x, b.y)
+        .line_to(bx + nx, by + ny)
+        .line_to(bx - nx, by - ny)
+        .close();
     r.fill_path(c, p, &Transform::IDENTITY, color);
 }
 
@@ -515,28 +604,56 @@ fn draw_box(
             col.accent,
         );
     }
-    d.canvas.fill_rounded_rect(r, radius, if focus { col.accent_soft } else { col.control });
-    let (bw, bc) = if focus { (d.pxf(3.0), col.text) } else { (d.pxf(1.0), col.border_strong) };
+    d.canvas
+        .fill_rounded_rect(r, radius, if focus { col.accent_soft } else { col.control });
+    let (bw, bc) = if focus {
+        (d.pxf(3.0), col.text)
+    } else {
+        (d.pxf(1.0), col.border_strong)
+    };
     d.canvas.stroke_rounded_rect(r, radius, bw, bc);
-    let Some((_, second, third, is_file)) = labels.iter().find(|l| l.0 == p.id) else { return };
+    let Some((_, second, third, is_file)) = labels.iter().find(|l| l.0 == p.id) else {
+        return;
+    };
     let pad = d.px(10);
     let inner = r.w - 2 * pad;
     let shown = fit_px(d, TextRole::Body, name, inner);
-    d.text(TextRole::Body, Point::new(r.x + pad, r.y + d.px(20)), &shown, col.text);
+    d.text(
+        TextRole::Body,
+        Point::new(r.x + pad, r.y + d.px(20)),
+        &shown,
+        col.text,
+    );
     let small = TextRole::Small.style(d.theme, col.text_dim);
     let mut room = inner;
     if *is_file {
         let w = measure(&small, "file") as i32 + d.px(10);
         let tag = Rect::new(r.x + r.w - pad - w, r.y + d.px(26), w, d.px(16));
-        d.canvas.stroke_rounded_rect(tag, d.pxf(4.0), d.pxf(1.0), col.text_dim);
-        d.text(TextRole::Small, Point::new(tag.x + d.px(5), tag.y + d.px(12)), "file", col.text_dim);
+        d.canvas
+            .stroke_rounded_rect(tag, d.pxf(4.0), d.pxf(1.0), col.text_dim);
+        d.text(
+            TextRole::Small,
+            Point::new(tag.x + d.px(5), tag.y + d.px(12)),
+            "file",
+            col.text_dim,
+        );
         room -= w + d.px(6);
     }
     let s = fit_px(d, TextRole::Small, second, room);
-    d.text(TextRole::Small, Point::new(r.x + pad, r.y + d.px(38)), &s, col.text_dim);
+    d.text(
+        TextRole::Small,
+        Point::new(r.x + pad, r.y + d.px(38)),
+        &s,
+        col.text_dim,
+    );
     if !third.is_empty() {
         let s = fit_px(d, TextRole::Small, third, inner);
-        d.text(TextRole::Small, Point::new(r.x + pad, r.y + d.px(54)), &s, col.warning);
+        d.text(
+            TextRole::Small,
+            Point::new(r.x + pad, r.y + d.px(54)),
+            &s,
+            col.warning,
+        );
     }
 }
 
@@ -545,7 +662,11 @@ impl App for View {
     fn update(&mut self, ui: &mut Ui<Msg>, msg: Msg) {
         match msg {
             Msg::Canvas(CanvasEvent::Resized(_)) => self.draw(ui),
-            Msg::Canvas(CanvasEvent::PointerDown { pos, button: MouseButton::Left, .. }) => {
+            Msg::Canvas(CanvasEvent::PointerDown {
+                pos,
+                button: MouseButton::Left,
+                ..
+            }) => {
                 let id = self.placed.as_ref().and_then(|l| hit(l, pos.x, pos.y));
                 self.select(ui, id);
             }
@@ -569,7 +690,12 @@ fn main() -> i32 {
         Some(Err(f)) => (Vec::new(), Some(describe(f))),
         None => {
             println!("thread: no access to the document store");
-            (Vec::new(), Some(String::from("This app was started without access to the document store.")))
+            (
+                Vec::new(),
+                Some(String::from(
+                    "This app was started without access to the document store.",
+                )),
+            )
         }
     };
     let title = match object.and_then(|id| entries.iter().find(|e| e.id == id)) {

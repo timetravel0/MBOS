@@ -116,14 +116,23 @@ impl Builder<'_> {
                     self.nodes[i].more += 1;
                 }
             } else {
-                self.nodes.push(Node { id: other, column: target, more: 0, too_many: false });
+                self.nodes.push(Node {
+                    id: other,
+                    column: target,
+                    more: 0,
+                    too_many: false,
+                });
             }
         }
     }
 }
 
 fn ids_at(nodes: &[Node], column: i8) -> Vec<u64> {
-    let mut v: Vec<u64> = nodes.iter().filter(|n| n.column == column).map(|n| n.id).collect();
+    let mut v: Vec<u64> = nodes
+        .iter()
+        .filter(|n| n.column == column)
+        .map(|n| n.id)
+        .collect();
     v.sort_unstable();
     v
 }
@@ -138,7 +147,12 @@ pub fn build(
     fetch: &mut dyn FnMut(u64, bool) -> Fetch,
 ) -> Thread {
     let mut b = Builder {
-        nodes: alloc::vec![Node { id: focus, column: 0, more: 0, too_many: false }],
+        nodes: alloc::vec![Node {
+            id: focus,
+            column: 0,
+            more: 0,
+            too_many: false
+        }],
         pool: Vec::new(),
         cuts: Vec::new(),
         requests: 0,
@@ -158,12 +172,19 @@ pub fn build(
     let mut links: Vec<Link> = Vec::new();
     for l in b.pool {
         let drawn = b.nodes.iter().any(|n| n.id == l.from) && b.nodes.iter().any(|n| n.id == l.to);
-        let dup = links.iter().any(|k| k.from == l.from && k.to == l.to && k.label == l.label);
+        let dup = links
+            .iter()
+            .any(|k| k.from == l.from && k.to == l.to && k.label == l.label);
         if drawn && !dup {
             links.push(l);
         }
     }
-    Thread { focus, nodes: b.nodes, links, cuts: b.cuts }
+    Thread {
+        focus,
+        nodes: b.nodes,
+        links,
+        cuts: b.cuts,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,7 +231,12 @@ pub fn layout(
     min_box_w: i32,
     box_h: i32,
 ) -> Layout {
-    let widest = t.nodes.iter().map(|n| n.column.unsigned_abs() as i32).max().unwrap_or(0);
+    let widest = t
+        .nodes
+        .iter()
+        .map(|n| n.column.unsigned_abs() as i32)
+        .max()
+        .unwrap_or(0);
     let mut k = widest;
     let mut bw;
     let mut gap;
@@ -240,7 +266,15 @@ pub fn layout(
         let x = x0 + (c + k) * (bw + gap);
         for (i, (_, id)) in col.iter().enumerate() {
             let y = i as i32 * slot + (slot - box_h) / 2;
-            boxes.push(Placed { id: *id, rect: Rect { x, y, w: bw, h: box_h } });
+            boxes.push(Placed {
+                id: *id,
+                rect: Rect {
+                    x,
+                    y,
+                    w: bw,
+                    h: box_h,
+                },
+            });
         }
     }
     Layout {
@@ -277,7 +311,13 @@ mod tests {
     use alloc::vec;
 
     fn l(from: u64, to: u64) -> Link {
-        Link { from, to, label: String::from("f"), pinned: 0, kind: Kind::Field }
+        Link {
+            from,
+            to,
+            label: String::from("f"),
+            pinned: 0,
+            kind: Kind::Field,
+        }
     }
     fn nm(id: u64) -> String {
         format!("n{id:03}")
@@ -285,7 +325,10 @@ mod tests {
     fn run(g: &[Link], focus: u64) -> Thread {
         let mut f = |id: u64, inc: bool| {
             Fetch::Links(
-                g.iter().filter(|k| if inc { k.to == id } else { k.from == id }).cloned().collect(),
+                g.iter()
+                    .filter(|k| if inc { k.to == id } else { k.from == id })
+                    .cloned()
+                    .collect(),
             )
         };
         build(focus, &nm, &mut f)
@@ -333,7 +376,11 @@ mod tests {
         assert_eq!(t.nodes.len(), MAX_BOXES);
         assert!(t.cuts.contains(&Cut::Boxes));
         assert_eq!(t.nodes.iter().find(|n| n.id == 1).unwrap().more, 13);
-        assert!(t.links.iter().all(|k| t.nodes.iter().any(|n| n.id == k.from)));
+        assert!(
+            t.links
+                .iter()
+                .all(|k| t.nodes.iter().any(|n| n.id == k.from))
+        );
     }
 
     #[test]
@@ -351,7 +398,10 @@ mod tests {
         let mut f = |id: u64, inc: bool| {
             count += 1;
             Fetch::Links(
-                g.iter().filter(|k| if inc { k.to == id } else { k.from == id }).cloned().collect(),
+                g.iter()
+                    .filter(|k| if inc { k.to == id } else { k.from == id })
+                    .cloned()
+                    .collect(),
             )
         };
         let t = build(1, &nm, &mut f);
@@ -367,7 +417,10 @@ mod tests {
                 return Fetch::TooMany;
             }
             Fetch::Links(
-                g.iter().filter(|k| if inc { k.to == id } else { k.from == id }).cloned().collect(),
+                g.iter()
+                    .filter(|k| if inc { k.to == id } else { k.from == id })
+                    .cloned()
+                    .collect(),
             )
         };
         let t = build(1, &nm, &mut f);
@@ -396,7 +449,10 @@ mod tests {
         let lay = layout(&t, &nm, 800, 400, 120, 60, 30);
         let mut left: Vec<&Placed> = lay.boxes.iter().filter(|p| p.id != 1).collect();
         left.sort_by_key(|p| p.rect.y);
-        assert_eq!(left.iter().map(|p| p.id).collect::<Vec<_>>(), vec![10, 20, 30]);
+        assert_eq!(
+            left.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
     }
 
     #[test]
@@ -415,7 +471,11 @@ mod tests {
         assert!(lay.hidden_left && lay.hidden_right);
         assert_eq!(lay.boxes.len(), 5);
         assert!(lay.boxes.iter().all(|p| p.id != 4 && p.id != 7));
-        assert!(lay.boxes.iter().all(|p| p.rect.x >= 0 && p.rect.x + p.rect.w <= 400));
+        assert!(
+            lay.boxes
+                .iter()
+                .all(|p| p.rect.x >= 0 && p.rect.x + p.rect.w <= 400)
+        );
         for (i, a) in lay.boxes.iter().enumerate() {
             for b in &lay.boxes[i + 1..] {
                 let apart = a.rect.x + a.rect.w <= b.rect.x
@@ -432,7 +492,10 @@ mod tests {
         let t = run(&[l(1, 2), l(3, 1)], 1);
         let lay = layout(&t, &nm, 600, 300, 120, 60, 30);
         for p in &lay.boxes {
-            assert_eq!(hit(&lay, p.rect.x + p.rect.w / 2, p.rect.y + p.rect.h / 2), Some(p.id));
+            assert_eq!(
+                hit(&lay, p.rect.x + p.rect.w / 2, p.rect.y + p.rect.h / 2),
+                Some(p.id)
+            );
         }
         let a = lay.boxes.iter().find(|p| p.id == 2).unwrap().rect;
         assert_eq!(hit(&lay, a.x + a.w + 1, a.y + a.h / 2), None);

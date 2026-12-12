@@ -71,9 +71,12 @@ impl Control {
     }
 
     /// Trusted control channel only. Neither role has direct write access.
-    pub fn bind_governance(&self,principal:u32,approve:bool)->Result<Handle> {
-        let (client,server)=Channel::create()?;
-        self.0.write(&Ctl::BindGovernance{principal,approve}.encode(),&mut alloc::vec![server.into_handle()])?;
+    pub fn bind_governance(&self, principal: u32, approve: bool) -> Result<Handle> {
+        let (client, server) = Channel::create()?;
+        self.0.write(
+            &Ctl::BindGovernance { principal, approve }.encode(),
+            &mut alloc::vec![server.into_handle()],
+        )?;
         client.into_handle().duplicate(CLIENT_RIGHTS)
     }
 
@@ -132,31 +135,60 @@ impl Client {
     }
 
     /// Read a complete typed property snapshot, or fail if an endpoint is hidden.
-    pub fn properties(&mut self,id:u64,rev:u64)
-        -> core::result::Result<(u64,model::semantic::Properties,Option<model::semantic::Reference>),Failure> {
-        match self.call(&Request::ReadProperties{id,rev})? {
-            Reply::Properties{rev,properties,binding}=>Ok((rev,properties,binding)),
-            _=>Err(Failure::Protocol)
+    pub fn properties(
+        &mut self,
+        id: u64,
+        rev: u64,
+    ) -> core::result::Result<
+        (
+            u64,
+            model::semantic::Properties,
+            Option<model::semantic::Reference>,
+        ),
+        Failure,
+    > {
+        match self.call(&Request::ReadProperties { id, rev })? {
+            Reply::Properties {
+                rev,
+                properties,
+                binding,
+            } => Ok((rev, properties, binding)),
+            _ => Err(Failure::Protocol),
         }
     }
-    pub fn write_properties(&mut self,id:u64,base:u64,properties:model::semantic::Properties)
-        -> core::result::Result<u64,Failure> {
+    pub fn write_properties(
+        &mut self,
+        id: u64,
+        base: u64,
+        properties: model::semantic::Properties,
+    ) -> core::result::Result<u64, Failure> {
         // Prevent oversize requests before encoding; service checks all values again.
-        if properties.len()>model::semantic::MAX_PROPERTIES ||
-            properties.iter().any(|(k,v)|k.len()>model::semantic::MAX_KEY ||
-                matches!(v,model::semantic::Value::Text(s) if s.len()>model::semantic::MAX_VALUE)) {
+        if properties.len() > model::semantic::MAX_PROPERTIES || properties.iter().any(|(k, v)| {
+            k.len() > model::semantic::MAX_KEY
+                || matches!(v,model::semantic::Value::Text(s) if s.len()>model::semantic::MAX_VALUE)
+        }) {
             return Err(Failure::Service(model::Error::Malformed));
         }
-        match self.call(&Request::WriteProperties{id,base,properties})? {
-            Reply::Committed{id:actual,rev} if actual==id=>Ok(rev),
-            _=>Err(Failure::Protocol)
+        match self.call(&Request::WriteProperties {
+            id,
+            base,
+            properties,
+        })? {
+            Reply::Committed { id: actual, rev } if actual == id => Ok(rev),
+            _ => Err(Failure::Protocol),
         }
     }
 
     /// Makes `id` a type with `schema`, or revises its definition. Returns the revision.
-    pub fn define_schema(&mut self, id: u64, base: u64, schema: model::schema::Schema)
-        -> core::result::Result<u64, Failure> {
-        if schema.len() > model::semantic::MAX_PROPERTIES || schema.keys().any(|k| k.len() > model::semantic::MAX_KEY) {
+    pub fn define_schema(
+        &mut self,
+        id: u64,
+        base: u64,
+        schema: model::schema::Schema,
+    ) -> core::result::Result<u64, Failure> {
+        if schema.len() > model::semantic::MAX_PROPERTIES
+            || schema.keys().any(|k| k.len() > model::semantic::MAX_KEY)
+        {
             return Err(Failure::Service(model::Error::Malformed));
         }
         match self.call(&Request::DefineSchema { id, base, schema })? {
@@ -166,22 +198,35 @@ impl Client {
     }
 
     /// Makes `id` an entity of type `binding` (a pinned revision) with `properties`.
-    pub fn bind_schema(&mut self, id: u64, base: u64, binding: model::semantic::Reference,
-        properties: model::semantic::Properties) -> core::result::Result<u64, Failure> {
+    pub fn bind_schema(
+        &mut self,
+        id: u64,
+        base: u64,
+        binding: model::semantic::Reference,
+        properties: model::semantic::Properties,
+    ) -> core::result::Result<u64, Failure> {
         if properties.len() > model::semantic::MAX_PROPERTIES ||
             properties.iter().any(|(k, v)| k.len() > model::semantic::MAX_KEY ||
                 matches!(v, model::semantic::Value::Text(s) if s.len() > model::semantic::MAX_VALUE)) {
             return Err(Failure::Service(model::Error::Malformed));
         }
-        match self.call(&Request::BindSchema { id, base, binding, properties })? {
+        match self.call(&Request::BindSchema {
+            id,
+            base,
+            binding,
+            properties,
+        })? {
             Reply::Committed { id: actual, rev } if actual == id => Ok(rev),
             _ => Err(Failure::Protocol),
         }
     }
 
     /// The type definition of revision `rev` (0: latest) of `id`, if it is a type.
-    pub fn schema(&mut self, id: u64, rev: u64)
-        -> core::result::Result<(u64, Option<model::schema::Schema>), Failure> {
+    pub fn schema(
+        &mut self,
+        id: u64,
+        rev: u64,
+    ) -> core::result::Result<(u64, Option<model::schema::Schema>), Failure> {
         match self.call(&Request::ReadSchema { id, rev })? {
             Reply::Schema { rev, schema } => Ok((rev, schema)),
             _ => Err(Failure::Protocol),
@@ -196,7 +241,10 @@ impl Client {
         if source.len() > model::MAX_NAME || reason.len() > model::MAX_NAME {
             return Err(Failure::Service(model::Error::Malformed));
         }
-        match self.call(&Request::Note { source: source.into(), reason: reason.into() })? {
+        match self.call(&Request::Note {
+            source: source.into(),
+            reason: reason.into(),
+        })? {
             Reply::Noted => Ok(()),
             _ => Err(Failure::Protocol),
         }
@@ -204,32 +252,59 @@ impl Client {
 
     /// Object `id` as it was at `time` (ns since the epoch, UTC): the revision current
     /// then (0: none), its name then, the earliest dated time, and its links then.
-    pub fn as_of(&mut self, id: u64, time: u64)
-        -> core::result::Result<(u64, String, u64, Vec<model::proto::AsOfLink>), Failure> {
+    pub fn as_of(
+        &mut self,
+        id: u64,
+        time: u64,
+    ) -> core::result::Result<(u64, String, u64, Vec<model::proto::AsOfLink>), Failure> {
         match self.call(&Request::AsOf { id, time })? {
-            Reply::AsOf { rev, name, first, links } => Ok((rev, name, first, links)),
+            Reply::AsOf {
+                rev,
+                name,
+                first,
+                links,
+            } => Ok((rev, name, first, links)),
             _ => Err(Failure::Protocol),
         }
     }
 
     /// Read-only trace at the current service snapshot.
-    pub fn trace(&mut self, reference: model::semantic::Reference, incoming: bool)
-        -> core::result::Result<Vec<model::trace::Edge>, Failure> {
-        match self.call(&Request::Trace{reference,incoming})? {
-            Reply::Trace(v)=>Ok(v), _=>Err(Failure::Protocol)
+    pub fn trace(
+        &mut self,
+        reference: model::semantic::Reference,
+        incoming: bool,
+    ) -> core::result::Result<Vec<model::trace::Edge>, Failure> {
+        match self.call(&Request::Trace {
+            reference,
+            incoming,
+        })? {
+            Reply::Trace(v) => Ok(v),
+            _ => Err(Failure::Protocol),
         }
     }
-    pub fn impact(&mut self, id:u64) -> core::result::Result<Vec<model::graph::Impact>,Failure> {
-        match self.call(&Request::Impact{id})? {
-            Reply::Impact(v)=>Ok(v), _=>Err(Failure::Protocol)
+    pub fn impact(&mut self, id: u64) -> core::result::Result<Vec<model::graph::Impact>, Failure> {
+        match self.call(&Request::Impact { id })? {
+            Reply::Impact(v) => Ok(v),
+            _ => Err(Failure::Protocol),
         }
     }
     /// Informational only: no permission, approval or commit.
-    pub fn preview_text(&mut self,id:u64,base:u64,text:&str)
-        -> core::result::Result<([u8;32],Vec<model::graph::Impact>),Failure> {
-        if text.len()>CHUNK { return Err(Failure::Service(model::Error::Malformed)); }
-        match self.call(&Request::PreviewText{id,base,text:text.into()})? {
-            Reply::Preview{head,impact}=>Ok((head,impact)), _=>Err(Failure::Protocol)
+    pub fn preview_text(
+        &mut self,
+        id: u64,
+        base: u64,
+        text: &str,
+    ) -> core::result::Result<([u8; 32], Vec<model::graph::Impact>), Failure> {
+        if text.len() > CHUNK {
+            return Err(Failure::Service(model::Error::Malformed));
+        }
+        match self.call(&Request::PreviewText {
+            id,
+            base,
+            text: text.into(),
+        })? {
+            Reply::Preview { head, impact } => Ok((head, impact)),
+            _ => Err(Failure::Protocol),
         }
     }
 
@@ -293,8 +368,13 @@ impl Client {
 
     /// Stores `data` (file content of any kind, up to `MAX_TEXT` bytes) as a new object
     /// named `name` (`base` 0), or as the revision of `id` after `base`. Returns (id, rev).
-    pub fn put_bytes(&mut self, id: u64, base: u64, name: &str, data: &[u8])
-        -> core::result::Result<(u64, u64), Failure> {
+    pub fn put_bytes(
+        &mut self,
+        id: u64,
+        base: u64,
+        name: &str,
+        data: &[u8],
+    ) -> core::result::Result<(u64, u64), Failure> {
         if data.len() > model::MAX_TEXT || name.len() > model::MAX_NAME {
             return Err(Failure::Service(model::Error::Malformed));
         }
@@ -302,7 +382,10 @@ impl Client {
         // Always at least one part, so an empty file replaces what an earlier request left.
         loop {
             let end = data.len().min(at + CHUNK);
-            match self.call(&Request::AppendBytes { offset: at as u32, data: data[at..end].into() })? {
+            match self.call(&Request::AppendBytes {
+                offset: at as u32,
+                data: data[at..end].into(),
+            })? {
                 Reply::Staged { len } if len as usize == end => at = end,
                 _ => return Err(Failure::Protocol),
             }
@@ -310,7 +393,11 @@ impl Client {
                 break;
             }
         }
-        match self.call(&Request::PutBytes { id, base, name: name.into() })? {
+        match self.call(&Request::PutBytes {
+            id,
+            base,
+            name: name.into(),
+        })? {
             Reply::Committed { id, rev } => Ok((id, rev)),
             _ => Err(Failure::Protocol),
         }
@@ -318,11 +405,24 @@ impl Client {
 
     /// The whole file content of revision `rev` (0: latest) of `id`; `Malformed` if that
     /// revision is text.
-    pub fn read_bytes(&mut self, id: u64, rev: u64) -> core::result::Result<(u64, Vec<u8>), Failure> {
+    pub fn read_bytes(
+        &mut self,
+        id: u64,
+        rev: u64,
+    ) -> core::result::Result<(u64, Vec<u8>), Failure> {
         let mut out = Vec::new();
         let mut rev = rev;
         loop {
-            let Reply::Bytes { rev: r, total, data } = self.call(&Request::ReadBytes { id, rev, offset: out.len() as u32 })? else {
+            let Reply::Bytes {
+                rev: r,
+                total,
+                data,
+            } = self.call(&Request::ReadBytes {
+                id,
+                rev,
+                offset: out.len() as u32,
+            })?
+            else {
                 return Err(Failure::Protocol);
             };
             rev = r;
@@ -391,9 +491,13 @@ impl Client {
     }
 
     /// Delegate a channel restricted to exactly one object and at most the parent's rights.
-    pub fn delegate_object(&mut self,id:u64,write:bool) -> core::result::Result<Handle,Failure> {
-        match self.exchange(&Request::DelegateObject{id,write})? {
-            (Reply::Session,mut hs) if hs.len()==1 => Ok(hs.pop().unwrap()),
+    pub fn delegate_object(
+        &mut self,
+        id: u64,
+        write: bool,
+    ) -> core::result::Result<Handle, Failure> {
+        match self.exchange(&Request::DelegateObject { id, write })? {
+            (Reply::Session, mut hs) if hs.len() == 1 => Ok(hs.pop().unwrap()),
             _ => Err(Failure::Protocol),
         }
     }

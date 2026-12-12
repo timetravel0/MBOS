@@ -6,12 +6,16 @@
 //! and a trash flag. Changing them ([`Change::Set`]) keeps the identity and the text
 //! history; a trashed object is only hidden from ordinary views and can be put back.
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Reader, Writer};
-use crate::{Error, MAX_NAME, MAX_TEXT, semantic::{self, Properties, Reference}, schema::{self, Schema}};
+use crate::{
+    Error, MAX_NAME, MAX_TEXT,
+    schema::{self, Schema},
+    semantic::{self, Properties, Reference},
+};
 
 /// One journal record: who changed what, and (from ADR-0022 on) when, from where and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,12 +43,24 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn encode(&self, w: &mut Writer) {
-        w.u64(self.time).u8(self.anomaly as u8).str(&self.source).str(&self.reason);
+        w.u64(self.time)
+            .u8(self.anomaly as u8)
+            .str(&self.source)
+            .str(&self.reason);
     }
     pub fn decode(r: &mut Reader) -> Result<Stamp, Error> {
         let time = r.u64()?;
-        let anomaly = match r.u8()? { 0 => false, 1 => true, _ => return Err(Error::Malformed) };
-        Ok(Stamp { time, anomaly, source: r.str(MAX_NAME)?, reason: r.str(MAX_NAME)? })
+        let anomaly = match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::Malformed),
+        };
+        Ok(Stamp {
+            time,
+            anomaly,
+            source: r.str(MAX_NAME)?,
+            reason: r.str(MAX_NAME)?,
+        })
     }
     fn valid(&self) -> bool {
         valid_name(&self.source) && (self.reason.is_empty() || valid_name(&self.reason))
@@ -58,7 +74,11 @@ const STAMPED: u8 = 0x80;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// A new object; `id` is the next unused identity.
-    Create { id: u64, name: String, text: String },
+    Create {
+        id: u64,
+        name: String,
+        text: String,
+    },
     /// A new revision on top of revision `base` (the current one). `restored_from` is 0, or
     /// the earlier revision whose text this one repeats.
     Revise {
@@ -68,15 +88,43 @@ pub enum Change {
         restored_from: u64,
     },
     /// One attribute of an existing object; the last such record wins.
-    Set { id: u64, field: Field },
+    Set {
+        id: u64,
+        field: Field,
+    },
     /// Replace the typed properties in a new immutable revision.
-    Properties { id: u64, base: u64, properties: Properties },
-    DefineSchema { id: u64, base: u64, schema: Schema },
-    BindSchema { id: u64, base: u64, binding: Reference, properties: Properties },
-    ApprovedText { id:u64, base:u64, text:String, approver:u32, reason:String, baseline:[u8;32] },
+    Properties {
+        id: u64,
+        base: u64,
+        properties: Properties,
+    },
+    DefineSchema {
+        id: u64,
+        base: u64,
+        schema: Schema,
+    },
+    BindSchema {
+        id: u64,
+        base: u64,
+        binding: Reference,
+        properties: Properties,
+    },
+    ApprovedText {
+        id: u64,
+        base: u64,
+        text: String,
+        approver: u32,
+        reason: String,
+        baseline: [u8; 32],
+    },
     /// File content of any kind, up to `MAX_TEXT` bytes (ADR-0024). `base` 0 creates object
     /// `id` named `name`; otherwise a new revision of `id` on `base` (`name` empty).
-    Bytes { id: u64, base: u64, name: String, data: Vec<u8> },
+    Bytes {
+        id: u64,
+        base: u64,
+        name: String,
+        data: Vec<u8>,
+    },
 }
 
 /// An object attribute other than its text.
@@ -126,7 +174,7 @@ const SET: u8 = 3;
 const PROPERTIES: u8 = 4;
 const DEFINE_SCHEMA: u8 = 5;
 const BIND_SCHEMA: u8 = 6;
-const APPROVED_TEXT:u8=7;
+const APPROVED_TEXT: u8 = 7;
 const BYTES: u8 = 8;
 
 impl Record {
@@ -150,19 +198,45 @@ impl Record {
                 .u64(*base)
                 .u64(*restored_from)
                 .str(text),
-            Change::ApprovedText { id,base,text,approver,reason,baseline } =>
-                w.u8(APPROVED_TEXT).u64(*id).u64(*base).str(text).u32(*approver).str(reason).bytes(baseline),
+            Change::ApprovedText {
+                id,
+                base,
+                text,
+                approver,
+                reason,
+                baseline,
+            } => w
+                .u8(APPROVED_TEXT)
+                .u64(*id)
+                .u64(*base)
+                .str(text)
+                .u32(*approver)
+                .str(reason)
+                .bytes(baseline),
             Change::DefineSchema { id, base, schema } => {
                 w.u8(DEFINE_SCHEMA).u64(*id).u64(*base);
                 schema::encode(schema, &mut w);
                 &mut w
             }
-            Change::BindSchema { id, base, binding, properties } => {
-                w.u8(BIND_SCHEMA).u64(*id).u64(*base).u64(binding.id).u64(binding.revision);
+            Change::BindSchema {
+                id,
+                base,
+                binding,
+                properties,
+            } => {
+                w.u8(BIND_SCHEMA)
+                    .u64(*id)
+                    .u64(*base)
+                    .u64(binding.id)
+                    .u64(binding.revision);
                 semantic::encode(properties, &mut w);
                 &mut w
             }
-            Change::Properties { id, base, properties } => {
+            Change::Properties {
+                id,
+                base,
+                properties,
+            } => {
                 w.u8(PROPERTIES).u64(*id).u64(*base);
                 semantic::encode(properties, &mut w);
                 &mut w
@@ -172,7 +246,12 @@ impl Record {
                 field.encode(&mut w);
                 &mut w
             }
-            Change::Bytes { id, base, name, data } => w.u8(BYTES).u64(*id).u64(*base).str(name).bytes(data),
+            Change::Bytes {
+                id,
+                base,
+                name,
+                data,
+            } => w.u8(BYTES).u64(*id).u64(*base).str(name).bytes(data),
         };
         w.0
     }
@@ -203,24 +282,60 @@ impl Record {
                     text: r.str(MAX_TEXT)?,
                 }
             }
-            APPROVED_TEXT => Change::ApprovedText { id:r.u64()?,base:r.u64()?,text:r.str(crate::proto::CHUNK)?,approver:r.u32()?,reason:r.str(MAX_NAME)?,baseline:r.bytes(32)?.try_into().map_err(|_|Error::Malformed)? },
-            DEFINE_SCHEMA => Change::DefineSchema { id: r.u64()?, base: r.u64()?, schema: schema::decode(&mut r)? },
-            BIND_SCHEMA => Change::BindSchema { id: r.u64()?, base: r.u64()?, binding: Reference { id: r.u64()?, revision: r.u64()? }, properties: semantic::decode(&mut r)? },
-            PROPERTIES => Change::Properties { id: r.u64()?, base: r.u64()?, properties: semantic::decode(&mut r)? },
+            APPROVED_TEXT => Change::ApprovedText {
+                id: r.u64()?,
+                base: r.u64()?,
+                text: r.str(crate::proto::CHUNK)?,
+                approver: r.u32()?,
+                reason: r.str(MAX_NAME)?,
+                baseline: r.bytes(32)?.try_into().map_err(|_| Error::Malformed)?,
+            },
+            DEFINE_SCHEMA => Change::DefineSchema {
+                id: r.u64()?,
+                base: r.u64()?,
+                schema: schema::decode(&mut r)?,
+            },
+            BIND_SCHEMA => Change::BindSchema {
+                id: r.u64()?,
+                base: r.u64()?,
+                binding: Reference {
+                    id: r.u64()?,
+                    revision: r.u64()?,
+                },
+                properties: semantic::decode(&mut r)?,
+            },
+            PROPERTIES => Change::Properties {
+                id: r.u64()?,
+                base: r.u64()?,
+                properties: semantic::decode(&mut r)?,
+            },
             SET => Change::Set {
                 id: r.u64()?,
                 field: Field::decode(&mut r)?,
             },
-            BYTES => Change::Bytes { id: r.u64()?, base: r.u64()?, name: r.str(MAX_NAME)?, data: r.bytes(MAX_TEXT)?.into() },
+            BYTES => Change::Bytes {
+                id: r.u64()?,
+                base: r.u64()?,
+                name: r.str(MAX_NAME)?,
+                data: r.bytes(MAX_TEXT)?.into(),
+            },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
-        Ok(Record { stamp, principal, change })
+        Ok(Record {
+            stamp,
+            principal,
+            change,
+        })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Approval { pub approver:u32, pub reason:String, pub baseline:[u8;32] }
+pub struct Approval {
+    pub approver: u32,
+    pub reason: String,
+    pub baseline: [u8; 32],
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Revision {
@@ -268,7 +383,12 @@ impl Object {
 
     /// The revision that was current at `time` (0: the object did not exist yet).
     pub fn revision_at(&self, time: u64) -> u64 {
-        count_at(self.revisions.iter().map(|r| r.stamp.as_ref().map_or(0, |s| s.time)), time) as u64
+        count_at(
+            self.revisions
+                .iter()
+                .map(|r| r.stamp.as_ref().map_or(0, |s| s.time)),
+            time,
+        ) as u64
     }
 
     /// The name it had at `time` (its first name if it did not exist yet).
@@ -285,22 +405,28 @@ impl Object {
             return true;
         }
         let q = query.to_lowercase();
-        self.name.to_lowercase().contains(&q) || self.latest().text.to_lowercase().contains(&q)
+        self.name.to_lowercase().contains(&q)
+            || self.latest().text.to_lowercase().contains(&q)
             || self.field_matches(&q, readable)
     }
 
     /// "key:value" (lowercase): the current field `key` contains `value` (a link: its
     /// object number).
     fn field_matches(&self, q: &str, readable: impl Fn(u64) -> bool) -> bool {
-        let Some((key, want)) = q.split_once(':') else { return false };
+        let Some((key, want)) = q.split_once(':') else {
+            return false;
+        };
         let (key, want) = (key.trim(), want.trim());
         self.latest().properties.iter().any(|(k, v)| {
-            k.to_lowercase() == key && match v {
-                semantic::Value::Text(t) => t.to_lowercase().contains(want),
-                semantic::Value::Integer(n) => alloc::format!("{n}") == want,
-                semantic::Value::Boolean(b) => want == if *b { "yes" } else { "no" },
-                semantic::Value::Reference(r) => alloc::format!("{}", r.id) == want && readable(r.id),
-            }
+            k.to_lowercase() == key
+                && match v {
+                    semantic::Value::Text(t) => t.to_lowercase().contains(want),
+                    semantic::Value::Integer(n) => alloc::format!("{n}") == want,
+                    semantic::Value::Boolean(b) => want == if *b { "yes" } else { "no" },
+                    semantic::Value::Reference(r) => {
+                        alloc::format!("{}", r.id) == want && readable(r.id)
+                    }
+                }
         })
     }
 }
@@ -324,14 +450,26 @@ pub struct Store {
 
 // Conservative payload budget; fixed per-revision allowance covers typical metadata,
 // not a precise allocator measurement. Prevent tiny records amplifying large text clones.
-const MAX_PROJECTED_BYTES:usize=96*1024*1024;
-fn revision_cost(text:usize, properties:&Properties, schema:Option<&Schema>)->usize {
-    512+text+properties.iter().map(|(key,v)| 128+key.len()+match v {semantic::Value::Text(s)=>s.len(),_=>0}).sum::<usize>()+
-        schema.map_or(0,|s|s.keys().map(|k|128+k.len()).sum::<usize>())
+const MAX_PROJECTED_BYTES: usize = 96 * 1024 * 1024;
+fn revision_cost(text: usize, properties: &Properties, schema: Option<&Schema>) -> usize {
+    512 + text
+        + properties
+            .iter()
+            .map(|(key, v)| {
+                128 + key.len()
+                    + match v {
+                        semantic::Value::Text(s) => s.len(),
+                        _ => 0,
+                    }
+            })
+            .sum::<usize>()
+        + schema.map_or(0, |s| s.keys().map(|k| 128 + k.len()).sum::<usize>())
 }
 
-fn stamp_cost(rec:&Record)->usize {
-    rec.stamp.as_ref().map_or(0,|t|64+t.source.len()+t.reason.len())
+fn stamp_cost(rec: &Record) -> usize {
+    rec.stamp
+        .as_ref()
+        .map_or(0, |t| 64 + t.source.len() + t.reason.len())
 }
 
 impl Store {
@@ -397,35 +535,79 @@ impl Store {
                 if text.len() > MAX_TEXT || base.checked_add(1).is_none() {
                     return Err(Error::Malformed);
                 }
-                if *restored_from != 0 && o.at(*restored_from).is_none_or(|r| r.text.as_str() != text.as_str() || r.schema.is_some() != o.latest().schema.is_some() || r.binding.map(|b| b.id) != o.latest().binding.map(|b| b.id)) {
+                if *restored_from != 0
+                    && o.at(*restored_from).is_none_or(|r| {
+                        r.text.as_str() != text.as_str()
+                            || r.schema.is_some() != o.latest().schema.is_some()
+                            || r.binding.map(|b| b.id) != o.latest().binding.map(|b| b.id)
+                    })
+                {
                     return Err(Error::Malformed);
                 }
             }
-            Change::ApprovedText { id,base,text,approver,reason,.. } => {
-                if *approver==0 || *approver==crate::SYSTEM || *approver==rec.principal ||
-                    !valid_name(reason) || text.len()>crate::proto::CHUNK { return Err(Error::Malformed); }
-                let o=self.get(*id).ok_or(Error::NotFound)?;
-                if *base!=o.revision() { return Err(Error::Conflict); }
-            }
-            Change::Properties { id, base, properties } => {
+            Change::ApprovedText {
+                id,
+                base,
+                text,
+                approver,
+                reason,
+                ..
+            } => {
+                if *approver == 0
+                    || *approver == crate::SYSTEM
+                    || *approver == rec.principal
+                    || !valid_name(reason)
+                    || text.len() > crate::proto::CHUNK
+                {
+                    return Err(Error::Malformed);
+                }
                 let o = self.get(*id).ok_or(Error::NotFound)?;
-                if *base != o.revision() { return Err(Error::Conflict); }
-                if o.latest().schema.is_some() { return Err(Error::Malformed); }
+                if *base != o.revision() {
+                    return Err(Error::Conflict);
+                }
+            }
+            Change::Properties {
+                id,
+                base,
+                properties,
+            } => {
+                let o = self.get(*id).ok_or(Error::NotFound)?;
+                if *base != o.revision() {
+                    return Err(Error::Conflict);
+                }
+                if o.latest().schema.is_some() {
+                    return Err(Error::Malformed);
+                }
                 if let Some(binding) = o.latest().binding {
                     schema::validate_instance(self, binding, properties)?;
-                } else { semantic::validate(self, properties)?; }
+                } else {
+                    semantic::validate(self, properties)?;
+                }
             }
             Change::DefineSchema { id, base, schema } => {
                 let o = self.get(*id).ok_or(Error::NotFound)?;
-                if *base != o.revision() { return Err(Error::Conflict); }
-                if o.latest().binding.is_some() || !o.latest().properties.is_empty() { return Err(Error::Malformed); }
+                if *base != o.revision() {
+                    return Err(Error::Conflict);
+                }
+                if o.latest().binding.is_some() || !o.latest().properties.is_empty() {
+                    return Err(Error::Malformed);
+                }
                 schema::check(schema)?;
             }
-            Change::BindSchema { id, base, binding, properties } => {
+            Change::BindSchema {
+                id,
+                base,
+                binding,
+                properties,
+            } => {
                 let o = self.get(*id).ok_or(Error::NotFound)?;
-                if *base != o.revision() { return Err(Error::Conflict); }
-                if o.latest().schema.is_some() || binding.id == *id ||
-                    o.latest().binding.is_some_and(|old| old.id != binding.id) {
+                if *base != o.revision() {
+                    return Err(Error::Conflict);
+                }
+                if o.latest().schema.is_some()
+                    || binding.id == *id
+                    || o.latest().binding.is_some_and(|old| old.id != binding.id)
+                {
                     return Err(Error::Malformed);
                 }
                 schema::validate_instance(self, *binding, properties)?;
@@ -436,52 +618,99 @@ impl Store {
                     return Err(Error::Malformed);
                 }
             }
-            Change::Bytes { id, base: 0, name, data } => {
+            Change::Bytes {
+                id,
+                base: 0,
+                name,
+                data,
+            } => {
                 if *id != self.next_id() || !valid_name(name) || data.len() > MAX_TEXT {
                     return Err(Error::Malformed);
                 }
             }
-            Change::Bytes { id, base, name, data } => {
+            Change::Bytes {
+                id,
+                base,
+                name,
+                data,
+            } => {
                 let o = self.get(*id).ok_or(Error::NotFound)?;
-                if *base != o.revision() { return Err(Error::Conflict); }
+                if *base != o.revision() {
+                    return Err(Error::Conflict);
+                }
                 if !name.is_empty() || data.len() > MAX_TEXT || o.latest().schema.is_some() {
                     return Err(Error::Malformed);
                 }
             }
         }
-        let cost=self.cost(&rec.change)?+stamp_cost(rec);
-        if self.projected_bytes.checked_add(cost).is_none_or(|n|n>MAX_PROJECTED_BYTES) {
+        let cost = self.cost(&rec.change)? + stamp_cost(rec);
+        if self
+            .projected_bytes
+            .checked_add(cost)
+            .is_none_or(|n| n > MAX_PROJECTED_BYTES)
+        {
             return Err(Error::Exhausted);
         }
         Ok(())
     }
 
-    fn cost(&self,change:&Change)->Result<usize,Error> {
-        let cost=match change {
-            Change::Create{text,..}=>512+MAX_NAME*2+text.len(),
+    fn cost(&self, change: &Change) -> Result<usize, Error> {
+        let cost = match change {
+            Change::Create { text, .. } => 512 + MAX_NAME * 2 + text.len(),
             // A collection or trash flag replaces a bounded value charged at creation; a
             // name is also kept in the object's name history.
-            Change::Set{field:Field::Name(_),..}=>64+MAX_NAME,
-            Change::Set{..}=>0,
-            Change::Revise{id,text,restored_from,..}=>{
-                let o=self.get(*id).ok_or(Error::NotFound)?;
-                let rev=if *restored_from==0 {o.latest()} else {o.at(*restored_from).ok_or(Error::NotFound)?};
-                revision_cost(if rev.text.as_str()==text.as_str(){0}else{text.len()},&rev.properties,rev.schema.as_ref())
+            Change::Set {
+                field: Field::Name(_),
+                ..
+            } => 64 + MAX_NAME,
+            Change::Set { .. } => 0,
+            Change::Revise {
+                id,
+                text,
+                restored_from,
+                ..
+            } => {
+                let o = self.get(*id).ok_or(Error::NotFound)?;
+                let rev = if *restored_from == 0 {
+                    o.latest()
+                } else {
+                    o.at(*restored_from).ok_or(Error::NotFound)?
+                };
+                revision_cost(
+                    if rev.text.as_str() == text.as_str() {
+                        0
+                    } else {
+                        text.len()
+                    },
+                    &rev.properties,
+                    rev.schema.as_ref(),
+                )
             }
-            Change::ApprovedText{id,text,..}=>{
-                let rev=self.get(*id).ok_or(Error::NotFound)?.latest();
-                revision_cost(if rev.text.as_str()==text.as_str(){0}else{text.len()},&rev.properties,rev.schema.as_ref())+MAX_NAME+64
+            Change::ApprovedText { id, text, .. } => {
+                let rev = self.get(*id).ok_or(Error::NotFound)?.latest();
+                revision_cost(
+                    if rev.text.as_str() == text.as_str() {
+                        0
+                    } else {
+                        text.len()
+                    },
+                    &rev.properties,
+                    rev.schema.as_ref(),
+                ) + MAX_NAME
+                    + 64
             }
-            Change::Properties{properties,..}|Change::BindSchema{properties,..}=>{
-                revision_cost(0,properties,None)
+            Change::Properties { properties, .. } | Change::BindSchema { properties, .. } => {
+                revision_cost(0, properties, None)
             }
-            Change::DefineSchema{schema,..}=>{
-                revision_cost(0,&Properties::new(),Some(schema))
+            Change::DefineSchema { schema, .. } => {
+                revision_cost(0, &Properties::new(), Some(schema))
             }
-            Change::Bytes{base:0,data,..}=>revision_cost(data.len(),&Properties::new(),None)+256+2*MAX_NAME,
-            Change::Bytes{id,data,..}=>{
-                let rev=self.get(*id).ok_or(Error::NotFound)?.latest();
-                revision_cost(data.len(),&rev.properties,None)
+            Change::Bytes { base: 0, data, .. } => {
+                revision_cost(data.len(), &Properties::new(), None) + 256 + 2 * MAX_NAME
+            }
+            Change::Bytes { id, data, .. } => {
+                let rev = self.get(*id).ok_or(Error::NotFound)?.latest();
+                revision_cost(data.len(), &rev.properties, None)
             }
         };
         Ok(cost)
@@ -490,7 +719,7 @@ impl Store {
     /// Checks and applies `rec`; returns the object and its new revision.
     pub fn apply(&mut self, rec: Record) -> Result<(u64, u64), Error> {
         self.check(&rec)?;
-        self.projected_bytes+=self.cost(&rec.change)?+stamp_cost(&rec);
+        self.projected_bytes += self.cost(&rec.change)? + stamp_cost(&rec);
         let principal = rec.principal;
         if let Some(t) = &rec.stamp {
             self.dated = true;
@@ -505,7 +734,7 @@ impl Store {
                 let revisions = alloc::vec![Revision {
                     principal,
                     stamp: stamp.clone(),
-                    approval:None,
+                    approval: None,
                     restored_from: 0,
                     text: Rc::new(text),
                     properties: Properties::new(),
@@ -533,42 +762,127 @@ impl Store {
                 ..
             } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
-                let source = if restored_from == 0 { o.latest() } else { o.at(restored_from).ok_or(Error::NotFound)? };
-                let text=if source.text.as_str()==text.as_str() {Rc::clone(&source.text)} else {Rc::new(text)};
-                let revision = Revision { principal, stamp: stamp.clone(), approval:None, restored_from, text, properties: source.properties.clone(), schema: source.schema.clone(), binding: source.binding,
+                let source = if restored_from == 0 {
+                    o.latest()
+                } else {
+                    o.at(restored_from).ok_or(Error::NotFound)?
+                };
+                let text = if source.text.as_str() == text.as_str() {
+                    Rc::clone(&source.text)
+                } else {
+                    Rc::new(text)
+                };
+                let revision = Revision {
+                    principal,
+                    stamp: stamp.clone(),
+                    approval: None,
+                    restored_from,
+                    text,
+                    properties: source.properties.clone(),
+                    schema: source.schema.clone(),
+                    binding: source.binding,
                     // A restore brings back what it restores; a new text replaces a file's content.
-                    data: if restored_from == 0 { None } else { source.data.clone() } };
+                    data: if restored_from == 0 {
+                        None
+                    } else {
+                        source.data.clone()
+                    },
+                };
                 o.revisions.push(revision);
                 (id, o.revision())
             }
-            Change::ApprovedText { id,text,approver,reason,baseline,.. } => {
-                let o=self.objects.get_mut(&id).ok_or(Error::NotFound)?;
-                let old=o.latest();
-                let revision=Revision { principal, stamp: stamp.clone(),approval:Some(Approval{approver,reason,baseline}),restored_from:0,
-                    text:if old.text.as_str()==text.as_str(){Rc::clone(&old.text)}else{Rc::new(text)},properties:old.properties.clone(),schema:old.schema.clone(),binding:old.binding,data:None};
+            Change::ApprovedText {
+                id,
+                text,
+                approver,
+                reason,
+                baseline,
+                ..
+            } => {
+                let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
+                let old = o.latest();
+                let revision = Revision {
+                    principal,
+                    stamp: stamp.clone(),
+                    approval: Some(Approval {
+                        approver,
+                        reason,
+                        baseline,
+                    }),
+                    restored_from: 0,
+                    text: if old.text.as_str() == text.as_str() {
+                        Rc::clone(&old.text)
+                    } else {
+                        Rc::new(text)
+                    },
+                    properties: old.properties.clone(),
+                    schema: old.schema.clone(),
+                    binding: old.binding,
+                    data: None,
+                };
                 o.revisions.push(revision);
-                (id,o.revision())
+                (id, o.revision())
             }
             Change::Properties { id, properties, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let (text, data) = (o.latest().text.clone(), o.latest().data.clone());
                 let binding = o.latest().binding;
-                o.revisions.push(Revision { principal, stamp: stamp.clone(), approval:None, restored_from: 0, text, properties, schema: None, binding, data });
+                o.revisions.push(Revision {
+                    principal,
+                    stamp: stamp.clone(),
+                    approval: None,
+                    restored_from: 0,
+                    text,
+                    properties,
+                    schema: None,
+                    binding,
+                    data,
+                });
                 (id, o.revision())
             }
             Change::DefineSchema { id, schema, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let (text, data) = (o.latest().text.clone(), o.latest().data.clone());
-                o.revisions.push(Revision { principal, stamp: stamp.clone(), approval:None, restored_from: 0, text, properties: Properties::new(), schema: Some(schema), binding: None, data });
+                o.revisions.push(Revision {
+                    principal,
+                    stamp: stamp.clone(),
+                    approval: None,
+                    restored_from: 0,
+                    text,
+                    properties: Properties::new(),
+                    schema: Some(schema),
+                    binding: None,
+                    data,
+                });
                 (id, o.revision())
             }
-            Change::BindSchema { id, binding, properties, .. } => {
+            Change::BindSchema {
+                id,
+                binding,
+                properties,
+                ..
+            } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let (text, data) = (o.latest().text.clone(), o.latest().data.clone());
-                o.revisions.push(Revision { principal, stamp: stamp.clone(), approval:None, restored_from: 0, text, properties, schema: None, binding: Some(binding), data });
+                o.revisions.push(Revision {
+                    principal,
+                    stamp: stamp.clone(),
+                    approval: None,
+                    restored_from: 0,
+                    text,
+                    properties,
+                    schema: None,
+                    binding: Some(binding),
+                    data,
+                });
                 (id, o.revision())
             }
-            Change::Bytes { id, base: 0, name, data } => {
+            Change::Bytes {
+                id,
+                base: 0,
+                name,
+                data,
+            } => {
                 let revisions = alloc::vec![Revision {
                     principal,
                     stamp: stamp.clone(),
@@ -581,15 +895,32 @@ impl Store {
                     data: Some(Rc::new(data)),
                 }];
                 let names = alloc::vec![(stamp.as_ref().map_or(0, |t| t.time), name.clone())];
-                self.objects.insert(id, Object { names, name, collection: String::new(), trashed: false, revisions });
+                self.objects.insert(
+                    id,
+                    Object {
+                        names,
+                        name,
+                        collection: String::new(),
+                        trashed: false,
+                        revisions,
+                    },
+                );
                 (id, 1)
             }
             Change::Bytes { id, data, .. } => {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 let old = o.latest();
-                let revision = Revision { principal, stamp: stamp.clone(), approval: None, restored_from: 0,
-                    text: Rc::new(String::new()), properties: old.properties.clone(), schema: None, binding: old.binding,
-                    data: Some(Rc::new(data)) };
+                let revision = Revision {
+                    principal,
+                    stamp: stamp.clone(),
+                    approval: None,
+                    restored_from: 0,
+                    text: Rc::new(String::new()),
+                    properties: old.properties.clone(),
+                    schema: None,
+                    binding: old.binding,
+                    data: Some(Rc::new(data)),
+                };
                 o.revisions.push(revision);
                 (id, o.revision())
             }
@@ -597,7 +928,8 @@ impl Store {
                 let o = self.objects.get_mut(&id).ok_or(Error::NotFound)?;
                 match field {
                     Field::Name(n) => {
-                        o.names.push((stamp.as_ref().map_or(0, |t| t.time), n.clone()));
+                        o.names
+                            .push((stamp.as_ref().map_or(0, |t| t.time), n.clone()));
                         o.name = n;
                     }
                     Field::Collection(c) => o.collection = c,
@@ -614,7 +946,8 @@ mod tests {
     use super::*;
 
     fn create(id: u64, name: &str, text: &str) -> Record {
-        Record { stamp: None, 
+        Record {
+            stamp: None,
             principal: 1,
             change: Change::Create {
                 id,
@@ -624,7 +957,8 @@ mod tests {
         }
     }
     fn revise(id: u64, base: u64, text: &str, from: u64) -> Record {
-        Record { stamp: None, 
+        Record {
+            stamp: None,
             principal: 2,
             change: Change::Revise {
                 id,
@@ -672,7 +1006,8 @@ mod tests {
     }
 
     fn set(id: u64, field: Field) -> Record {
-        Record { stamp: None, 
+        Record {
+            stamp: None,
             principal: 3,
             change: Change::Set { id, field },
         }
@@ -725,20 +1060,31 @@ mod tests {
         let o = s.get(1).unwrap();
         let all = |_| true;
         assert!(o.matches("meet", all) && o.matches("MINUTES", all) && o.matches("", all));
-        assert!(!o.matches("caffè", all), "only the current revision is searched");
+        assert!(
+            !o.matches("caffè", all),
+            "only the current revision is searched"
+        );
     }
 
     #[test]
     fn projection_budget_rejects_before_mutation() {
-        let mut s=Store::default();
-        s.apply(create(1,"large","text")).unwrap();
-        s.projected_bytes=MAX_PROJECTED_BYTES-1;
-        let before=s.get(1).unwrap().clone();
-        let rec=Record { stamp: None, principal:2,change:Change::Properties{id:1,base:1,properties:Properties::new()}};
-        assert_eq!(s.check(&rec),Err(Error::Exhausted));
-        assert_eq!(s.apply(rec),Err(Error::Exhausted));
-        assert_eq!(s.get(1),Some(&before));
-        assert_eq!(s.projected_bytes,MAX_PROJECTED_BYTES-1);
+        let mut s = Store::default();
+        s.apply(create(1, "large", "text")).unwrap();
+        s.projected_bytes = MAX_PROJECTED_BYTES - 1;
+        let before = s.get(1).unwrap().clone();
+        let rec = Record {
+            stamp: None,
+            principal: 2,
+            change: Change::Properties {
+                id: 1,
+                base: 1,
+                properties: Properties::new(),
+            },
+        };
+        assert_eq!(s.check(&rec), Err(Error::Exhausted));
+        assert_eq!(s.apply(rec), Err(Error::Exhausted));
+        assert_eq!(s.get(1), Some(&before));
+        assert_eq!(s.projected_bytes, MAX_PROJECTED_BYTES - 1);
     }
 
     #[test]
@@ -748,7 +1094,8 @@ mod tests {
             assert_eq!(s.check(&create(1, n, "")), Err(Error::Malformed), "{n:?}");
         }
         assert_eq!(
-            s.check(&Record { stamp: None, 
+            s.check(&Record {
+                stamp: None,
                 principal: 0,
                 ..create(1, "ok", "")
             }),
@@ -763,23 +1110,44 @@ mod shared_payload_tests {
     use super::*;
     #[test]
     fn property_revisions_share_text_and_replay_preserves_sharing() {
-        let mut store=Store::default();
-        let create=Record { stamp: None, principal:2,change:Change::Create{id:1,name:"Note".into(),text:"x".repeat(128*1024)}};
-        let (mut bytes,mut head)=crate::journal::frame(&[0;32],&create);
+        let mut store = Store::default();
+        let create = Record {
+            stamp: None,
+            principal: 2,
+            change: Change::Create {
+                id: 1,
+                name: "Note".into(),
+                text: "x".repeat(128 * 1024),
+            },
+        };
+        let (mut bytes, mut head) = crate::journal::frame(&[0; 32], &create);
         store.apply(create).unwrap();
         for base in 1..=128 {
-            let rec=Record { stamp: None, principal:2,change:Change::Properties{id:1,base,properties:Properties::new()}};
-            let (frame,next)=crate::journal::frame(&head,&rec);
-            bytes.extend(frame);head=next;
+            let rec = Record {
+                stamp: None,
+                principal: 2,
+                change: Change::Properties {
+                    id: 1,
+                    base,
+                    properties: Properties::new(),
+                },
+            };
+            let (frame, next) = crate::journal::frame(&head, &rec);
+            bytes.extend(frame);
+            head = next;
             store.apply(rec).unwrap();
         }
-        let replay=crate::journal::replay(&bytes).unwrap();
-        assert_eq!(replay.store,store);
-        for projection in [&store,&replay.store] {
-            let obj=projection.get(1).unwrap();
-            assert_eq!(obj.revision(),129);
-            assert!(obj.revisions.iter().all(|r|Rc::ptr_eq(&r.text,&obj.at(1).unwrap().text)));
-            assert!(projection.projected_bytes<256*1024);
+        let replay = crate::journal::replay(&bytes).unwrap();
+        assert_eq!(replay.store, store);
+        for projection in [&store, &replay.store] {
+            let obj = projection.get(1).unwrap();
+            assert_eq!(obj.revision(), 129);
+            assert!(
+                obj.revisions
+                    .iter()
+                    .all(|r| Rc::ptr_eq(&r.text, &obj.at(1).unwrap().text))
+            );
+            assert!(projection.projected_bytes < 256 * 1024);
         }
     }
 }
@@ -790,13 +1158,22 @@ mod provenance_tests {
     use crate::journal::{frame, replay};
 
     fn rec(stamp: Option<Stamp>, change: Change) -> Record {
-        Record { stamp, principal: 2, change }
+        Record {
+            stamp,
+            principal: 2,
+            change,
+        }
     }
     fn at(store: &Store, time: u64) -> Option<Stamp> {
         Some(store.stamp(time, "desktop", "agreed with Mario"))
     }
     fn revise(id: u64, base: u64) -> Change {
-        Change::Revise { id, base, text: alloc::format!("v{}", base + 1), restored_from: 0 }
+        Change::Revise {
+            id,
+            base,
+            text: alloc::format!("v{}", base + 1),
+            restored_from: 0,
+        }
     }
     fn journal(records: &[Record]) -> Vec<u8> {
         let (mut out, mut head) = (Vec::new(), [0; 32]);
@@ -811,11 +1188,21 @@ mod provenance_tests {
     #[test]
     fn stamps_round_trip_and_reach_the_revision() {
         let mut s = Store::default();
-        let r = rec(at(&s, 1_000), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() });
+        let r = rec(
+            at(&s, 1_000),
+            Change::Create {
+                id: 1,
+                name: "Quote".into(),
+                text: "v1".into(),
+            },
+        );
         assert_eq!(Record::decode(&r.encode()), Ok(r.clone()));
         s.apply(r).unwrap();
         let t = s.get(1).unwrap().latest().stamp.clone().unwrap();
-        assert_eq!((t.time, t.anomaly, t.source.as_str(), t.reason.as_str()), (1_000, false, "desktop", "agreed with Mario"));
+        assert_eq!(
+            (t.time, t.anomaly, t.source.as_str(), t.reason.as_str()),
+            (1_000, false, "desktop", "agreed with Mario")
+        );
         let mut b = rec(at(&s, 5), revise(1, 1)).encode();
         b[4 + 1 + 8] = 2; // anomaly byte neither 0 nor 1
         assert_eq!(Record::decode(&b), Err(Error::Malformed));
@@ -824,7 +1211,15 @@ mod provenance_tests {
     #[test]
     fn a_clock_going_backwards_is_committed_and_marked() {
         let mut s = Store::default();
-        s.apply(rec(at(&s, 1_000), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() })).unwrap();
+        s.apply(rec(
+            at(&s, 1_000),
+            Change::Create {
+                id: 1,
+                name: "Quote".into(),
+                text: "v1".into(),
+            },
+        ))
+        .unwrap();
         let back = at(&s, 400);
         assert!(back.as_ref().unwrap().anomaly);
         s.apply(rec(back, revise(1, 1))).unwrap();
@@ -835,34 +1230,98 @@ mod provenance_tests {
         // No clock: time 0, never an anomaly, and it does not move the reference.
         s.apply(rec(at(&s, 0), revise(1, 3))).unwrap();
         assert!(at(&s, 600).unwrap().anomaly);
-        let times: Vec<_> = s.get(1).unwrap().revisions.iter()
-            .map(|r| r.stamp.as_ref().map(|t| (t.time, t.anomaly))).collect();
-        assert_eq!(times, [Some((1_000, false)), Some((400, true)), Some((700, false)), Some((0, false))]);
+        let times: Vec<_> = s
+            .get(1)
+            .unwrap()
+            .revisions
+            .iter()
+            .map(|r| r.stamp.as_ref().map(|t| (t.time, t.anomaly)))
+            .collect();
+        assert_eq!(
+            times,
+            [
+                Some((1_000, false)),
+                Some((400, true)),
+                Some((700, false)),
+                Some((0, false))
+            ]
+        );
     }
 
     #[test]
     fn replay_refuses_a_wrong_or_missing_anomaly_mark_and_undated_records_after_dated() {
         let s = Store::default();
-        let first = rec(at(&s, 1_000), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() });
-        let unmarked = rec(Some(Stamp { time: 400, anomaly: false, source: "desktop".into(), reason: "".into() }), revise(1, 1));
-        let marked_forward = rec(Some(Stamp { time: 2_000, anomaly: true, source: "desktop".into(), reason: "".into() }), revise(1, 1));
+        let first = rec(
+            at(&s, 1_000),
+            Change::Create {
+                id: 1,
+                name: "Quote".into(),
+                text: "v1".into(),
+            },
+        );
+        let unmarked = rec(
+            Some(Stamp {
+                time: 400,
+                anomaly: false,
+                source: "desktop".into(),
+                reason: "".into(),
+            }),
+            revise(1, 1),
+        );
+        let marked_forward = rec(
+            Some(Stamp {
+                time: 2_000,
+                anomaly: true,
+                source: "desktop".into(),
+                reason: "".into(),
+            }),
+            revise(1, 1),
+        );
         let undated = rec(None, revise(1, 1));
         for bad in [unmarked, marked_forward, undated] {
             let j = journal(&[first.clone(), bad.clone()]);
             assert_eq!(replay(&j).unwrap_err().error, Error::Malformed, "{bad:?}");
         }
         for bad in [
-            Stamp { time: 1, anomaly: false, source: "".into(), reason: "".into() },
-            Stamp { time: 1, anomaly: false, source: "desktop".into(), reason: "a\nb".into() },
+            Stamp {
+                time: 1,
+                anomaly: false,
+                source: "".into(),
+                reason: "".into(),
+            },
+            Stamp {
+                time: 1,
+                anomaly: false,
+                source: "desktop".into(),
+                reason: "a\nb".into(),
+            },
         ] {
-            assert_eq!(Store::default().check(&rec(Some(bad), Change::Create { id: 1, name: "Q".into(), text: "".into() })), Err(Error::Malformed));
+            assert_eq!(
+                Store::default().check(&rec(
+                    Some(bad),
+                    Change::Create {
+                        id: 1,
+                        name: "Q".into(),
+                        text: "".into()
+                    }
+                )),
+                Err(Error::Malformed)
+            );
         }
     }
 
     #[test]
     fn a_candidate_is_previewed_before_the_service_stamps_it() {
         let mut s = Store::default();
-        s.apply(rec(at(&s, 10), Change::Create { id: 1, name: "Quote".into(), text: "v1".into() })).unwrap();
+        s.apply(rec(
+            at(&s, 10),
+            Change::Create {
+                id: 1,
+                name: "Quote".into(),
+                text: "v1".into(),
+            },
+        ))
+        .unwrap();
         let candidate = rec(None, revise(1, 1));
         assert_eq!(s.check(&candidate), Err(Error::Malformed));
         assert_eq!(s.check_change(&candidate), Ok(()));
@@ -872,18 +1331,43 @@ mod provenance_tests {
     #[test]
     fn a_legacy_journal_keeps_replaying_and_continues_dated() {
         let legacy = [
-            rec(None, Change::Create { id: 1, name: "Old".into(), text: "v1".into() }),
+            rec(
+                None,
+                Change::Create {
+                    id: 1,
+                    name: "Old".into(),
+                    text: "v1".into(),
+                },
+            ),
             rec(None, revise(1, 1)),
         ];
         let mut store = replay(&journal(&legacy)).unwrap().store;
-        assert!(store.get(1).unwrap().revisions.iter().all(|r| r.stamp.is_none()));
+        assert!(
+            store
+                .get(1)
+                .unwrap()
+                .revisions
+                .iter()
+                .all(|r| r.stamp.is_none())
+        );
         let next = rec(at(&store, 50), revise(1, 2));
         let mut all = legacy.to_vec();
         all.push(next.clone());
         store.apply(next).unwrap();
         let replayed = replay(&journal(&all)).unwrap();
         assert_eq!(replayed.store, store);
-        assert_eq!(replayed.store.get(1).unwrap().latest().stamp.as_ref().unwrap().time, 50);
+        assert_eq!(
+            replayed
+                .store
+                .get(1)
+                .unwrap()
+                .latest()
+                .stamp
+                .as_ref()
+                .unwrap()
+                .time,
+            50
+        );
     }
 }
 
@@ -892,18 +1376,65 @@ mod as_of_tests {
     use super::*;
 
     fn stamped(time: u64, change: Change) -> Record {
-        Record { stamp: Some(Stamp { time, anomaly: false, source: "desktop".into(), reason: String::new() }), principal: 2, change }
+        Record {
+            stamp: Some(Stamp {
+                time,
+                anomaly: false,
+                source: "desktop".into(),
+                reason: String::new(),
+            }),
+            principal: 2,
+            change,
+        }
     }
 
     #[test]
     fn revision_and_name_at_a_time_follow_journal_order() {
         let mut s = Store::default();
-        s.apply(Record { stamp: None, principal: 2, change: Change::Create { id: 1, name: "Old".into(), text: "legacy".into() } }).unwrap();
+        s.apply(Record {
+            stamp: None,
+            principal: 2,
+            change: Change::Create {
+                id: 1,
+                name: "Old".into(),
+                text: "legacy".into(),
+            },
+        })
+        .unwrap();
         for (time, change) in [
-            (100, Change::Revise { id: 1, base: 1, text: "a".into(), restored_from: 0 }),
-            (200, Change::Set { id: 1, field: Field::Name("Quote".into()) }),
-            (300, Change::Revise { id: 1, base: 2, text: "b".into(), restored_from: 0 }),
-            (400, Change::Create { id: 2, name: "Later".into(), text: "".into() }),
+            (
+                100,
+                Change::Revise {
+                    id: 1,
+                    base: 1,
+                    text: "a".into(),
+                    restored_from: 0,
+                },
+            ),
+            (
+                200,
+                Change::Set {
+                    id: 1,
+                    field: Field::Name("Quote".into()),
+                },
+            ),
+            (
+                300,
+                Change::Revise {
+                    id: 1,
+                    base: 2,
+                    text: "b".into(),
+                    restored_from: 0,
+                },
+            ),
+            (
+                400,
+                Change::Create {
+                    id: 2,
+                    name: "Later".into(),
+                    text: "".into(),
+                },
+            ),
         ] {
             let mut r = stamped(time, change);
             r.stamp = Some(s.stamp(time, "desktop", ""));
@@ -911,12 +1442,33 @@ mod as_of_tests {
         }
         let o = s.get(1).unwrap();
         assert_eq!(s.first_time, Some(100));
-        assert_eq!([50, 100, 250, 300, 999].map(|t| o.revision_at(t)), [1, 2, 2, 3, 3]);
-        assert_eq!([50, 199, 200].map(|t| o.name_at(t)), ["Old", "Old", "Quote"]);
+        assert_eq!(
+            [50, 100, 250, 300, 999].map(|t| o.revision_at(t)),
+            [1, 2, 2, 3, 3]
+        );
+        assert_eq!(
+            [50, 199, 200].map(|t| o.name_at(t)),
+            ["Old", "Old", "Quote"]
+        );
         let later = s.get(2).unwrap();
-        assert_eq!((later.revision_at(399), later.revision_at(400), later.name_at(10)), (0, 1, "Later"));
+        assert_eq!(
+            (
+                later.revision_at(399),
+                later.revision_at(400),
+                later.name_at(10)
+            ),
+            (0, 1, "Later")
+        );
         // A clock that went backwards: the marked record still comes after the earlier one.
-        let mut r = stamped(250, Change::Revise { id: 1, base: 3, text: "c".into(), restored_from: 0 });
+        let mut r = stamped(
+            250,
+            Change::Revise {
+                id: 1,
+                base: 3,
+                text: "c".into(),
+                restored_from: 0,
+            },
+        );
         r.stamp = Some(s.stamp(250, "desktop", ""));
         assert!(r.stamp.as_ref().unwrap().anomaly);
         s.apply(r).unwrap();
@@ -933,12 +1485,40 @@ mod field_search_tests {
     #[test]
     fn search_finds_by_field_value_as_well_as_name_and_text() {
         let mut s = Store::default();
-        let rec = |change| Record { stamp: None, principal: 2, change };
-        s.apply(rec(Change::Create { id: 1, name: "Mario Rossi".into(), text: "".into() })).unwrap();
-        s.apply(rec(Change::Create { id: 2, name: "Quote".into(), text: "email: none".into() })).unwrap();
-        let p = Properties::from([("email".into(), Value::Text("m.rossi@example.org".into())), ("age".into(), Value::Integer(40))]);
-        s.apply(rec(Change::Properties { id: 1, base: 1, properties: p })).unwrap();
-        let found = |q: &str| s.objects.iter().filter(|(_, o)| o.matches(q, |_| true)).map(|(id, _)| *id).collect::<alloc::vec::Vec<_>>();
+        let rec = |change| Record {
+            stamp: None,
+            principal: 2,
+            change,
+        };
+        s.apply(rec(Change::Create {
+            id: 1,
+            name: "Mario Rossi".into(),
+            text: "".into(),
+        }))
+        .unwrap();
+        s.apply(rec(Change::Create {
+            id: 2,
+            name: "Quote".into(),
+            text: "email: none".into(),
+        }))
+        .unwrap();
+        let p = Properties::from([
+            ("email".into(), Value::Text("m.rossi@example.org".into())),
+            ("age".into(), Value::Integer(40)),
+        ]);
+        s.apply(rec(Change::Properties {
+            id: 1,
+            base: 1,
+            properties: p,
+        }))
+        .unwrap();
+        let found = |q: &str| {
+            s.objects
+                .iter()
+                .filter(|(_, o)| o.matches(q, |_| true))
+                .map(|(id, _)| *id)
+                .collect::<alloc::vec::Vec<_>>()
+        };
         assert_eq!(found("email:ROSSI"), [1]);
         assert_eq!(found("age:40"), [1]);
         assert_eq!(found("age:4"), Vec::<u64>::new());
@@ -949,17 +1529,45 @@ mod field_search_tests {
     #[test]
     fn search_by_link_never_reveals_a_target_the_searcher_cannot_read() {
         let mut s = Store::default();
-        let rec = |change| Record { stamp: None, principal: 2, change };
+        let rec = |change| Record {
+            stamp: None,
+            principal: 2,
+            change,
+        };
         for (id, name) in [(1, "Notes"), (2, "Hidden"), (3, "Seen")] {
-            s.apply(rec(Change::Create { id, name: name.into(), text: "".into() })).unwrap();
+            s.apply(rec(Change::Create {
+                id,
+                name: name.into(),
+                text: "".into(),
+            }))
+            .unwrap();
         }
         let link = |id| Value::Reference(crate::semantic::Reference { id, revision: 0 });
         let p = Properties::from([("a".into(), link(2)), ("b".into(), link(3))]);
-        s.apply(rec(Change::Properties { id: 1, base: 1, properties: p })).unwrap();
+        s.apply(rec(Change::Properties {
+            id: 1,
+            base: 1,
+            properties: p,
+        }))
+        .unwrap();
         let readable = |id: u64| id != 2;
-        let found = |q: &str| s.objects.iter().filter(|(_, o)| o.matches(q, readable)).map(|(id, _)| *id).collect::<Vec<_>>();
-        assert_eq!(found("b:3"), [1], "a readable target is found by its number");
-        assert_eq!(found("a:2"), Vec::<u64>::new(), "a hidden target's number must not match");
+        let found = |q: &str| {
+            s.objects
+                .iter()
+                .filter(|(_, o)| o.matches(q, readable))
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found("b:3"),
+            [1],
+            "a readable target is found by its number"
+        );
+        assert_eq!(
+            found("a:2"),
+            Vec::<u64>::new(),
+            "a hidden target's number must not match"
+        );
     }
 }
 
@@ -968,7 +1576,13 @@ mod bytes_tests {
     use super::*;
     use crate::journal;
 
-    fn rec(change: Change) -> Record { Record { stamp: None, principal: 2, change } }
+    fn rec(change: Change) -> Record {
+        Record {
+            stamp: None,
+            principal: 2,
+            change,
+        }
+    }
 
     #[test]
     fn file_content_is_created_revised_restored_and_replayed_without_copies() {
@@ -977,10 +1591,29 @@ mod bytes_tests {
         let mut bytes = Vec::new();
         let mut head = [0; 32];
         for r in [
-            rec(Change::Bytes { id: 1, base: 0, name: "Quote.pdf".into(), data: png.clone() }),
-            rec(Change::Properties { id: 1, base: 1, properties: Properties::from([("n".into(), semantic::Value::Integer(1))]) }),
-            rec(Change::Bytes { id: 1, base: 2, name: String::new(), data: alloc::vec![1, 2, 3] }),
-            rec(Change::Revise { id: 1, base: 3, text: String::new(), restored_from: 1 }),
+            rec(Change::Bytes {
+                id: 1,
+                base: 0,
+                name: "Quote.pdf".into(),
+                data: png.clone(),
+            }),
+            rec(Change::Properties {
+                id: 1,
+                base: 1,
+                properties: Properties::from([("n".into(), semantic::Value::Integer(1))]),
+            }),
+            rec(Change::Bytes {
+                id: 1,
+                base: 2,
+                name: String::new(),
+                data: alloc::vec![1, 2, 3],
+            }),
+            rec(Change::Revise {
+                id: 1,
+                base: 3,
+                text: String::new(),
+                restored_from: 1,
+            }),
         ] {
             assert_eq!(Record::decode(&r.encode()), Ok(r.clone()));
             let (frame, next) = journal::frame(&head, &r);
@@ -990,30 +1623,105 @@ mod bytes_tests {
         }
         let o = s.get(1).unwrap();
         assert_eq!(o.at(1).unwrap().data.as_deref(), Some(&png));
-        assert!(Rc::ptr_eq(o.at(1).unwrap().data.as_ref().unwrap(), o.at(2).unwrap().data.as_ref().unwrap()));
-        assert_eq!(o.at(3).unwrap().data.as_deref().map(Vec::as_slice), Some(&[1u8, 2, 3][..]));
-        assert_eq!(o.at(3).unwrap().properties.len(), 1, "a new content keeps the fields");
-        assert!(Rc::ptr_eq(o.at(1).unwrap().data.as_ref().unwrap(), o.latest().data.as_ref().unwrap()), "a restore shares, never copies");
+        assert!(Rc::ptr_eq(
+            o.at(1).unwrap().data.as_ref().unwrap(),
+            o.at(2).unwrap().data.as_ref().unwrap()
+        ));
+        assert_eq!(
+            o.at(3).unwrap().data.as_deref().map(Vec::as_slice),
+            Some(&[1u8, 2, 3][..])
+        );
+        assert_eq!(
+            o.at(3).unwrap().properties.len(),
+            1,
+            "a new content keeps the fields"
+        );
+        assert!(
+            Rc::ptr_eq(
+                o.at(1).unwrap().data.as_ref().unwrap(),
+                o.latest().data.as_ref().unwrap()
+            ),
+            "a restore shares, never copies"
+        );
         assert_eq!(journal::replay(&bytes).unwrap().store, s);
         // A power cut while the last record was written: that revision is absent, whole.
         let cut = journal::replay(&bytes[..bytes.len() - 2]).unwrap();
         assert!(cut.torn > 0 && cut.store.get(1).unwrap().revision() == 3);
         // A text revision replaces the file content.
-        s.apply(rec(Change::Revise { id: 1, base: 4, text: "now text".into(), restored_from: 0 })).unwrap();
+        s.apply(rec(Change::Revise {
+            id: 1,
+            base: 4,
+            text: "now text".into(),
+            restored_from: 0,
+        }))
+        .unwrap();
         assert!(s.get(1).unwrap().latest().data.is_none());
     }
 
     #[test]
     fn file_content_refusals_change_nothing() {
         let mut s = Store::default();
-        s.apply(rec(Change::Create { id: 1, name: "Doc".into(), text: "".into() })).unwrap();
+        s.apply(rec(Change::Create {
+            id: 1,
+            name: "Doc".into(),
+            text: "".into(),
+        }))
+        .unwrap();
         for (r, e) in [
-            (Change::Bytes { id: 1, base: 0, name: "x".into(), data: alloc::vec![] }, Error::Malformed),
-            (Change::Bytes { id: 2, base: 0, name: "".into(), data: alloc::vec![] }, Error::Malformed),
-            (Change::Bytes { id: 2, base: 0, name: "big".into(), data: alloc::vec![0; MAX_TEXT + 1] }, Error::Malformed),
-            (Change::Bytes { id: 1, base: 2, name: "".into(), data: alloc::vec![1] }, Error::Conflict),
-            (Change::Bytes { id: 1, base: 1, name: "renamed".into(), data: alloc::vec![1] }, Error::Malformed),
-            (Change::Bytes { id: 9, base: 1, name: "".into(), data: alloc::vec![1] }, Error::NotFound),
+            (
+                Change::Bytes {
+                    id: 1,
+                    base: 0,
+                    name: "x".into(),
+                    data: alloc::vec![],
+                },
+                Error::Malformed,
+            ),
+            (
+                Change::Bytes {
+                    id: 2,
+                    base: 0,
+                    name: "".into(),
+                    data: alloc::vec![],
+                },
+                Error::Malformed,
+            ),
+            (
+                Change::Bytes {
+                    id: 2,
+                    base: 0,
+                    name: "big".into(),
+                    data: alloc::vec![0; MAX_TEXT + 1],
+                },
+                Error::Malformed,
+            ),
+            (
+                Change::Bytes {
+                    id: 1,
+                    base: 2,
+                    name: "".into(),
+                    data: alloc::vec![1],
+                },
+                Error::Conflict,
+            ),
+            (
+                Change::Bytes {
+                    id: 1,
+                    base: 1,
+                    name: "renamed".into(),
+                    data: alloc::vec![1],
+                },
+                Error::Malformed,
+            ),
+            (
+                Change::Bytes {
+                    id: 9,
+                    base: 1,
+                    name: "".into(),
+                    data: alloc::vec![1],
+                },
+                Error::NotFound,
+            ),
         ] {
             assert_eq!(s.apply(rec(r)), Err(e));
         }

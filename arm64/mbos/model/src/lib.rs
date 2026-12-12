@@ -12,15 +12,15 @@ extern crate alloc;
 
 pub mod capability;
 pub mod codec;
-pub mod journal;
-pub mod proto;
-pub mod store;
-pub mod semantic;
-pub mod schema;
 pub mod graph;
-pub mod trace;
-pub mod preview;
 pub mod guide;
+pub mod journal;
+pub mod preview;
+pub mod proto;
+pub mod schema;
+pub mod semantic;
+pub mod store;
+pub mod trace;
 
 use capability::{Grant, Operation, Request, permits};
 

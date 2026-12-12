@@ -13,9 +13,14 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started**.
 
-Last updated at commit `cd28fa3` on `master`.
-Latest evidence: [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
-and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green.
+Last updated at commit `711437b` on `master`.
+The v0.4.x evidence below is from [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
+and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green;
+ARM64 and native evidence is recorded in their sections below. The ARM64 desktop/model track
+and the native kernel experiment now live on `master`; their workflows must therefore run on
+`master` pushes and pull requests touching their paths (trigger change in the same PR as this
+roadmap refresh), so status claims for those tracks need evidence from `master` runs, not only
+from the old feature branches.
 
 ## Milestones
 
@@ -27,6 +32,8 @@ and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/4744
 | v0.3.x | Security foundation and semantic hardening | Threat model, authenticated local principals, scoped read/write/proposal capabilities, protected storage and projections | Done | [Threat model](THREAT_MODEL.md) (required before v0.4), authenticated principals and journal actor (ADR-0013, ADR-0018), scoped grants, protected broker store and projections (`runtime_acceptance.py`). Latest evidence above. (Isolated parsers moved to v0.4 criterion 2; live AI fixture and review metrics moved to v0.5.) |
 | **v0.4** | Model-native runtime on Linux | See [v0.4 exit criteria](#v04-exit-criteria) | **Done** | All 7 exit criteria done |
 | v0.4.x | Secure collaboration and LAN | Authenticated TLS, sessions, per-object read permissions, multi-authority approvals, audit and abuse tests; no LAN before gate | Done | All five [v0.4.x exit criteria](#v04x-exit-criteria) with evidence; design [ADR-0019](adr/0019-web-users-and-sessions.md) |
+| ARM64 track | `no_std` model, `modeld`, Documents desktop on pinned vibeOS | See ARM64 entries below; no parity or production claim | Open | Latest recorded evidence: ARM64 applications steps 2–7 and deep pre-merge testing at `4748b14` (runs cited below); residual P0s (durable ACL, mandatory governance, H3 independent review) remain open |
+| Native track | x86-64 `no_std` kernel experiment | See [Native kernel experiment](#native-kernel-experiment) | Open | Evidence in that section; paused behind the ARM64 track, no isolation/parity claim |
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Not started | |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Not started | |
 | v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts, documented trust model | Not started | |
@@ -111,9 +118,9 @@ before claiming benefits.
 
 See [upstream study](adr/0020-simplicity-and-upstream-study.md). Preserve current milestone evidence. Evaluate a narrow independent-kernel experiment in parallel with v0.5 rather than adding further Linux UI layers; architecture choice and code reuse require explicit evidence before changing the v0.6 target. No milestone status change.
 
-## Native kernel experiment (separate branch)
+## Native kernel experiment
 
-Open: `native-kernel` carries a minimal x86-64 GRUB/Rust no_std boot and RAM-only budget demonstration using the existing capability predicate. Exit criteria for this first increment: independent QEMU boot, expected live/pinned values, denied simulated wrong principal/stale revision/generation and deterministic exit. CI evidence pending. This is not ring-3 isolation or durable ASOT. Subsequent gates: page protection and user mode, kernel-owned handle table and IPC, crash-consistent persistent model service, native UI. Existing v0.4.x evidence preserved; v0.6 remains gated by actual parity.
+Open: `native/` on `master` (formerly the `native-kernel` branch) carries a minimal x86-64 GRUB/Rust no_std boot and RAM-only budget demonstration using the existing capability predicate. Exit criteria for this first increment: independent QEMU boot, expected live/pinned values, denied simulated wrong principal/stale revision/generation and deterministic exit. CI evidence pending. This is not ring-3 isolation or durable ASOT. Subsequent gates: page protection and user mode, kernel-owned handle table and IPC, crash-consistent persistent model service, native UI. Existing v0.4.x evidence preserved; v0.6 remains gated by actual parity.
 
 Native increment N02: first CI compiled the independent ELF but ISO packaging failed at `mformat` ([run 47487697528](https://github.com/timetravel0/MBOS/actions/runs/47487697528)); Linux regression workflows passed. Added mtools dependency, fixed ring-3 probe, user RX code/RW NX stack, TSS and interrupt gates, exact supervisor-read fault check. New acceptance not yet evidenced. Still no general process isolation, real handles/IPC or durable model. No release status promotion.
 
