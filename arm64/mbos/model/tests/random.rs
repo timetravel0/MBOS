@@ -394,6 +394,21 @@ fn decoders_never_panic_and_round_trip_what_they_accept() {
         if let Ok((seq, rep)) = Reply::decode(&b) {
             assert_eq!(Reply::decode(&rep.encode(seq)), Ok((seq, rep)));
         }
+        if let Ok((seq, req)) = mbos_model::proto::LoginRequest::decode(&b) {
+            assert_eq!(
+                mbos_model::proto::LoginRequest::decode(&req.encode(seq)),
+                Ok((seq, req))
+            );
+        }
+        if let Ok((seq, rep)) = mbos_model::proto::LoginReply::decode(&b) {
+            assert_eq!(
+                mbos_model::proto::LoginReply::decode(&rep.encode(seq)),
+                Ok((seq, rep))
+            );
+        }
+        if let Ok(n) = mbos_model::proto::SessionNotice::decode(&b) {
+            assert_eq!(mbos_model::proto::SessionNotice::decode(&n.encode()), Ok(n));
+        }
         if let Ok(c) = Control::decode(&b) {
             assert_eq!(Control::decode(&c.encode()), Ok(c));
         }

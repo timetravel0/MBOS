@@ -202,8 +202,39 @@ pub enum Request {
         rev: u64,
         offset: u32,
     },
-    /// How much of the journal is used. Answered by `Usage`.
+    /// How much of the journal is used. Answered by `Usage` (to an administrator only,
+    /// once persons exist).
     Usage,
+    /// The owner lets the person `to` read `id`, or also change it (`edit`). Answered by
+    /// `Committed`.
+    Share {
+        id: u64,
+        to: u32,
+        edit: bool,
+    },
+    /// The owner withdraws `to`'s share of `id`. Answered by `Committed`.
+    Unshare {
+        id: u64,
+        to: u32,
+    },
+    /// Who `id` is shared with (its owner only). Answered by `Shares`.
+    Shares {
+        id: u64,
+    },
+    /// The enabled persons (to choose whom to share with). Answered by `Accounts`.
+    Accounts,
+    /// An administrator adds a person. Answered by `Account`.
+    AddAccount {
+        name: String,
+        password: String,
+    },
+    /// The caller's own new password. Answered by `Done`.
+    ChangePassword {
+        old: String,
+        new: String,
+    },
+    /// The person this channel acts for. Answered by `Me`.
+    WhoAmI,
     /// The journal's bytes from `offset` (a backup; needs the backup grant). The journal
     /// only grows, so parts read against the `total` of the first reply fit together.
     Backup {
@@ -365,6 +396,28 @@ pub enum Reply {
     Restored {
         records: u64,
     },
+    /// `(person, name, edit)` for each share of the object.
+    Shares(Vec<(u32, String, bool)>),
+    /// `(person, name, administrator)` for each enabled account.
+    Accounts(Vec<(u32, String, bool)>),
+    Account {
+        principal: u32,
+    },
+    Done,
+    /// `principal` 0 and an empty name: no person (a journal without accounts).
+    Me {
+        principal: u32,
+        name: String,
+        admin: bool,
+    },
+}
+
+fn flag(b: u8) -> Result<bool, Error> {
+    match b {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::Malformed),
+    }
 }
 
 const ERRORS: [Error; 6] = [
@@ -451,6 +504,13 @@ impl Request {
             Request::PutBytes { id, base, name } => w.u8(29).u64(*id).u64(*base).str(name),
             Request::ReadBytes { id, rev, offset } => w.u8(30).u64(*id).u64(*rev).u32(*offset),
             Request::Usage => w.u8(11),
+            Request::Share { id, to, edit } => w.u8(32).u64(*id).u32(*to).u8(*edit as u8),
+            Request::Unshare { id, to } => w.u8(33).u64(*id).u32(*to),
+            Request::Shares { id } => w.u8(34).u64(*id),
+            Request::Accounts => w.u8(35),
+            Request::AddAccount { name, password } => w.u8(36).str(name).str(password),
+            Request::ChangePassword { old, new } => w.u8(37).str(old).str(new),
+            Request::WhoAmI => w.u8(38),
             Request::Backup { offset } => w.u8(12).u64(*offset),
             Request::RestoreBackup { path, head } => w.u8(13).str(path).bytes(head),
         };
@@ -581,6 +641,26 @@ impl Request {
                 offset: r.u32()?,
             },
             11 => Request::Usage,
+            32 => Request::Share {
+                id: r.u64()?,
+                to: r.u32()?,
+                edit: flag(r.u8()?)?,
+            },
+            33 => Request::Unshare {
+                id: r.u64()?,
+                to: r.u32()?,
+            },
+            34 => Request::Shares { id: r.u64()? },
+            35 => Request::Accounts,
+            36 => Request::AddAccount {
+                name: r.str(crate::acl::MAX_PERSON)?,
+                password: r.str(crate::password::MAX_PASSWORD)?,
+            },
+            37 => Request::ChangePassword {
+                old: r.str(crate::password::MAX_PASSWORD)?,
+                new: r.str(crate::password::MAX_PASSWORD)?,
+            },
+            38 => Request::WhoAmI,
             12 => Request::Backup { offset: r.u64()? },
             13 => Request::RestoreBackup {
                 path: r.str(crate::MAX_PATH)?,
@@ -790,6 +870,30 @@ impl Reply {
             Reply::Restored { records } => {
                 w.u8(11).u64(*records);
             }
+            Reply::Shares(v) | Reply::Accounts(v) => {
+                w.u8(if matches!(self, Reply::Shares(_)) {
+                    21
+                } else {
+                    22
+                });
+                w.u32(v.len() as u32);
+                for (p, name, b) in v {
+                    w.u32(*p).str(name).u8(*b as u8);
+                }
+            }
+            Reply::Account { principal } => {
+                w.u8(23).u32(*principal);
+            }
+            Reply::Done => {
+                w.u8(24);
+            }
+            Reply::Me {
+                principal,
+                name,
+                admin,
+            } => {
+                w.u8(25).u32(*principal).str(name).u8(*admin as u8);
+            }
         }
         w.0
     }
@@ -916,6 +1020,27 @@ impl Reply {
                 bytes: r.bytes(CHUNK)?.into(),
             },
             11 => Reply::Restored { records: r.u64()? },
+            kind @ (21 | 22) => {
+                let n = count(&mut r)?;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push((r.u32()?, r.str(crate::acl::MAX_PERSON)?, flag(r.u8()?)?));
+                }
+                if kind == 21 {
+                    Reply::Shares(v)
+                } else {
+                    Reply::Accounts(v)
+                }
+            }
+            23 => Reply::Account {
+                principal: r.u32()?,
+            },
+            24 => Reply::Done,
+            25 => Reply::Me {
+                principal: r.u32()?,
+                name: r.str(crate::acl::MAX_PERSON)?,
+                admin: flag(r.u8()?)?,
+            },
             12 => {
                 let n = count(&mut r)?;
                 let mut edges = Vec::with_capacity(n);
@@ -994,6 +1119,12 @@ pub enum Control {
     Revoke { principal: u32 },
     /// Trusted launcher only: proposal-only or approval-only channel.
     BindGovernance { principal: u32, approve: bool },
+    /// Trusted launcher only, with two channel handles: the server end of a login channel
+    /// (it accepts [`LoginRequest`]s only) and the write end of the launcher's notice
+    /// channel, on which the service sends one [`SessionNotice`] per successful login.
+    BindLogin,
+    /// The person's session ended: recorded, then as [`Control::Revoke`].
+    Logout { principal: u32 },
 }
 
 impl Control {
@@ -1012,6 +1143,8 @@ impl Control {
             Control::BindGovernance { principal, approve } => {
                 w.u8(3).u32(*principal).u8(*approve as u8)
             }
+            Control::BindLogin => w.u8(4),
+            Control::Logout { principal } => w.u8(5).u32(*principal),
         };
         w.0
     }
@@ -1045,6 +1178,10 @@ impl Control {
             2 => Control::Revoke {
                 principal: r.u32()?,
             },
+            4 => Control::BindLogin,
+            5 => Control::Logout {
+                principal: r.u32()?,
+            },
             _ => return Err(Error::Malformed),
         };
         r.end()?;
@@ -1058,9 +1195,136 @@ impl Control {
                 principal: 0 | crate::SYSTEM,
                 ..
             }
-            | Control::Revoke { principal: 0 } => Err(Error::Malformed),
+            | Control::Revoke { principal: 0 }
+            | Control::Logout {
+                principal: 0 | crate::SYSTEM,
+            } => Err(Error::Malformed),
             c => Ok(c),
         }
+    }
+}
+
+/// A request on a login channel (ADR-0027); nothing else is accepted there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginRequest {
+    /// Whether any account exists. Answered by `State`.
+    State,
+    /// Check a person's password; on success the launcher is told ([`SessionNotice`]).
+    Login { name: String, password: String },
+    /// Create the administrator: refused once any account exists; then as `Login`.
+    FirstAccount { name: String, password: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginReply {
+    State {
+        accounts: bool,
+    },
+    Ok,
+    /// Wrong name or password, or not yet: `wait_s` seconds before the next try is checked
+    /// (0: may try again now). Never says which.
+    Refused {
+        wait_s: u32,
+    },
+    Failed(Error),
+}
+
+impl LoginRequest {
+    pub fn encode(&self, seq: u32) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u32(seq);
+        match self {
+            LoginRequest::State => w.u8(1),
+            LoginRequest::Login { name, password } => w.u8(2).str(name).str(password),
+            LoginRequest::FirstAccount { name, password } => w.u8(3).str(name).str(password),
+        };
+        w.0
+    }
+
+    pub fn decode(b: &[u8]) -> Result<(u32, LoginRequest), Error> {
+        let mut r = Reader(b);
+        let seq = r.u32()?;
+        let req = match r.u8()? {
+            1 => LoginRequest::State,
+            k @ (2 | 3) => {
+                let name = r.str(crate::acl::MAX_PERSON)?;
+                let password = r.str(crate::password::MAX_PASSWORD)?;
+                if k == 2 {
+                    LoginRequest::Login { name, password }
+                } else {
+                    LoginRequest::FirstAccount { name, password }
+                }
+            }
+            _ => return Err(Error::Malformed),
+        };
+        r.end()?;
+        if seq == 0 {
+            return Err(Error::Malformed);
+        }
+        Ok((seq, req))
+    }
+}
+
+impl LoginReply {
+    pub fn encode(&self, seq: u32) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u32(seq);
+        match self {
+            LoginReply::State { accounts } => w.u8(1).u8(*accounts as u8),
+            LoginReply::Ok => w.u8(2),
+            LoginReply::Refused { wait_s } => w.u8(3).u32(*wait_s),
+            LoginReply::Failed(e) => w
+                .u8(4)
+                .u8(ERRORS.iter().position(|x| x == e).unwrap_or(0) as u8),
+        };
+        w.0
+    }
+
+    pub fn decode(b: &[u8]) -> Result<(u32, LoginReply), Error> {
+        let mut r = Reader(b);
+        let seq = r.u32()?;
+        let rep = match r.u8()? {
+            1 => LoginReply::State {
+                accounts: flag(r.u8()?)?,
+            },
+            2 => LoginReply::Ok,
+            3 => LoginReply::Refused { wait_s: r.u32()? },
+            4 => LoginReply::Failed(*ERRORS.get(r.u8()? as usize).ok_or(Error::Malformed)?),
+            _ => return Err(Error::Malformed),
+        };
+        r.end()?;
+        Ok((seq, rep))
+    }
+}
+
+/// Sent by the service to the launcher after a successful login: bind this session's apps
+/// to `principal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionNotice {
+    pub principal: u32,
+    pub name: String,
+    pub admin: bool,
+}
+
+impl SessionNotice {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u32(self.principal).str(&self.name).u8(self.admin as u8);
+        w.0
+    }
+
+    pub fn decode(b: &[u8]) -> Result<SessionNotice, Error> {
+        let mut r = Reader(b);
+        let n = SessionNotice {
+            principal: r.u32()?,
+            name: r.str(crate::acl::MAX_PERSON)?,
+            admin: flag(r.u8()?)?,
+        };
+        r.end()?;
+        if n.principal == 0 || n.principal == crate::SYSTEM {
+            return Err(Error::Malformed);
+        }
+        Ok(n)
     }
 }
 
@@ -1463,6 +1727,104 @@ mod semantic_wire_tests {
             Reply::decode(
                 &Reply::Impact(alloc::vec![Impact{id:1,distance:1};MAX_ENTRIES+1]).encode(7)
             ),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn person_messages_round_trip() {
+        for req in [
+            Request::Share {
+                id: 4,
+                to: 1001,
+                edit: true,
+            },
+            Request::Unshare { id: 4, to: 1001 },
+            Request::Shares { id: 4 },
+            Request::Accounts,
+            Request::AddAccount {
+                name: "Laura".into(),
+                password: "correct horse".into(),
+            },
+            Request::ChangePassword {
+                old: "a".repeat(8),
+                new: "b".repeat(128),
+            },
+            Request::WhoAmI,
+        ] {
+            assert_eq!(Request::decode(&req.encode(5)), Ok((5, req)));
+        }
+        for rep in [
+            Reply::Shares(alloc::vec![(1001, "Laura".into(), false)]),
+            Reply::Accounts(alloc::vec![(1000, "Daniele".into(), true)]),
+            Reply::Account { principal: 1001 },
+            Reply::Done,
+            Reply::Me {
+                principal: 1000,
+                name: "Daniele".into(),
+                admin: true,
+            },
+        ] {
+            assert_eq!(Reply::decode(&rep.encode(6)), Ok((6, rep)));
+        }
+        let long = Request::AddAccount {
+            name: "x".repeat(33),
+            password: "p".repeat(8),
+        };
+        assert_eq!(Request::decode(&long.encode(1)), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn login_messages_round_trip() {
+        for req in [
+            LoginRequest::State,
+            LoginRequest::Login {
+                name: "Laura".into(),
+                password: "pw".into(),
+            },
+            LoginRequest::FirstAccount {
+                name: "Daniele".into(),
+                password: "12345678".into(),
+            },
+        ] {
+            assert_eq!(LoginRequest::decode(&req.encode(2)), Ok((2, req)));
+        }
+        for rep in [
+            LoginReply::State { accounts: true },
+            LoginReply::Ok,
+            LoginReply::Refused { wait_s: 30 },
+            LoginReply::Failed(Error::Denied),
+        ] {
+            assert_eq!(LoginReply::decode(&rep.encode(3)), Ok((3, rep)));
+        }
+        let n = SessionNotice {
+            principal: 1001,
+            name: "Laura".into(),
+            admin: false,
+        };
+        assert_eq!(SessionNotice::decode(&n.encode()), Ok(n));
+        let system = SessionNotice {
+            principal: crate::SYSTEM,
+            name: "x".into(),
+            admin: true,
+        };
+        assert_eq!(
+            SessionNotice::decode(&system.encode()),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            LoginRequest::decode(&LoginRequest::State.encode(0)),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn control_login_and_logout_round_trip() {
+        for c in [Control::BindLogin, Control::Logout { principal: 1001 }] {
+            assert_eq!(Control::decode(&c.encode()), Ok(c));
+        }
+        assert_eq!(
+            Control::decode(&Control::Logout { principal: 1 }.encode()),
             Err(Error::Malformed)
         );
     }
