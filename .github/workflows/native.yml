@@ -1,7 +1,16 @@
 name: MBOS independent kernel experiment
 on:
   push:
-    branches: [native-kernel]
+    branches: [master, native-kernel]
+    paths:
+      - 'native/**'
+      - 'src/capability.rs'
+      - '.github/workflows/native.yml'
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'src/capability.rs'
+      - '.github/workflows/native.yml'
   workflow_dispatch:
 permissions:
   contents: read
