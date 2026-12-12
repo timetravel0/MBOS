@@ -1996,10 +1996,11 @@ fn readable(c: &mut Client, id: u64) -> bool {
 /// edit shares, hidden links, the administrator's limits, login refusals and delay.
 fn persons(t: &mut T, ctl: &Control) {
     use mbos_client::model::semantic::{Reference, Value};
-    let Ok((mut l, notices)) = ctl.bind_login() else {
+    let Ok((h, notices)) = ctl.bind_login() else {
         t.check(false, "login channel bound");
         return;
     };
+    let mut l = mbos_client::Login::from_handle(h);
     t.check(
         l.call(&LoginRequest::State) == Ok(LoginReply::State { accounts: false }),
         "no accounts yet",
@@ -2253,10 +2254,11 @@ fn persons_again(t: &mut T, ctl: &Control) {
         z.is_some_and(|(z, rev)| b.write(z, rev, "Bruno again").is_ok()),
         "the edit share survives reboot",
     );
-    let Ok((mut l, _)) = ctl.bind_login() else {
+    let Ok((h, _)) = ctl.bind_login() else {
         t.check(false, "login channel bound");
         return;
     };
+    let mut l = mbos_client::Login::from_handle(h);
     t.check(
         matches!(login(&mut l, "Anna", "guess-again"), Some(LoginReply::Refused { wait_s }) if wait_s > 0),
         "the login delay survives reboot",

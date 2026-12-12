@@ -85,17 +85,17 @@ impl Control {
             .write(&Ctl::Revoke { principal }.encode(), &mut Vec::new())
     }
 
-    /// A login channel (ADR-0027) for a login screen, and the launcher's end of the notice
-    /// channel: one [`model::proto::SessionNotice`] arrives on it per successful login.
-    pub fn bind_login(&self) -> Result<(Login, Channel)> {
+    /// A login channel (ADR-0027) for a login screen ([`Login::from_handle`]), and the
+    /// launcher's end of the notice channel: one [`model::proto::SessionNotice`] arrives on it
+    /// per successful login.
+    pub fn bind_login(&self) -> Result<(Handle, Channel)> {
         let (client, server) = Channel::create()?;
         let (tell, notices) = Channel::create()?;
         self.0.write(
             &Ctl::BindLogin.encode(),
             &mut alloc::vec![server.into_handle(), tell.into_handle()],
         )?;
-        let h = client.into_handle().duplicate(CLIENT_RIGHTS)?;
-        Ok((Login::from_handle(h), notices))
+        Ok((client.into_handle().duplicate(CLIENT_RIGHTS)?, notices))
     }
 
     /// The person's session ended: recorded by the service, then revoked.
