@@ -1,5 +1,7 @@
 # ADR-0019 — Web users, sessions, TLS and multi-authority approval (v0.4.x)
 
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
+
 Status: accepted (owner choices on 2026-12-04); implemented criterion by criterion, see the
 [ROADMAP](../ROADMAP.md).
 

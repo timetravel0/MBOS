@@ -1,4 +1,6 @@
 # ADR-0017 — Isolated native application computation and local graphical client
+
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
 Status: v0.4 integration candidate; no manual intermediate testing.
 
 The fixed worker now processes a bounded binary frame (up to 32 KiB) after

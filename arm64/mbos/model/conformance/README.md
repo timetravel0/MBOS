@@ -1,20 +1,16 @@
-# Shared host / ARM64 conformance vectors
+# ARM64 model conformance vectors
 
-`vectors.txt` in this directory is one scenario file executed against
-both model implementations, so a semantic change that lands on only one
-side fails a test instead of drifting silently:
+`vectors.txt` is a scenario file executed against the `no_std` model
+`Store` by the `cfg(test)` `conformance` module in this crate. It is a
+`--lib` test on purpose: the staged-workspace CI job runs
+`cargo test -p mbos-model --lib`, and `arm64/stage.sh` copies this whole
+crate (including `conformance/`) into the staged tree.
 
-- Host: `tests/conformance.rs` at the repository root runs it against
-  the SQLite `Store` (`src/lib.rs`) in the normal `cargo test`.
-- ARM64: the `cfg(test)` `conformance` module in this crate runs it
-  against the `no_std` model `Store`. It is a `--lib` test on purpose:
-  the staged-workspace CI job runs `cargo test -p mbos-model --lib`, and
-  `arm64/stage.sh` copies this whole crate (including `conformance/`)
-  into the staged tree. The vectors live under `arm64/**`, so the ARM64
-  workflow path filter triggers on changes to them; host CI runs on
-  every push and pull request.
-
-No workflow change is needed for either runner.
+The vectors were written to compare the ARM64 model with the host SQLite
+`Store`, which was removed with the Linux profile (ADR-0026; last state
+at tag `linux-final`). Lines still carry per-side `host:... arm64:...`
+expectations; the runner reads only the `arm64:` side. Host wording
+below describes what the vectors were checked against at the time.
 
 ## Semantic surface covered
 
@@ -94,8 +90,8 @@ names) and are not asserted here.
 
 ## Adding vectors
 
-Add lines to `vectors.txt`; both runners pick them up. Keep texts
-single tokens. If a new line fails on one side, decide whether it is a
+Add lines to `vectors.txt`; the ARM64 runner picks them up. Keep texts
+single tokens. If a new line fails, decide whether it is a
 bug to fix, a deliberate divergence to encode per-side with a comment,
 or a wrong expectation — do not weaken an assertion to make it pass.
 Regenerate the generated sequence only with a reviewed oracle change.

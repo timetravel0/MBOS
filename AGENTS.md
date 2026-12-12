@@ -13,13 +13,15 @@ application or a feature-for-feature clone of an existing OS.
 - Deny by default; no AI self-approval; never export secrets by default.
 - Prefer existing maintained security libraries over homemade cryptography.
   Zero dependencies is not a security objective.
-- Keep the working Linux profile while developing a minimal independent kernel.
-  Do not implement unrelated desktop utilities merely for feature parity.
+- MBOS is ARM64 only (ADR-0026); the Linux profile and the native kernel were
+  removed (tag `linux-final`). Do not implement unrelated desktop utilities
+  merely for feature parity.
 - Keep acceptance fixtures hermetic and independent of real provider credentials.
 - Review security-sensitive diffs independently; distinguish implementation
   from verified behavior. Integrate coherent increments before final acceptance;
   do not suppress CI or conceal failures.
-- Use cargo xtask for common host build/run/check commands.
+- Use `cargo xtask` in the staged ARM64 tree (`arm64/stage.sh`) for build/run/check;
+  `bash arm64/run.sh` boots the desktop.
 - Update USAGE for behavioral changes. Status and CI links belong only in ROADMAP.
 
 ## Quality and complexity discipline
@@ -29,7 +31,7 @@ application or a feature-for-feature clone of an existing OS.
 - Keep footprint and timing metrics visible as advisory signals; physical
   memory/layout limits and safety checks remain mandatory. Do not change
   compiler settings solely to satisfy a cosmetic metric.
-- Run Clippy correctness checks on both native profiles; cognitive complexity
+- Run Clippy correctness checks on the ARM64 model and guest crates; cognitive complexity
   warnings identify functions for review, not automatic rewrites.
 - Review every new unsafe boundary for preconditions, ownership and isolation.
   Prefer small cohesive functions and explicit error paths over hidden state.
@@ -54,9 +56,9 @@ application or a feature-for-feature clone of an existing OS.
   Never substitute mockups for screenshots or claim visual inspection without
   actually inspecting the captured image.
 
-## ARM64 foundation experiment
+## ARM64 foundation
 
-On arm64-native, read docs/ARM64_INTEGRATION.md before changing the imported
+Read docs/ARM64_INTEGRATION.md before changing the imported
 platform. Reuse upstream kernel/runtime/graphics rather than duplicate them.
 Keep upstream revision pinned and license notices intact. Never put real
 secrets in the experimental OS. Upstream test success is not MBOS acceptance;
@@ -81,5 +83,5 @@ docs/superpowers/specs/2026-12-08-asot-applications-design.md. Integrity,
 authorization, recovery, resource-bound and regression defects still take
 priority over features. P0 items (durable ACL, mandatory governance) and the
 H3 independent review remain open risks.
-Require full green native/host CI and independent review of trust boundaries;
+Require full green ARM64 CI and independent review of trust boundaries;
 record residual risks explicitly. Never confuse a mitigation with full closure.

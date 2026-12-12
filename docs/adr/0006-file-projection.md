@@ -1,5 +1,7 @@
 # ADR-0006 — Read-only file projection (`render`)
 
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
+
 Status: implemented (branch `asot-core`, step 4).
 
 Context: Manifesto principle 5 says "models are the primary interface; files are a representation". Existing editors, scripts and agents work on files. To be useful as an operating environment, MBOS must expose the model through files without making files the source of truth.
