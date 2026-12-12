@@ -15,6 +15,9 @@
 //! * `hammer`: commits revisions forever, printing each acknowledged one; the host kills
 //!   QEMU mid-way (a power cut).
 //! * `verify`: after the cut, every acknowledged revision is present and intact.
+//! * `persons` (a fresh disk): accounts, private documents, shares, hidden links, the
+//!   administrator's limits, login refusals and delay (ADR-0027).
+//! * `persons-again` (after a reboot on that disk): the same accounts, shares and delay.
 //! * `worker` (internal): one concurrent writer, the client channel as its only handle.
 
 #![no_std]
@@ -27,7 +30,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use mbos_client::model::proto::CHUNK;
-use mbos_client::model::proto::{Entry, Reply, Request};
+use mbos_client::model::proto::{Entry, LoginReply, LoginRequest, Reply, Request, SessionNotice};
 use mbos_client::model::store::Field;
 use mbos_client::model::{Error as E, MAX_JOURNAL, MAX_TEXT, journal};
 use mbos_client::{Client, Control, Failure};
@@ -1964,6 +1967,437 @@ fn verify(t: &mut T, ctl: &Control) {
     );
 }
 
+const ANNA: u32 = 1000;
+const BRUNO: u32 = 1001;
+const ANNA_PASSWORD: &str = "anna-password";
+const BRUNO_PASSWORD: &str = "bruno-password";
+const BRUNO_NEW: &str = "bruno-new-password";
+
+fn login(l: &mut mbos_client::Login, name: &str, password: &str) -> Option<LoginReply> {
+    l.call(&LoginRequest::Login {
+        name: name.into(),
+        password: password.into(),
+    })
+    .ok()
+}
+
+/// The session notice the launcher got, if any.
+fn notice(ch: &Channel) -> Option<SessionNotice> {
+    let (mut buf, mut hs) = (Vec::new(), Vec::new());
+    ch.read(&mut buf, &mut hs).ok()?;
+    SessionNotice::decode(&buf).ok()
+}
+
+fn readable(c: &mut Client, id: u64) -> bool {
+    c.read(id, 0).is_ok()
+}
+
+/// Persons (ADR-0027), on a fresh disk: the first account, private documents, read and
+/// edit shares, hidden links, the administrator's limits, login refusals and delay.
+fn persons(t: &mut T, ctl: &Control) {
+    use mbos_client::model::semantic::{Reference, Value};
+    let Ok((h, notices)) = ctl.bind_login() else {
+        t.check(false, "login channel bound");
+        return;
+    };
+    let mut l = mbos_client::Login::from_handle(h);
+    t.check(
+        l.call(&LoginRequest::State) == Ok(LoginReply::State { accounts: false }),
+        "no accounts yet",
+    );
+    t.check(
+        l.call(&LoginRequest::FirstAccount {
+            name: "Anna".into(),
+            password: "short".into(),
+        }) == Ok(LoginReply::Failed(E::Malformed)),
+        "first account: a password under 8 bytes is refused",
+    );
+    t.check(
+        l.call(&LoginRequest::FirstAccount {
+            name: "Anna".into(),
+            password: ANNA_PASSWORD.into(),
+        }) == Ok(LoginReply::Ok),
+        "first account created and logged in",
+    );
+    t.check(
+        notice(&notices).is_some_and(|n| n.principal == ANNA && n.admin && n.name == "Anna"),
+        "the launcher is told: Anna, administrator, principal 1000",
+    );
+    t.check(
+        l.call(&LoginRequest::FirstAccount {
+            name: "Eve".into(),
+            password: "eve-password".into(),
+        }) == Ok(LoginReply::Failed(E::Denied)),
+        "a second first account is refused",
+    );
+    let mut a = Client::from_handle(ctl.bind(ANNA, true).unwrap());
+    let mut b0 = Client::from_handle(ctl.bind(BRUNO, true).unwrap());
+    t.check(
+        refused(&b0.add_account("Bruno", BRUNO_PASSWORD)),
+        "a principal with no account cannot add one",
+    );
+    t.check(
+        a.add_account("Bruno", BRUNO_PASSWORD) == Ok(BRUNO),
+        "the administrator adds Bruno (1001)",
+    );
+    t.check(
+        a.add_account("bruno", "another-password") == Err(Failure::Service(E::Malformed)),
+        "names are unique ignoring case",
+    );
+    let mut b = Client::from_handle(ctl.bind(BRUNO, true).unwrap());
+    drop(b0);
+    t.check(
+        b.who_am_i() == Ok((BRUNO, "Bruno".into(), false)),
+        "Bruno: who am I",
+    );
+    t.check(
+        refused(&b.add_account("Carla", "carla-password")),
+        "a person who is not an administrator cannot add one",
+    );
+    t.check(
+        a.accounts().is_ok_and(|v| v.len() == 2),
+        "two accounts listed",
+    );
+    // Private by default.
+    let Ok((x, _)) = a.create("Anna private", "only Anna") else {
+        t.check(false, "Anna creates a document");
+        return;
+    };
+    t.check(refused(&b.read(x, 0)), "Bruno cannot read Anna's document");
+    t.check(
+        find(&mut b, "Anna private").is_none(),
+        "Anna's document is not listed to Bruno",
+    );
+    t.check(
+        search(&mut b, "only Anna").is_some_and(|v| !v.contains(&x)),
+        "search does not find Anna's document for Bruno",
+    );
+    t.check(
+        refused(&b.write(x, 1, "Bruno was here")),
+        "Bruno cannot write Anna's document",
+    );
+    t.check(
+        // Bruno owns nothing yet: what he lists is the guide.
+        search(&mut b, "").is_some_and(|v| !v.is_empty()),
+        "the guide (SYSTEM) is readable by every person",
+    );
+    let Ok((y, _)) = b.create("Bruno private", "only Bruno") else {
+        t.check(false, "Bruno creates a document");
+        return;
+    };
+    t.check(
+        refused(&a.read(y, 0)),
+        "the administrator cannot read Bruno's private document",
+    );
+    t.check(
+        refused(&a.share(y, ANNA, false)),
+        "the administrator cannot share Bruno's document to itself",
+    );
+    // Every other path to Bruno's private document is refused to Anna too.
+    for (what, req) in [
+        ("history", Request::History { id: y }),
+        (
+            "as of",
+            Request::AsOf {
+                id: y,
+                time: u64::MAX,
+            },
+        ),
+        (
+            "bytes",
+            Request::ReadBytes {
+                id: y,
+                rev: 1,
+                offset: 0,
+            },
+        ),
+        ("schema", Request::ReadSchema { id: y, rev: 0 }),
+        ("properties", Request::ReadProperties { id: y, rev: 0 }),
+        (
+            "preview",
+            Request::PreviewText {
+                id: y,
+                base: 1,
+                text: "x".into(),
+            },
+        ),
+        (
+            "restore",
+            Request::Restore {
+                id: y,
+                base: 1,
+                rev: 1,
+            },
+        ),
+        (
+            "rename",
+            Request::Set {
+                id: y,
+                field: Field::Name("mine".into()),
+            },
+        ),
+        (
+            "trash",
+            Request::Set {
+                id: y,
+                field: Field::Trashed(true),
+            },
+        ),
+        (
+            "object channel",
+            Request::DelegateObject {
+                id: y,
+                write: false,
+            },
+        ),
+    ] {
+        t.check(
+            denied(&a.call(&req)),
+            &format!("another person's document: {what} refused"),
+        );
+    }
+    t.check(
+        a.impact(y).is_err(),
+        "another person's document: impact refused",
+    );
+    t.check(
+        a.share(y, 5000, false).is_err()
+            && b.share(y, 5000, false) == Err(Failure::Service(E::Denied)),
+        "a share names a person with an account",
+    );
+    // Shares.
+    t.check(refused(&a.share(x, ANNA, false)), "no share to the owner");
+    t.check(
+        a.share(x, BRUNO, false).is_ok(),
+        "Anna shares to Bruno, read",
+    );
+    t.check(
+        doc(&mut b, x, 0) == Some((1, "only Anna".into())),
+        "Bruno reads the shared document",
+    );
+    t.check(
+        refused(&b.write(x, 1, "Bruno was here")),
+        "a read share does not allow writing",
+    );
+    t.check(
+        refused(&b.share(x, BRUNO, true)),
+        "only the owner changes shares",
+    );
+    t.check(
+        a.shares(x) == Ok(alloc::vec![(BRUNO, "Bruno".into(), false)]),
+        "the owner sees the share",
+    );
+    t.check(refused(&b.shares(x)), "a reader does not see the shares");
+    t.check(a.share(x, BRUNO, true).is_ok(), "Anna lets Bruno edit");
+    t.check(b.write(x, 1, "edited by Bruno") == Ok(2), "Bruno edits");
+    b.take_changes();
+    t.check(a.write(x, 2, "Anna again") == Ok(3), "Anna writes");
+    vibe_rt::time::sleep(Duration::from_millis(200));
+    t.check(
+        b.take_changes().contains(&(x, 3)),
+        "Bruno is told of a change to a shared document",
+    );
+    t.check(a.unshare(x, BRUNO).is_ok(), "Anna unshares");
+    t.check(refused(&b.read(x, 0)), "unshared: Bruno can no longer read");
+    t.check(
+        a.unshare(x, BRUNO) == Err(Failure::Service(E::Malformed)),
+        "unsharing what is not shared is refused",
+    );
+    b.take_changes();
+    t.check(a.write(x, 3, "private again") == Ok(4), "Anna writes again");
+    vibe_rt::time::sleep(Duration::from_millis(200));
+    t.check(
+        !b.take_changes().iter().any(|c| c.0 == x),
+        "unshared: no notice reaches Bruno",
+    );
+    // A shared document linking to a private one.
+    let Ok((z, _)) = a.create("Anna linked", "links") else {
+        t.check(false, "Anna creates a linking document");
+        return;
+    };
+    let props = alloc::collections::BTreeMap::from([(
+        "source".into(),
+        Value::Reference(Reference { id: x, revision: 0 }),
+    )]);
+    t.check(
+        a.write_properties(z, 1, props) == Ok(2),
+        "Anna links to her private document",
+    );
+    t.check(
+        a.share(z, BRUNO, true).is_ok(),
+        "Anna shares the linking document",
+    );
+    t.check(
+        b.properties(z, 0).is_ok_and(|(_, p, _)| p.is_empty()),
+        "Bruno does not see the link to the private document",
+    );
+    t.check(
+        b.trace(Reference { id: z, revision: 0 }, false)
+            .is_ok_and(|e| e.is_empty()),
+        "trace hides the private target",
+    );
+    let note = alloc::collections::BTreeMap::from([("note".into(), Value::Text("ok".into()))]);
+    t.check(
+        b.write_properties(z, 2, note) == Ok(3),
+        "Bruno edits the properties",
+    );
+    t.check(
+        a.properties(z, 0).is_ok_and(|(_, p, _)| {
+            p.get("source") == Some(&Value::Reference(Reference { id: x, revision: 0 }))
+                && p.contains_key("note")
+        }),
+        "the link Bruno could not see is kept",
+    );
+    t.check(
+        refused(&b.write_properties(
+            z,
+            3,
+            alloc::collections::BTreeMap::from([(
+                "mine".into(),
+                Value::Reference(Reference { id: x, revision: 0 }),
+            )]),
+        )),
+        "a kept hidden link cannot be named again under another key",
+    );
+    // A type is private like any document; turning a shared document into one hides nothing
+    // less (C1 of the independent review).
+    let schema = mbos_client::model::schema::Schema::from([(
+        "email".into(),
+        mbos_client::model::schema::Rule {
+            kind: mbos_client::model::schema::Kind::Text,
+            required: false,
+        },
+    )]);
+    let Ok((ty, _)) = a.create("Anna type", "") else {
+        t.check(false, "Anna creates a type");
+        return;
+    };
+    t.check(
+        a.define_schema(ty, 1, schema.clone()).is_ok(),
+        "Anna defines a type",
+    );
+    t.check(
+        denied(&b.call(&Request::ReadSchema { id: ty, rev: 0 })) && refused(&b.read(ty, 0)),
+        "another person's type is not readable",
+    );
+    let Ok((diary, _)) = a.create("Diario", "secret diary") else {
+        t.check(false, "Anna creates a diary");
+        return;
+    };
+    t.check(
+        a.share(diary, BRUNO, true).is_ok(),
+        "Anna lets Bruno edit the diary",
+    );
+    t.check(
+        b.define_schema(diary, 1, schema).is_ok(),
+        "Bruno turns the shared diary into a type",
+    );
+    let carla = a.add_account("Carla", "carla-password");
+    t.check(carla == Ok(BRUNO + 1), "the administrator adds Carla");
+    let mut c = Client::from_handle(ctl.bind(BRUNO + 1, true).unwrap());
+    t.check(
+        refused(&c.read(diary, 1))
+            && denied(&c.call(&Request::History { id: diary }))
+            && denied(&c.call(&Request::ReadSchema { id: diary, rev: 0 })),
+        "the diary, now a type, stays hidden from Carla",
+    );
+    drop(c);
+    // Governance channels are subject to the persons' permissions.
+    let mut g = Client::from_handle(ctl.bind_governance(BRUNO, false).unwrap());
+    t.check(
+        refused(&g.call(&Request::ProposeText {
+            id: x,
+            base: 4,
+            text: "proposed".into(),
+            reason: "test".into(),
+        })),
+        "a proposal on a document not shared is refused",
+    );
+    // Whole-journal operations hand everyone's documents over: refused with two persons.
+    let mut k = Client::from_handle(ctl.bind_backup(ANNA).unwrap());
+    t.check(
+        denied(&k.call(&Request::Backup { offset: 0 })),
+        "backup refused with two persons",
+    );
+    t.check(
+        denied(&restore(&mut k, SAVED, [0; 32])),
+        "restore refused with two persons",
+    );
+    t.check(
+        a.usage().is_ok(),
+        "the administrator sees the journal usage",
+    );
+    t.check(refused(&b.usage()), "usage is refused to other persons");
+    // Passwords and logins.
+    t.check(
+        refused(&b.change_password("wrong-password", BRUNO_NEW)),
+        "a password change needs the old password",
+    );
+    t.check(
+        b.change_password(BRUNO_PASSWORD, BRUNO_NEW).is_ok(),
+        "Bruno changes his password",
+    );
+    t.check(
+        login(&mut l, "Bruno", BRUNO_NEW) == Some(LoginReply::Ok)
+            && notice(&notices).is_some_and(|n| n.principal == BRUNO && !n.admin),
+        "Bruno logs in with the new password",
+    );
+    let wrong = login(&mut l, "Bruno", BRUNO_PASSWORD);
+    let unknown = login(&mut l, "Zed", BRUNO_PASSWORD);
+    t.check(
+        wrong == Some(LoginReply::Refused { wait_s: 0 }) && wrong == unknown,
+        "a wrong password and an unknown name are refused alike",
+    );
+    t.check(
+        notice(&notices).is_none(),
+        "a refused login tells the launcher nothing",
+    );
+    for _ in 0..3 {
+        login(&mut l, "anna", "guess-guess");
+    }
+    t.check(
+        matches!(login(&mut l, "Anna", ANNA_PASSWORD), Some(LoginReply::Refused { wait_s }) if wait_s > 0)
+            && notice(&notices).is_none(),
+        "after 5 failures even the right password waits",
+    );
+    // Log out: recorded, and every channel of the person stops working.
+    t.check(ctl.logout(BRUNO).is_ok(), "Bruno is logged out");
+    vibe_rt::time::sleep(Duration::from_millis(200));
+    t.check(
+        b.who_am_i().is_err(),
+        "Bruno's channel is revoked at log out",
+    );
+}
+
+/// After a reboot on the persons disk: accounts, shares, privacy and the login delay.
+fn persons_again(t: &mut T, ctl: &Control) {
+    let mut a = Client::from_handle(ctl.bind(ANNA, true).unwrap());
+    let mut b = Client::from_handle(ctl.bind(BRUNO, true).unwrap());
+    t.check(
+        a.accounts().is_ok_and(|v| v.len() == 3),
+        "accounts after reboot",
+    );
+    let x = find(&mut a, "Anna private").map(|e| e.0);
+    let z = find(&mut b, "Anna linked");
+    t.check(
+        x.is_some_and(|x| !readable(&mut b, x)),
+        "Anna's document still private after reboot",
+    );
+    t.check(
+        z.is_some_and(|(z, rev)| b.write(z, rev, "Bruno again").is_ok()),
+        "the edit share survives reboot",
+    );
+    let Ok((h, _)) = ctl.bind_login() else {
+        t.check(false, "login channel bound");
+        return;
+    };
+    let mut l = mbos_client::Login::from_handle(h);
+    t.check(
+        matches!(login(&mut l, "Anna", "guess-again"), Some(LoginReply::Refused { wait_s }) if wait_s > 0),
+        "the login delay survives reboot",
+    );
+}
+
 fn main() -> i32 {
     let phase = process::args().nth(1).unwrap_or("");
     if phase == "worker" {
@@ -1983,6 +2417,8 @@ fn main() -> i32 {
         "restore-prepare" => restore_prepare(&mut t, &ctl),
         "restore-crash" => restore_crash(&mut t, &ctl),
         "restore-verify" => restore_verify(&mut t, &ctl),
+        "persons" => persons(&mut t, &ctl),
+        "persons-again" => persons_again(&mut t, &ctl),
         _ => t.check(false, "unknown phase"),
     }
     if t.failed == 0 {

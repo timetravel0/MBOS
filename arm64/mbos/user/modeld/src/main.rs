@@ -43,8 +43,10 @@ use alloc::vec::Vec;
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
 use mbos_model::proto::{
-    CHUNK, Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, fit_history, part,
+    CHUNK, Control, Entry, LoginReply, LoginRequest, MAX_ENTRIES, Reply, Request, RevInfo,
+    SessionNotice, fit, fit_history, part,
 };
+use mbos_model::semantic::{Properties, Value};
 use mbos_model::store::{Change, Field, Record, Store};
 use mbos_model::{
     Edit, Error, MAX_JOURNAL, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, journal_room,
@@ -116,6 +118,9 @@ struct Conn {
     /// channel is not read, so a client that stops reading stops being served, keeps only its
     /// own slot and endpoint budget, and is served again as soon as it reads.
     pending: Option<(Vec<u8>, Vec<Handle>)>,
+    /// A login channel (ADR-0027): only [`LoginRequest`]s, and the launcher's notice channel
+    /// to tell a successful login on.
+    login: Option<Channel>,
 }
 
 /// Most bytes of appended parts held for all channels together.
@@ -147,6 +152,10 @@ struct Service {
     grants: BTreeMap<u32, Grants>,
     /// `(source, reason)` stamped on the records the request being handled commits.
     why: (alloc::string::String, alloc::string::String),
+    /// No login is checked before this monotonic time (ns; ADR-0027): set from the last
+    /// failure, or from the start when the journal holds a run of failures. Wall clock
+    /// times are never used, so a missing or jumping clock cannot lock anyone out.
+    login_after: u64,
 }
 
 impl Service {
@@ -163,6 +172,7 @@ impl Service {
             stop: false,
             grants: BTreeMap::new(),
             why: ("system".into(), alloc::string::String::new()),
+            login_after: 0,
         };
         let mut bytes = Vec::new();
         if let Err(e) = s.file.read_to_end(&mut bytes) {
@@ -195,6 +205,8 @@ impl Service {
                     hex8(&r.head)
                 );
                 (s.store, s.head, s.end, s.failed) = (r.store, r.head, r.valid, false);
+                // A restart does not shorten the wait: it starts again from now.
+                s.login_after = monotonic() + s.store.acl.login_delay();
                 if r.records == 0 {
                     s.add_guide();
                 }
@@ -324,8 +336,14 @@ impl Service {
     }
 
     /// Up to one message of the journal's bytes from `offset`.
+    /// Whether the whole journal belongs to one person: a backup or restore otherwise hands
+    /// every person's documents to whoever runs it (C1).
+    fn one_person(&self) -> bool {
+        self.store.acl.accounts.len() <= 1
+    }
+
     fn backup(&self, who: Who, offset: u64) -> Result<Reply, Error> {
-        if who.object.is_some() || !who.backup || !self.live(who) {
+        if who.object.is_some() || !who.backup || !self.live(who) || !self.one_person() {
             return Err(Error::Denied);
         }
         if offset > self.end {
@@ -347,7 +365,7 @@ impl Service {
 
     /// Replaces the journal with the backup at `path` once it replays completely to `head`.
     fn restore_backup(&mut self, who: Who, path: &str, head: &Digest) -> Result<Reply, Error> {
-        if who.object.is_some() || !who.backup || !self.writer(who) {
+        if who.object.is_some() || !who.backup || !self.writer(who) || !self.one_person() {
             return Err(Error::Denied);
         }
         let file = File::open(path).map_err(|_| Error::NotFound)?;
@@ -417,9 +435,20 @@ impl Service {
                 Operation::Write => who.write,
                 Operation::Propose => false,
             };
+        // Persons (ADR-0027): a missing object is hidden like another person's, except the
+        // identity the next created object takes.
+        let person = match self.store.get(id) {
+            Some(_) => self
+                .store
+                .can(session.principal, id, op == Operation::Write),
+            None => {
+                !self.store.acl.enforced() || (op == Operation::Write && id == self.store.next_id())
+            }
+        };
         let name = resource(id);
         let name = core::str::from_utf8(&name).unwrap_or("");
         granted
+            && person
             && authorized(
                 id,
                 op,
@@ -432,6 +461,30 @@ impl Service {
                 },
                 g.generation,
             )
+    }
+
+    /// Whether `id` is hidden from `who` by the persons' permissions alone (another
+    /// person's object): such links are left out of replies rather than refusing the view.
+    fn private(&self, who: Who, id: u64) -> bool {
+        !self.store.can(who.session.principal, id, false)
+    }
+
+    /// The current links of `id` that `who` cannot see and `given` does not name (C3: an
+    /// edit keeps what it could not see). They are added to the edit after it is validated
+    /// as given, exactly as they are: validation never treats a hidden target as visible.
+    fn hidden_links(&self, who: Who, id: u64, given: &Properties) -> Properties {
+        let Some(o) = self.store.get(id) else {
+            return Properties::new();
+        };
+        o.latest()
+            .properties
+            .iter()
+            .filter(|(key, v)| {
+                matches!(v, Value::Reference(r) if self.private(who, r.id))
+                    && !given.contains_key(*key)
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     /// The grant `next_revision` checks writes against (empty when not granted).
@@ -758,7 +811,11 @@ impl Service {
                     s.session.principal,
                     &rec,
                     |id| self.may(s, id, Operation::Read),
-                    |id| self.may(s, id, Operation::Read),
+                    // A proposal needs what a write needs from the persons' permissions.
+                    |id| {
+                        self.may(s, id, Operation::Read)
+                            && self.store.can(s.session.principal, id, true)
+                    },
                 )?;
                 if review.impact.len() > MAX_ENTRIES {
                     return Err(Error::Exhausted);
@@ -795,7 +852,7 @@ impl Service {
                     return Err(Error::Denied);
                 }
                 let p = self.pending.get(&proposal).ok_or(Error::NotFound)?;
-                if p.who.session.principal == s.session.principal {
+                if p.who.session.principal == s.session.principal || !self.reviewer(s, p) {
                     return Err(Error::Denied);
                 }
                 if p.head != self.head {
@@ -811,7 +868,7 @@ impl Service {
                     return Err(Error::Denied);
                 }
                 let p = self.pending.get(&proposal).ok_or(Error::NotFound)?;
-                if p.who.session.principal == s.session.principal {
+                if p.who.session.principal == s.session.principal || !self.reviewer(s, p) {
                     return Err(Error::Denied);
                 }
                 if p.digest != digest {
@@ -829,7 +886,11 @@ impl Service {
                     p.who.session.principal,
                     &p.rec,
                     |id| self.may(p.who, id, Operation::Read),
-                    |id| self.may(p.who, id, Operation::Read),
+                    // As when proposed: the proposer must still be allowed to write it.
+                    |id| {
+                        self.may(p.who, id, Operation::Read)
+                            && self.store.can(p.who.session.principal, id, true)
+                    },
                 )?;
                 let Change::Revise { id, base, text, .. } = p.rec.change else {
                     return Err(Error::Malformed);
@@ -856,21 +917,28 @@ impl Service {
                     &self.store,
                     mbos_model::semantic::Reference { id, revision: rev },
                 )?;
-                // A restricted reader must not obtain hidden IDs through properties.
-                // Refuse the entire snapshot rather than return a lossy editable map.
-                if value
-                    .binding
-                    .is_some_and(|b| !self.may(s, b.id, Operation::Read))
-                    || value.properties.values().any(|v| {
-                        matches!(v,mbos_model::semantic::Value::Reference(r)
-                        if !self.may(s,r.id,Operation::Read))
-                    })
+                // A restricted reader must not obtain hidden IDs through properties. A link
+                // to another person's object is left out (ADR-0027, C3: an edit keeps it);
+                // any other hidden target (a scoped channel) refuses the entire snapshot
+                // rather than return a lossy editable map.
+                let hidden = |t: u64| !self.may(s, t, Operation::Read) && !self.private(s, t);
+                if value.binding.is_some_and(|b| hidden(b.id))
+                    || value
+                        .properties
+                        .values()
+                        .any(|v| matches!(v, Value::Reference(r) if hidden(r.id)))
                 {
                     return Err(Error::Denied);
                 }
+                let properties = value
+                    .properties
+                    .iter()
+                    .filter(|(_, v)| !matches!(v, Value::Reference(r) if self.private(s, r.id)))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 Ok(Reply::Properties {
                     rev,
-                    properties: value.properties.clone(),
+                    properties,
                     binding: value.binding,
                 })
             }
@@ -884,7 +952,8 @@ impl Service {
                 if s.object.is_some() || !self.may(s, id, Operation::Write) {
                     return Err(Error::Denied);
                 }
-                let rec = Record {
+                let hidden = self.hidden_links(s, id, &properties);
+                let mut rec = Record {
                     stamp: None,
                     principal: s.session.principal,
                     change: Change::Properties {
@@ -901,16 +970,20 @@ impl Service {
                     s.session.generation,
                     s.session.principal,
                     &rec,
-                    |id| self.may(s, id, Operation::Read),
-                    |id| self.may(s, id, Operation::Write),
+                    |t| self.may(s, t, Operation::Read),
+                    |t| self.may(s, t, Operation::Write),
                 )?;
+                keep(&mut rec.change, hidden);
                 let (id, rev) = self.commit(rec)?;
                 Ok(Reply::Committed { id, rev })
             }
             // Types (ADR-0023): like `WriteProperties`, broad writers only, checked first.
-            Request::DefineSchema { id, base, schema } => {
-                self.typed(s, id, Change::DefineSchema { id, base, schema })
-            }
+            Request::DefineSchema { id, base, schema } => self.typed(
+                s,
+                id,
+                Change::DefineSchema { id, base, schema },
+                Properties::new(),
+            ),
             Request::BindSchema {
                 id,
                 base,
@@ -920,6 +993,7 @@ impl Service {
                 if !self.may(s, binding.id, Operation::Read) {
                     return Err(Error::Denied);
                 }
+                let hidden = self.hidden_links(s, id, &properties);
                 self.typed(
                     s,
                     id,
@@ -929,6 +1003,7 @@ impl Service {
                         binding,
                         properties,
                     },
+                    hidden,
                 )
             }
             Request::ReadSchema { id, rev } => {
@@ -1000,7 +1075,6 @@ impl Service {
                 })
             }
             Request::AsOf { id, time } => {
-                use mbos_model::semantic::Value;
                 if !self.may(s, id, Operation::Read) {
                     return Err(Error::Denied);
                 }
@@ -1016,7 +1090,11 @@ impl Service {
                 if let Some(r) = o.at(rev) {
                     for (key, value) in &r.properties {
                         let Value::Reference(x) = value else { continue };
-                        // As for `ReadProperties`: a hidden target refuses the whole view.
+                        // As for `ReadProperties`: another person's object is left out, any
+                        // other hidden target refuses the whole view.
+                        if self.private(s, x.id) {
+                            continue;
+                        }
                         if !self.may(s, x.id, Operation::Read) {
                             return Err(Error::Denied);
                         }
@@ -1041,8 +1119,132 @@ impl Service {
                     links,
                 })
             }
+            Request::Share { id, to, edit } => {
+                self.sharing(s, id)?;
+                let (id, rev) = self.commit(Record {
+                    stamp: None,
+                    principal: s.session.principal,
+                    change: Change::Share { id, to, edit },
+                })?;
+                Ok(Reply::Committed { id, rev })
+            }
+            Request::Unshare { id, to } => {
+                self.sharing(s, id)?;
+                let (id, rev) = self.commit(Record {
+                    stamp: None,
+                    principal: s.session.principal,
+                    change: Change::Unshare { id, to },
+                })?;
+                Ok(Reply::Committed { id, rev })
+            }
+            Request::Shares { id } => {
+                if !self.may(s, id, Operation::Read)
+                    || self.store.owner(id) != Some(s.session.principal)
+                {
+                    return Err(Error::Denied);
+                }
+                let acl = &self.store.acl;
+                let shares = acl
+                    .shares
+                    .range((id, 0)..=(id, u32::MAX))
+                    .map(|(&(_, p), &edit)| {
+                        let name = acl.accounts.get(&p).map_or("", |a| a.name.as_str());
+                        (p, name.into(), edit)
+                    })
+                    .take(MAX_ENTRIES)
+                    .collect();
+                Ok(Reply::Shares(shares))
+            }
+            Request::Accounts => {
+                if !self.live(s) {
+                    return Err(Error::Denied);
+                }
+                let accounts = self
+                    .store
+                    .acl
+                    .accounts
+                    .iter()
+                    .filter(|(_, a)| a.enabled)
+                    .map(|(p, a)| (*p, a.name.clone(), a.admin))
+                    .take(MAX_ENTRIES)
+                    .collect();
+                Ok(Reply::Accounts(accounts))
+            }
+            Request::WhoAmI => {
+                if !self.live(s) {
+                    return Err(Error::Denied);
+                }
+                let p = s.session.principal;
+                Ok(match self.store.acl.accounts.get(&p) {
+                    Some(a) => Reply::Me {
+                        principal: p,
+                        name: a.name.clone(),
+                        admin: a.admin && a.enabled,
+                    },
+                    None => Reply::Me {
+                        principal: 0,
+                        name: Default::default(),
+                        admin: false,
+                    },
+                })
+            }
+            Request::AddAccount { name, password } => {
+                let p = s.session.principal;
+                if s.object.is_some() || !self.writer(s) || !self.store.acl.is_admin(p) {
+                    return Err(Error::Denied);
+                }
+                if !mbos_model::password::acceptable(&password) {
+                    return Err(Error::Malformed);
+                }
+                let (salt, iterations, hash) = hashed(&password)?;
+                let principal = self.store.acl.next_principal();
+                self.commit(Record {
+                    stamp: None,
+                    principal: p,
+                    change: Change::Account {
+                        principal,
+                        name,
+                        admin: false,
+                        salt,
+                        iterations,
+                        hash,
+                    },
+                })?;
+                Ok(Reply::Account { principal })
+            }
+            Request::ChangePassword { old, new } => {
+                let p = s.session.principal;
+                let Some(a) = self.store.acl.accounts.get(&p) else {
+                    return Err(Error::Denied);
+                };
+                if s.object.is_some()
+                    || !self.writer(s)
+                    || !mbos_model::password::verify(old.as_bytes(), &a.salt, a.iterations, &a.hash)
+                {
+                    return Err(Error::Denied);
+                }
+                if !mbos_model::password::acceptable(&new) {
+                    return Err(Error::Malformed);
+                }
+                let (salt, iterations, hash) = hashed(&new)?;
+                self.commit(Record {
+                    stamp: None,
+                    principal: p,
+                    change: Change::Password {
+                        principal: p,
+                        salt,
+                        iterations,
+                        hash,
+                    },
+                })?;
+                Ok(Reply::Done)
+            }
             Request::Usage => {
-                if s.object.is_some() || !self.live(s) {
+                // How full the shared journal is says how much others store (C2).
+                if s.object.is_some()
+                    || !self.live(s)
+                    || (self.store.acl.enforced() && !self.store.acl.is_admin(s.session.principal))
+                {
                     return Err(Error::Denied);
                 }
                 Ok(Reply::Usage {
@@ -1213,11 +1415,17 @@ impl Service {
 
     /// Commits a type change on `id` from a broad writer channel, after the same checks as
     /// `WriteProperties`.
-    fn typed(&mut self, s: Who, id: u64, change: Change) -> Result<Reply, Error> {
+    fn typed(
+        &mut self,
+        s: Who,
+        id: u64,
+        change: Change,
+        hidden: Properties,
+    ) -> Result<Reply, Error> {
         if s.object.is_some() || !self.may(s, id, Operation::Write) {
             return Err(Error::Denied);
         }
-        let rec = Record {
+        let mut rec = Record {
             stamp: None,
             principal: s.session.principal,
             change,
@@ -1227,9 +1435,10 @@ impl Service {
             s.session.generation,
             s.session.principal,
             &rec,
-            |id| self.may(s, id, Operation::Read),
-            |id| self.may(s, id, Operation::Write),
+            |t| self.may(s, t, Operation::Read),
+            |t| self.may(s, t, Operation::Write),
         )?;
+        keep(&mut rec.change, hidden);
         let (id, rev) = self.commit(rec)?;
         Ok(Reply::Committed { id, rev })
     }
@@ -1244,6 +1453,127 @@ impl Service {
             .get(id)
             .map(|o| o.revision())
             .ok_or(Error::NotFound)
+    }
+
+    /// Whether `s` may change the shares of `id`: a broad writer that sees it (the owner
+    /// check is the store's; a hidden object is refused like a missing one).
+    fn sharing(&self, s: Who, id: u64) -> Result<(), Error> {
+        if s.object.is_some()
+            || s.governance != 0
+            || !self.writer(s)
+            || !self.store.acl.enforced()
+            || !self.may(s, id, Operation::Read)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+
+    /// One request on a login channel (ADR-0027): the reply, and the notice for the launcher
+    /// after a successful login.
+    fn login(&mut self, req: LoginRequest) -> (LoginReply, Option<SessionNotice>) {
+        if self.failed {
+            return (LoginReply::Failed(Error::Unavailable), None);
+        }
+        self.why = ("system".into(), Default::default());
+        match req {
+            LoginRequest::State => (
+                LoginReply::State {
+                    accounts: self.store.acl.enforced(),
+                },
+                None,
+            ),
+            LoginRequest::FirstAccount { name, password } => {
+                if self.store.acl.enforced() {
+                    return (LoginReply::Failed(Error::Denied), None);
+                }
+                if !mbos_model::acl::valid_person(&name)
+                    || !mbos_model::password::acceptable(&password)
+                {
+                    return (LoginReply::Failed(Error::Malformed), None);
+                }
+                let (salt, iterations, hash) = match hashed(&password) {
+                    Ok(h) => h,
+                    Err(e) => return (LoginReply::Failed(e), None),
+                };
+                let principal = mbos_model::acl::FIRST_PRINCIPAL;
+                let created = self.commit(Record {
+                    stamp: None,
+                    principal: SYSTEM,
+                    change: Change::Account {
+                        principal,
+                        name,
+                        admin: true,
+                        salt,
+                        iterations,
+                        hash,
+                    },
+                });
+                match created {
+                    Ok(_) => self.session(principal),
+                    Err(e) => (LoginReply::Failed(e), None),
+                }
+            }
+            LoginRequest::Login { name, password } => {
+                let wait = self.login_after.saturating_sub(monotonic());
+                if wait > 0 {
+                    return (refused(wait), None);
+                }
+                // The same work whether or not the name exists, so time says nothing.
+                let found = self
+                    .store
+                    .acl
+                    .by_name(&name)
+                    .map(|(p, a)| (p, a.enabled, a.salt, a.iterations, a.hash));
+                let (salt, iterations, hash) = found
+                    .map_or(([0; 16], mbos_model::password::ITERATIONS, [0; 32]), |f| {
+                        (f.2, f.3, f.4)
+                    });
+                let right =
+                    mbos_model::password::verify(password.as_bytes(), &salt, iterations, &hash);
+                match found {
+                    Some((p, true, ..)) if right => self.session(p),
+                    _ => {
+                        let principal = found.map_or(0, |f| f.0);
+                        // A full journal still refuses the login; the delay then cannot grow.
+                        let _ = self.commit(Record {
+                            stamp: None,
+                            principal: SYSTEM,
+                            change: Change::LoginFailed { principal },
+                        });
+                        let delay = self.store.acl.login_delay();
+                        self.login_after = monotonic() + delay;
+                        (refused(delay), None)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records a successful login and the notice for the launcher.
+    fn session(&mut self, principal: u32) -> (LoginReply, Option<SessionNotice>) {
+        if let Err(e) = self.commit(Record {
+            stamp: None,
+            principal: SYSTEM,
+            change: Change::Login { principal },
+        }) {
+            return (LoginReply::Failed(e), None);
+        }
+        let a = &self.store.acl.accounts[&principal];
+        println!("modeld: {} logged in", a.name);
+        (
+            LoginReply::Ok,
+            Some(SessionNotice {
+                principal,
+                name: a.name.clone(),
+                admin: a.admin,
+            }),
+        )
+    }
+
+    /// Whether `s` may see the object a proposal changes (C6: review needs read).
+    fn reviewer(&self, s: Who, p: &Pending) -> bool {
+        matches!(p.rec.change, Change::Revise { id, .. } if self.may(s, id, Operation::Read))
     }
 
     fn proposal_reply(proposal: u64, p: &Pending) -> Result<Reply, Error> {
@@ -1297,6 +1627,7 @@ impl Service {
                     draft: Default::default(),
                     note: None,
                     pending: None,
+                    login: None,
                 });
             }
             Control::BindGovernance { principal, approve } => {
@@ -1330,7 +1661,53 @@ impl Service {
                     draft: Default::default(),
                     note: None,
                     pending: None,
+                    login: None,
                 });
+            }
+            Control::BindLogin => {
+                // [login server end, notice write end], in the order sent.
+                let (Some(notify), Some(h)) = (handles.pop(), handles.pop()) else {
+                    return;
+                };
+                let served = h
+                    .info()
+                    .is_ok_and(|i| i.obj_type == obj::CHANNEL && i.rights & SERVED == SERVED);
+                let tells = notify
+                    .info()
+                    .is_ok_and(|i| i.obj_type == obj::CHANNEL && i.rights & rights::WRITE != 0);
+                // Login channels count as principal 0's: at most `MAX_PER_PRINCIPAL`.
+                if !served || !tells || room(conns, 0).is_err() {
+                    println!("modeld: login channel refused");
+                    return;
+                }
+                conns.push(Conn {
+                    ch: Channel::from_handle(h),
+                    who: Who {
+                        session: Session {
+                            principal: 0,
+                            generation: 0,
+                        },
+                        write: false,
+                        backup: false,
+                        object: None,
+                        governance: 0,
+                    },
+                    draft: Default::default(),
+                    note: None,
+                    pending: None,
+                    login: Some(Channel::from_handle(notify)),
+                });
+            }
+            Control::Logout { principal } => {
+                if self.store.acl.accounts.contains_key(&principal) {
+                    self.why = ("system".into(), Default::default());
+                    let _ = self.commit(Record {
+                        stamp: None,
+                        principal: SYSTEM,
+                        change: Change::Logout { principal },
+                    });
+                }
+                self.control(Control::Revoke { principal }, handles, conns);
             }
             Control::Revoke { principal } => {
                 self.pending
@@ -1345,6 +1722,37 @@ impl Service {
                 println!("modeld: principal {} revoked", principal);
             }
         }
+    }
+}
+
+/// Nanoseconds since boot (never goes back).
+fn monotonic() -> u64 {
+    vibe_rt::time::Instant::now().as_nanos()
+}
+
+/// Adds the hidden links an edit keeps (`Service::hidden_links`) to its properties.
+fn keep(change: &mut Change, hidden: Properties) {
+    if let Change::Properties { properties, .. } | Change::BindSchema { properties, .. } = change {
+        properties.extend(hidden);
+    }
+}
+
+/// A new password's salt, iteration count and hash; `Unavailable` without randomness.
+fn hashed(password: &str) -> Result<([u8; 16], u32, [u8; 32]), Error> {
+    let mut salt = [0; 16];
+    vibe_rt::random::fill(&mut salt).map_err(|_| Error::Unavailable)?;
+    let iterations = mbos_model::password::ITERATIONS;
+    Ok((
+        salt,
+        iterations,
+        mbos_model::password::derive(password.as_bytes(), &salt, iterations),
+    ))
+}
+
+/// A refused login, telling how many whole seconds remain before the next is checked.
+fn refused(wait_ns: u64) -> LoginReply {
+    LoginReply::Refused {
+        wait_s: wait_ns.div_ceil(1_000_000_000).min(u32::MAX as u64) as u32,
     }
 }
 
@@ -1443,6 +1851,7 @@ fn delegate(
         draft: Default::default(),
         note: None,
         pending: None,
+        login: None,
     });
     Ok(h)
 }
@@ -1497,6 +1906,23 @@ fn main() {
                 let (mut buf, mut hs) = (Vec::new(), Vec::new());
                 if conns[i].ch.read(&mut buf, &mut hs).is_err() {
                     closed.push(i);
+                    continue;
+                }
+                if conns[i].login.is_some() {
+                    let reply = match LoginRequest::decode(&buf) {
+                        Ok((seq, req)) if hs.is_empty() => {
+                            let (reply, notice) = svc.login(req);
+                            if let (Some(n), Some(tell)) = (notice, &conns[i].login) {
+                                let _ = tell.write(&n.encode(), &mut Vec::new());
+                            }
+                            reply.encode(seq)
+                        }
+                        Ok((seq, _)) => LoginReply::Failed(Error::Malformed).encode(seq),
+                        Err(_) => LoginReply::Failed(Error::Malformed).encode(0),
+                    };
+                    if !send(&mut conns[i], reply, Vec::new()) {
+                        closed.push(i);
+                    }
                     continue;
                 }
                 let who = conns[i].who;

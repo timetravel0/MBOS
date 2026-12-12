@@ -125,6 +125,9 @@ enum Msg {
     ApplyType,
     ImportRevision,
     ImportedRevision(Option<String>),
+    Share,
+    ShareWith(Option<usize>),
+    ShareAccess(Option<usize>),
 }
 
 /// Which documents the list shows.
@@ -446,11 +449,26 @@ struct Explorer {
     all: Vec<Entry>,
     /// History of the selected document as last read (provenance for Details).
     revs_info: Vec<RevInfo>,
+    /// Persons (ADR-0027): every account `(principal, name, administrator)`, this window's
+    /// person (0: none), the persons the Share dialog offers and the one picked.
+    people: Vec<(u32, String, bool)>,
+    me: u32,
+    others: Vec<u32>,
+    share_to: Option<u32>,
+    share_btn: WidgetId,
 }
 
 impl Explorer {
     fn new(ui: &mut Ui<Msg>, cx: &Context<Msg>) -> Explorer {
-        let client = Client::from_startup();
+        let mut client = Client::from_startup();
+        let people = client
+            .as_mut()
+            .and_then(|c| c.accounts().ok())
+            .unwrap_or_default();
+        let me = client
+            .as_mut()
+            .and_then(|c| c.who_am_i().ok())
+            .map_or(0, |m| m.0);
         let mut e = Explorer {
             client,
             dialogs: Dialogs::new(),
@@ -497,6 +515,11 @@ impl Explorer {
             trashed: false,
             all: Vec::new(),
             revs_info: Vec::new(),
+            others: Vec::new(),
+            share_to: None,
+            share_btn: WidgetId::NONE,
+            people,
+            me,
         };
         ui.build(|b| {
             b.column().fill().children(|b| {
@@ -560,6 +583,11 @@ impl Explorer {
                                     b.caption("Create a document or pick one on the left.")
                                         .bind(&mut e.meta);
                                 });
+                                // Left of the others: they keep their places (ADR-0027).
+                                b.icon_button(Icon::User)
+                                    .on_click(Msg::Share)
+                                    .tooltip("Share with another person")
+                                    .bind(&mut e.share_btn);
                                 b.icon_button(Icon::Download)
                                     .on_click(Msg::Export)
                                     .tooltip("Export to a text file (Ctrl+E)")
@@ -601,6 +629,7 @@ impl Explorer {
                                     .on_submit(Msg::AsOf)
                                     .bind(&mut e.as_of_field);
                             });
+
                             b.row()
                                 .fill()
                                 .spacing(12)
@@ -726,6 +755,134 @@ impl Explorer {
 
     fn say(&self, ui: &mut Ui<Msg>, s: &str) {
         ui.set_text(self.status, s);
+    }
+
+    /// A person's name (or "person N" for one without an account).
+    fn person(&self, p: u32) -> String {
+        match self.people.iter().find(|a| a.0 == p) {
+            Some(a) => a.1.clone(),
+            None if p == mbos_client::model::SYSTEM => "MBOS".into(),
+            None => format!("person {p}"),
+        }
+    }
+
+    /// " · owner NAME" and, for this person's own document, who it is shared with.
+    fn sharing(&mut self, id: u64) -> String {
+        // Alone on the computer, ownership says nothing.
+        if self.people.len() < 2 {
+            return String::new();
+        }
+        let Some(owner) = self
+            .revs_info
+            .first()
+            .filter(|r| r.rev == 1)
+            .map(|r| r.principal)
+        else {
+            return String::new();
+        };
+        if owner != self.me {
+            return format!(" \u{b7} owner {}", self.person(owner));
+        }
+        let shares = self
+            .client
+            .as_mut()
+            .and_then(|c| c.shares(id).ok())
+            .unwrap_or_default();
+        if shares.is_empty() {
+            return " \u{b7} yours, not shared".into();
+        }
+        let list: Vec<String> = shares
+            .iter()
+            .map(|(_, n, edit)| format!("{n} ({})", if *edit { "edit" } else { "read" }))
+            .collect();
+        format!(" \u{b7} yours, shared with {}", list.join(", "))
+    }
+
+    /// Share: picks the person (when there are several), then asks what they may do.
+    fn ask_share(&mut self, ui: &mut Ui<Msg>) {
+        let Some(id) = self.id else { return };
+        self.others = self
+            .people
+            .iter()
+            .filter(|a| a.0 != self.me)
+            .map(|a| a.0)
+            .take(4)
+            .collect();
+        if self.others.is_empty() {
+            return self.say(ui, "No other person has an account (People adds one)");
+        }
+        let name = self.all.iter().find(|e| e.id == id).map_or("", |e| &e.name);
+        if self.others.len() == 1 {
+            return self.ask_access(ui, Some(0));
+        }
+        let mut m = MessageBox::new("Share with whom?", &format!("\u{201c}{name}\u{201d}"))
+            .icon(Icon::User);
+        for p in self.others.clone() {
+            m = m.button(&self.person(p));
+        }
+        self.dialogs.message(ui, m.cancel("Cancel"), Msg::ShareWith);
+    }
+
+    fn ask_access(&mut self, ui: &mut Ui<Msg>, pick: Option<usize>) {
+        let Some(to) = pick.and_then(|i| self.others.get(i).copied()) else {
+            return;
+        };
+        self.share_to = Some(to);
+        self.dialogs.message(
+            ui,
+            MessageBox::new(
+                &format!("Share with {}?", self.person(to)),
+                "They see it in their Documents; with edit they can also change it. Only you change who shares it.",
+            )
+            .icon(Icon::User)
+            .button("Can read")
+            .button("Can edit")
+            .button("Not shared")
+            .cancel("Cancel"),
+            Msg::ShareAccess,
+        );
+    }
+
+    /// Applies the answer to the selected document.
+    fn share(&mut self, ui: &mut Ui<Msg>, access: Option<usize>) {
+        let (Some(id), Some(to), Some(access)) = (self.id, self.share_to.take(), access) else {
+            return;
+        };
+        let Some(c) = self.client.as_mut() else {
+            return;
+        };
+        let r = match access {
+            0 | 1 => c.share(id, to, access == 1),
+            _ => c.unshare(id, to),
+        };
+        match r {
+            Ok(()) => {
+                self.say(ui, "Sharing changed");
+                if let Some(i) = ui
+                    .list_model::<Docs>(self.list)
+                    .and_then(|l| l.0.iter().position(|(e, _)| e.id == id))
+                {
+                    self.show(ui, i, false);
+                }
+            }
+            Err(Failure::Service(ModelError::Denied)) => {
+                self.say(ui, "Only the owner shares a document")
+            }
+            Err(Failure::Service(ModelError::Malformed)) => self.say(ui, "It was not shared"),
+            Err(f) => self.say(ui, &describe(f)),
+        }
+    }
+
+    /// Whole-journal backups would hand every person's documents over (ADR-0027, C1).
+    fn whole_journal_refused(&self, ui: &mut Ui<Msg>) -> bool {
+        let refused = self.people.len() > 1;
+        if refused {
+            self.say(
+                ui,
+                "Backup and restore are off while more than one person has an account: they copy everyone's documents",
+            );
+        }
+        refused
     }
 
     /// Shows how much of the journal's room is used; warns past 90 %.
@@ -1196,6 +1353,7 @@ impl Explorer {
             self.restore_btn,
             self.trash_btn,
             self.export_btn,
+            self.share_btn,
             self.rename,
             self.collection,
             self.fname,
@@ -1266,6 +1424,7 @@ impl Explorer {
         if trashed {
             meta.push_str(" \u{b7} in the Trash");
         }
+        meta.push_str(&self.sharing(id));
         ui.set_text(self.meta, &meta);
         self.show_rev(ui);
         for w in [
@@ -1273,6 +1432,7 @@ impl Explorer {
             self.thread_btn,
             self.trash_btn,
             self.export_btn,
+            self.share_btn,
             self.rename,
             self.collection,
             self.fname,
@@ -2466,9 +2626,13 @@ impl App for Explorer {
             }
             Msg::Exported(Some(p)) => self.export(ui, &p),
             Msg::Imported(None) | Msg::Exported(None) => {}
+            Msg::Backup | Msg::PickBackup if self.whole_journal_refused(ui) => {}
             Msg::Backup => {
                 self.backup(ui, "MBOS-backup");
             }
+            Msg::Share => self.ask_share(ui),
+            Msg::ShareWith(pick) => self.ask_access(ui, pick),
+            Msg::ShareAccess(access) => self.share(ui, access),
             Msg::PickBackup => self.dialogs.file(
                 ui,
                 FileDialog::open()

@@ -9,6 +9,8 @@ Boots the staged tree (arm64/stage.sh) several times on one scratch data disk:
   hammer   commits revisions until the host SIGKILLs QEMU (a power cut), 3 times, each
            followed by `verify`: every acknowledged revision present and intact, journal
            recovered, volume fsck clean (MBOS MODEL VERIFY PASS)
+  persons  a fresh disk: accounts, shares, login (MBOS MODEL PERSONS PASS), then a
+           reboot keeps them (MBOS MODEL PERSONS-AGAIN PASS)
 Serial logs go to target/mbos-evidence/model-*.log. Usage: model-test.py STAGE_DIR
 """
 import os, re, signal, subprocess, sys, time, shutil
@@ -163,6 +165,15 @@ os.remove(fixture)
 for path in [old_path,target_path,actual_path]:
     if os.path.exists(path): os.remove(path)
 img=append_img
+
+# Persons (ADR-0027) on their own disk: accounts make every earlier phase's principals
+# persons without accounts.
+img = os.path.join(out, "persons-disk.img")
+if os.path.exists(img):
+    os.remove(img)
+phase("persons")
+text = phase("persons-again")
+check("logged in" not in text, "persons-again: no login happened")
 
 if failures:
     print(f"MBOS MODEL ACCEPTANCE FAIL ({len(failures)})")

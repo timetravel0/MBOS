@@ -10,9 +10,10 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::acl::{self, Account, Acl};
 use crate::codec::{Reader, Writer};
 use crate::{
-    Error, MAX_NAME, MAX_TEXT,
+    Error, MAX_NAME, MAX_TEXT, SYSTEM,
     schema::{self, Schema},
     semantic::{self, Properties, Reference},
 };
@@ -125,6 +126,48 @@ pub enum Change {
         name: String,
         data: Vec<u8>,
     },
+    /// A desktop person (ADR-0027). The first is the administrator with principal
+    /// [`acl::FIRST_PRINCIPAL`], recorded by [`crate::SYSTEM`]; later ones by an administrator.
+    Account {
+        principal: u32,
+        name: String,
+        admin: bool,
+        salt: [u8; 16],
+        iterations: u32,
+        hash: [u8; 32],
+    },
+    /// The person's own new password.
+    Password {
+        principal: u32,
+        salt: [u8; 16],
+        iterations: u32,
+        hash: [u8; 32],
+    },
+    /// An administrator disables an account (never the last enabled administrator).
+    Disable {
+        principal: u32,
+    },
+    /// The owner lets `to` read object `id`, or read and write it (`edit`).
+    Share {
+        id: u64,
+        to: u32,
+        edit: bool,
+    },
+    /// The owner withdraws `to`'s share of `id`.
+    Unshare {
+        id: u64,
+        to: u32,
+    },
+    /// Session outcomes, recorded by [`crate::SYSTEM`] for an account.
+    Login {
+        principal: u32,
+    },
+    Logout {
+        principal: u32,
+    },
+    LoginFailed {
+        principal: u32,
+    },
 }
 
 /// An object attribute other than its text.
@@ -176,6 +219,14 @@ const DEFINE_SCHEMA: u8 = 5;
 const BIND_SCHEMA: u8 = 6;
 const APPROVED_TEXT: u8 = 7;
 const BYTES: u8 = 8;
+const ACCOUNT: u8 = 9;
+const PASSWORD: u8 = 10;
+const DISABLE: u8 = 11;
+const SHARE: u8 = 12;
+const UNSHARE: u8 = 13;
+const LOGIN: u8 = 14;
+const LOGOUT: u8 = 15;
+const LOGIN_FAILED: u8 = 16;
 
 impl Record {
     pub fn encode(&self) -> Vec<u8> {
@@ -252,6 +303,38 @@ impl Record {
                 name,
                 data,
             } => w.u8(BYTES).u64(*id).u64(*base).str(name).bytes(data),
+            Change::Account {
+                principal,
+                name,
+                admin,
+                salt,
+                iterations,
+                hash,
+            } => w
+                .u8(ACCOUNT)
+                .u32(*principal)
+                .str(name)
+                .u8(*admin as u8)
+                .bytes(salt)
+                .u32(*iterations)
+                .bytes(hash),
+            Change::Password {
+                principal,
+                salt,
+                iterations,
+                hash,
+            } => w
+                .u8(PASSWORD)
+                .u32(*principal)
+                .bytes(salt)
+                .u32(*iterations)
+                .bytes(hash),
+            Change::Disable { principal } => w.u8(DISABLE).u32(*principal),
+            Change::Share { id, to, edit } => w.u8(SHARE).u64(*id).u32(*to).u8(*edit as u8),
+            Change::Unshare { id, to } => w.u8(UNSHARE).u64(*id).u32(*to),
+            Change::Login { principal } => w.u8(LOGIN).u32(*principal),
+            Change::Logout { principal } => w.u8(LOGOUT).u32(*principal),
+            Change::LoginFailed { principal } => w.u8(LOGIN_FAILED).u32(*principal),
         };
         w.0
     }
@@ -318,6 +401,41 @@ impl Record {
                 base: r.u64()?,
                 name: r.str(MAX_NAME)?,
                 data: r.bytes(MAX_TEXT)?.into(),
+            },
+            ACCOUNT => Change::Account {
+                principal: r.u32()?,
+                name: r.str(acl::MAX_PERSON)?,
+                admin: flag(r.u8()?)?,
+                salt: array(r.bytes(16)?)?,
+                iterations: r.u32()?,
+                hash: array(r.bytes(32)?)?,
+            },
+            PASSWORD => Change::Password {
+                principal: r.u32()?,
+                salt: array(r.bytes(16)?)?,
+                iterations: r.u32()?,
+                hash: array(r.bytes(32)?)?,
+            },
+            DISABLE => Change::Disable {
+                principal: r.u32()?,
+            },
+            SHARE => Change::Share {
+                id: r.u64()?,
+                to: r.u32()?,
+                edit: flag(r.u8()?)?,
+            },
+            UNSHARE => Change::Unshare {
+                id: r.u64()?,
+                to: r.u32()?,
+            },
+            LOGIN => Change::Login {
+                principal: r.u32()?,
+            },
+            LOGOUT => Change::Logout {
+                principal: r.u32()?,
+            },
+            LOGIN_FAILED => Change::LoginFailed {
+                principal: r.u32()?,
             },
             _ => return Err(Error::Malformed),
         };
@@ -436,8 +554,22 @@ pub fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= MAX_NAME && !name.chars().any(char::is_control)
 }
 
+fn flag(b: u8) -> Result<bool, Error> {
+    match b {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::Malformed),
+    }
+}
+
+fn array<const N: usize>(b: &[u8]) -> Result<[u8; N], Error> {
+    b.try_into().map_err(|_| Error::Malformed)
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Store {
+    /// Persons, shares and login failures (ADR-0027).
+    pub acl: Acl,
     pub objects: BTreeMap<u64, Object>,
     projected_bytes: usize,
     /// A stamped record was applied: every later one must be stamped too.
@@ -642,6 +774,7 @@ impl Store {
                     return Err(Error::Malformed);
                 }
             }
+            change => self.check_acl(rec.principal, change)?,
         }
         let cost = self.cost(&rec.change)? + stamp_cost(rec);
         if self
@@ -652,6 +785,80 @@ impl Store {
             return Err(Error::Exhausted);
         }
         Ok(())
+    }
+
+    /// The checks of the person and share records (ADR-0027); `by` is the record's principal.
+    fn check_acl(&self, by: u32, change: &Change) -> Result<(), Error> {
+        let acl = &self.acl;
+        let hashed = |iterations: u32| (1..=crate::password::MAX_ITERATIONS).contains(&iterations);
+        let session = |principal: u32| by == SYSTEM && acl.accounts.contains_key(&principal);
+        let ok = match change {
+            Change::Account {
+                principal,
+                name,
+                admin,
+                iterations,
+                ..
+            } => {
+                let first = !acl.enforced();
+                acl::valid_person(name)
+                    && acl.by_name(name).is_none()
+                    && hashed(*iterations)
+                    && *principal == acl.next_principal()
+                    && if first {
+                        by == SYSTEM && *admin
+                    } else {
+                        acl.is_admin(by)
+                    }
+            }
+            Change::Password {
+                principal,
+                iterations,
+                ..
+            } => {
+                by == *principal
+                    && hashed(*iterations)
+                    && acl.accounts.get(principal).is_some_and(|a| a.enabled)
+            }
+            Change::Disable { principal } => {
+                let target = acl.accounts.get(principal);
+                acl.is_admin(by)
+                    && target.is_some_and(|a| a.enabled)
+                    && !(target.is_some_and(|a| a.admin) && acl.enabled_admins() == 1)
+            }
+            Change::Share { id, to, .. } | Change::Unshare { id, to } => {
+                let owner = self.owner(*id).ok_or(Error::NotFound)?;
+                // Only to another person: a share to a principal without an account would
+                // also move the next account's principal (`max_principal`).
+                if owner != by || *to == owner || !acl.accounts.contains_key(to) {
+                    return Err(Error::Denied);
+                }
+                !matches!(change, Change::Unshare { .. }) || acl.shares.contains_key(&(*id, *to))
+            }
+            Change::Login { principal } => session(*principal) && acl.accounts[principal].enabled,
+            Change::Logout { principal } => session(*principal),
+            // 0: a name no account has (recorded so the delay survives restarts).
+            Change::LoginFailed { principal } => {
+                by == SYSTEM && (*principal == 0 || acl.accounts.contains_key(principal))
+            }
+            _ => unreachable!("object changes are checked by check_change"),
+        };
+        if ok { Ok(()) } else { Err(Error::Malformed) }
+    }
+
+    /// The principal of the object's first revision: its owner, which never changes.
+    pub fn owner(&self, id: u64) -> Option<u32> {
+        self.get(id).map(|o| o.revisions[0].principal)
+    }
+
+    /// Whether `principal` may read (`write`: write) object `id` under the ACL; `false` for a
+    /// missing object.
+    /// Every object alike, types included (a type keeps its text and history, and any
+    /// document can become one): share a type to let another person use it. Without
+    /// accounts everything is allowed; a missing object is allowed to no one.
+    pub fn can(&self, principal: u32, id: u64, write: bool) -> bool {
+        self.owner(id)
+            .is_some_and(|owner| self.acl.can(principal, id, owner, write))
     }
 
     fn cost(&self, change: &Change) -> Result<usize, Error> {
@@ -712,6 +919,14 @@ impl Store {
                 let rev = self.get(*id).ok_or(Error::NotFound)?.latest();
                 revision_cost(data.len(), &rev.properties, None)
             }
+            Change::Account { .. } => 256 + acl::MAX_PERSON,
+            Change::Share { .. } => 64,
+            Change::Password { .. }
+            | Change::Disable { .. }
+            | Change::Unshare { .. }
+            | Change::Login { .. }
+            | Change::Logout { .. }
+            | Change::LoginFailed { .. } => 0,
         };
         Ok(cost)
     }
@@ -728,6 +943,7 @@ impl Store {
                 self.first_time.get_or_insert(t.time);
             }
         }
+        self.acl.max_principal = self.acl.max_principal.max(principal);
         let stamp = rec.stamp;
         Ok(match rec.change {
             Change::Create { id, name, text } => {
@@ -936,6 +1152,66 @@ impl Store {
                     Field::Trashed(t) => o.trashed = t,
                 }
                 (id, o.revision())
+            }
+            Change::Account {
+                principal,
+                name,
+                admin,
+                salt,
+                iterations,
+                hash,
+            } => {
+                self.acl.max_principal = self.acl.max_principal.max(principal);
+                self.acl.accounts.insert(
+                    principal,
+                    Account {
+                        name,
+                        admin,
+                        enabled: true,
+                        salt,
+                        iterations,
+                        hash,
+                    },
+                );
+                (0, 0)
+            }
+            Change::Password {
+                principal,
+                salt,
+                iterations,
+                hash,
+            } => {
+                let a = self
+                    .acl
+                    .accounts
+                    .get_mut(&principal)
+                    .ok_or(Error::NotFound)?;
+                (a.salt, a.iterations, a.hash) = (salt, iterations, hash);
+                (0, 0)
+            }
+            Change::Disable { principal } => {
+                if let Some(a) = self.acl.accounts.get_mut(&principal) {
+                    a.enabled = false;
+                }
+                (0, 0)
+            }
+            Change::Share { id, to, edit } => {
+                self.acl.max_principal = self.acl.max_principal.max(to);
+                self.acl.shares.insert((id, to), edit);
+                (id, self.get(id).map_or(0, Object::revision))
+            }
+            Change::Unshare { id, to } => {
+                self.acl.shares.remove(&(id, to));
+                (id, self.get(id).map_or(0, Object::revision))
+            }
+            Change::Login { .. } => {
+                self.acl.failures = 0;
+                (0, 0)
+            }
+            Change::Logout { .. } => (0, 0),
+            Change::LoginFailed { .. } => {
+                self.acl.failures = self.acl.failures.saturating_add(1);
+                (0, 0)
             }
         })
     }

@@ -358,6 +358,89 @@ fn disk(out: &Path) -> PathBuf {
     out.join("mbos.img")
 }
 
+/// The person the desktop tests log in as (ADR-0027): the first account, the administrator.
+const LOGIN_NAME: &str = "Tester";
+const PASSWORD: &str = "tester-password";
+/// Records each boot's login adds; the first boot also creates the account.
+const LOGIN_RECORDS: u64 = 1;
+const ACCOUNT_RECORDS: u64 = 1;
+
+/// The launcher's Log out with no one logged in opens the login window: creates the account
+/// on a disk without one, or logs in; the session must start (model apps are bound to it).
+fn sign_in(s: &mut Session, first: bool) -> Result<(), String> {
+    sign_in_as(s, LOGIN_NAME, PASSWORD, first, 1000)
+}
+
+fn sign_in_as(
+    s: &mut Session,
+    name: &str,
+    password: &str,
+    first: bool,
+    principal: u32,
+) -> Result<(), String> {
+    let mark = s.position();
+    launch(s, "log out")?;
+    s.wait_serial("compositor: launched /bin/login", T)?;
+    sleep(1500);
+    s.type_text(name)?;
+    s.chord(&["tab"])?;
+    s.type_text(password)?;
+    if first {
+        s.chord(&["tab"])?;
+        s.type_text(password)?;
+    }
+    s.chord(&["ret"])?;
+    s.wait_serial(&format!("compositor: session of {principal} ({name})"), T)?;
+    s.rewind(mark);
+    sleep(800);
+    Ok(())
+}
+
+/// Persons on their own disk (ADR-0027): the administrator adds Bruno in People and makes
+/// a document; after Log out, Bruno logs in and does not find it.
+fn persons(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String> {
+    // Documents with no one logged in opens the login window; closed, the next try opens
+    // another (the compositor notices it went away).
+    for _ in 0..2 {
+        let mark = s.position();
+        launch(s, "docu")?;
+        wait(s, r, "compositor: launched /bin/login");
+        new_window(s, "Log in", &[])?;
+        s.chord(&["alt", "f4"])?;
+        sleep(1500);
+        s.rewind(mark);
+    }
+    sign_in(s, true)?;
+    launch(s, "peop")?;
+    wait(s, r, "login: people window for Tester");
+    sleep(1200);
+    s.type_text("Bruno")?;
+    s.chord(&["tab"])?;
+    s.type_text("bruno-password")?;
+    s.chord(&["ret"])?;
+    wait(s, r, "login: added Bruno");
+    evidence(s, r, "mbos-30-people", out)?;
+    launch(s, "docu")?;
+    wait(s, r, "objects: window shown");
+    new_window(s, "Documents", &[])?;
+    s.chord(&["ctrl", "n"])?;
+    s.type_text("Tester private")?;
+    s.chord(&["ret"])?;
+    wait(s, r, "\"Tester private\"");
+    let mark = s.position();
+    sign_in_as(s, "Bruno", "bruno-password", false, 1001)?;
+    s.rewind(mark);
+    wait(s, r, "compositor: session of 1000 ended");
+    launch(s, "docu")?;
+    wait(s, r, "objects: window shown");
+    new_window(s, "Documents", &[])?;
+    s.chord(&["ctrl", "f"])?;
+    s.type_text("private")?;
+    wait(s, r, "objects: search \"private\": 0 matches");
+    evidence(s, r, "mbos-31-bruno-documents", out)?;
+    Ok(())
+}
+
 fn boot(rest: &[String], quiet: bool, img: &Path) -> Result<Session, String> {
     let mut common = crate::parse(rest)?;
     common.disk = Some(img.display().to_string());
@@ -555,7 +638,10 @@ fn second_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String
     wait(
         s,
         r,
-        &format!("modeld: ready, {} records, {ID} objects", GUIDE_RECORDS + 3),
+        &format!(
+            "modeld: ready, {} records, {ID} objects",
+            GUIDE_RECORDS + 3 + ACCOUNT_RECORDS + LOGIN_RECORDS
+        ),
     );
     s.rewind(ready);
     launch(s, "docu")?;
@@ -1454,7 +1540,8 @@ fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
     // rename, collection, two imports, Trash and back.
     // Step 6: three documents, the type and its revision, two emails, two bindings, the
     // link to Mario, his migration and phone.
-    let want_records = GUIDE_RECORDS + 14 + 12 + 3; // step 7: the file, its pin, its revision
+    // step 7: the file, its pin, its revision; the account and two boots' logins.
+    let want_records = GUIDE_RECORDS + 14 + 12 + 3 + ACCOUNT_RECORDS + 2 * LOGIN_RECORDS;
     r.check(rp.torn == 0 && rp.records == want_records, || {
         format!("journal: {} records, {} torn bytes", rp.records, rp.torn)
     });
@@ -1726,20 +1813,30 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     let mut r = Report::default();
     let mut bad = 0;
     let mut s = boot(rest, quiet, &img)?;
-    let res = first_boot(&mut s, &mut r, out);
+    let res = sign_in(&mut s, true).and_then(|()| first_boot(&mut s, &mut r, out));
     if res.is_err() {
         let _ = shot(&mut s, "mbos-failure-1", out);
     }
     finish(s, out, "1", &mut bad);
     res?;
     let mut s = boot(rest, quiet, &img)?;
-    let res = second_boot(&mut s, &mut r, out);
+    let res = sign_in(&mut s, false).and_then(|()| second_boot(&mut s, &mut r, out));
     if res.is_err() {
         let _ = shot(&mut s, "mbos-failure-2", out);
     }
     finish(s, out, "2", &mut bad);
     res?;
     check_journal(&img, &mut r)?;
+    let img = out.join("mbos-persons.img");
+    let fs = vibe_fs::host::create_image(&img, 32 << 20)?;
+    fs.unmount().map_err(|e| e.to_string())?;
+    let mut s = boot(rest, quiet, &img)?;
+    let res = persons(&mut s, &mut r, out);
+    if res.is_err() {
+        let _ = shot(&mut s, "mbos-failure-persons", out);
+    }
+    finish(s, out, "persons", &mut bad);
+    res?;
     Ok((r, bad))
 }
 
@@ -1759,10 +1856,11 @@ pub fn run_thread_demo(
             "thread-demo",
             "modeld: first start: added 7 guide documents, 6 with links",
         ),
-        ("thread-demo-reboot", "modeld: ready, 20 records"),
+        ("thread-demo-reboot", "modeld: ready, 22 records"),
     ] {
         let mut s = boot(rest, quiet, &img)?;
-        let res = show_thread_demo(&mut s, &mut r, out, phase, expected);
+        let res = sign_in(&mut s, phase == "thread-demo")
+            .and_then(|()| show_thread_demo(&mut s, &mut r, out, phase, expected));
         if res.is_err() {
             let _ = shot(&mut s, &format!("mbos-{phase}-failure"), out);
         }
@@ -1778,7 +1876,7 @@ pub fn run_thread_demo(
         .and_then(|o| o.latest().properties.get("preventivo"));
     r.check(
         rp.torn == 0
-            && rp.records == 20
+            && rp.records == 23
             && rp.store.get(4).is_some_and(|o| o.revision() == 2)
             && quote_pin == Some(&Value::Reference(Reference { id: 4, revision: 1 })),
         || {

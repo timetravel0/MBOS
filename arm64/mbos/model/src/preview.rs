@@ -29,7 +29,16 @@ fn target(change: &Change) -> u64 {
         | Change::DefineSchema { id, .. }
         | Change::BindSchema { id, .. }
         | Change::ApprovedText { id, .. }
-        | Change::Bytes { id, .. } => *id,
+        | Change::Bytes { id, .. }
+        | Change::Share { id, .. }
+        | Change::Unshare { id, .. } => *id,
+        // Person records name no object; they are never previewed.
+        Change::Account { .. }
+        | Change::Password { .. }
+        | Change::Disable { .. }
+        | Change::Login { .. }
+        | Change::Logout { .. }
+        | Change::LoginFailed { .. } => 0,
     }
 }
 

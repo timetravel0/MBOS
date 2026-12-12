@@ -1,0 +1,288 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index a9eb1f5..e150c8d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -177,6 +177,16 @@ dependencies = [
+  "vibe-rt",
+ ]
+ 
++[[package]]
++name = "login"
++version = "0.1.0"
++dependencies = [
++ "mbos-client",
++ "vibe-app",
++ "vibe-rt",
++ "vibe-ui",
++]
++
+ [[package]]
+ name = "mbos-client"
+ version = "0.1.0"
+diff --git a/assets/etc/apps.conf b/assets/etc/apps.conf
+index 094d6c5..9804155 100644
+--- a/assets/etc/apps.conf
++++ b/assets/etc/apps.conf
+@@ -10,8 +10,11 @@
+ # into the program it runs and nothing else gets); model = may read and write MBOS model
+ # documents as the desktop user (a client channel to the model service, bound by the
+ # compositor; MBOS patch); backup = with model, may also back up all documents and restore
+-# a backup (MBOS patch).
+-Documents, file-text, /bin/objects, model backup
++# a backup (MBOS patch); login = ends the person's session, then starts the command with a
++# login channel to the model service (MBOS patch, ADR-0027); session = with model, needs a
++# logged-in person: launched while no one is logged in, it starts the first login entry,
++# then the app once someone has logged in (other model apps start without the model).
++Documents, file-text, /bin/objects, model backup session
+ About MBOS, info, /bin/about
+ Widgets, grid, /bin/widgets
+ Terminal, terminal, /bin/terminal
+@@ -21,3 +24,5 @@ Editor, edit, /bin/editor, model
+ Calculator, calculator, /bin/calc
+ System Monitor, cpu, /bin/monitor, process
+ Settings, settings, /bin/settings, network services
++People, user, /bin/login people, model session
++Log out, lock, /bin/login, login
+diff --git a/libs/wm/src/apps.rs b/libs/wm/src/apps.rs
+index 6cc37e0..47bf680 100644
+--- a/libs/wm/src/apps.rs
++++ b/libs/wm/src/apps.rs
+@@ -36,6 +36,14 @@ pub mod caps {
+     /// `backup` (MBOS patch, with `model`): the model channel may also back up the whole
+     /// journal and restore a backup (`mbos_client::Control::bind_backup`).
+     pub const BACKUP: u32 = 32;
++    /// `login` (MBOS patch, ADR-0027): launching the entry ends the person's session (their
++    /// windows close, their model channels are revoked) and starts the command with a login
++    /// channel; the compositor tells the next session from the model service's notice. A
++    /// `session` app launched with no session starts this entry first.
++    pub const LOGIN: u32 = 64;
++    /// `session` (MBOS patch, with `model`): the app needs a logged-in person; launched with
++    /// no session, the compositor starts the `login` entry first and the app after it.
++    pub const SESSION: u32 = 128;
+ 
+     /// The flag of a capability name.
+     pub fn from_name(name: &str) -> Option<u32> {
+@@ -46,6 +54,8 @@ pub mod caps {
+             "secrets" => Some(SECRETS),
+             "model" => Some(MODEL),
+             "backup" => Some(BACKUP),
++            "login" => Some(LOGIN),
++            "session" => Some(SESSION),
+             _ => None,
+         }
+     }
+@@ -182,7 +192,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_shipped_list_grants_the_model_to_documents_and_editor_only() {
++    fn the_shipped_list_grants_the_model_to_documents_editor_and_people_only() {
+         let a = parse(include_str!("../../../assets/etc/apps.conf"));
+         let with: Vec<(&str, u32)> = a
+             .grants
+@@ -193,12 +203,20 @@ mod tests {
+         assert_eq!(
+             with,
+             [
+-                ("/bin/objects", caps::MODEL | caps::BACKUP),
+-                ("/bin/editor", caps::MODEL)
++                ("/bin/objects", caps::MODEL | caps::BACKUP | caps::SESSION),
++                ("/bin/editor", caps::MODEL),
++                ("/bin/login people", caps::MODEL | caps::SESSION)
+             ]
+         );
+         assert_eq!(caps::from_name("model"), Some(caps::MODEL));
+         assert_eq!(caps::from_name("backup"), Some(caps::BACKUP));
++        let login: Vec<&str> = a
++            .grants
++            .iter()
++            .filter(|g| g.caps & caps::LOGIN != 0)
++            .map(|g| g.command.as_str())
++            .collect();
++        assert_eq!(login, ["/bin/login"]);
+     }
+ 
+     #[test]
+diff --git a/user/compositor/src/main.rs b/user/compositor/src/main.rs
+index 221daef..2e24c67 100644
+--- a/user/compositor/src/main.rs
++++ b/user/compositor/src/main.rs
+@@ -40,6 +40,7 @@ use alloc::vec::Vec;
+ use vibe_gfx::{Canvas, Font, Size};
+ use vibe_proto::Request;
+ use vibe_rt::abi::{WaitItem, limits, obj, signals};
++use vibe_rt::channel::Channel;
+ use vibe_rt::display::{self, Display, Framebuffer};
+ use vibe_rt::handle::{wait_item, wait_many};
+ use vibe_rt::input::{InputEvent, InputQueue};
+@@ -58,7 +59,7 @@ vibe_rt::entry!(main);
+ /// Status (CPU, memory) sampling period while the panel is visible.
+ const STATUS_PERIOD_MS: u64 = 2000;
+ /// Fixed wait items before the client channels: input, listener, timer, display.
+-const FIXED_ITEMS: usize = 4;
++const FIXED_ITEMS: usize = 5;
+ /// Clients the glue serves: one wait slot each, within the kernel's `wait_many` limit.
+ const MAX_CLIENTS: usize = limits::WAIT_MANY_MAX - FIXED_ITEMS;
+ 
+@@ -142,6 +143,12 @@ struct Compositor {
+     services: Option<Handle>,
+     /// MBOS patch: the model service's control channel, to bind `model` apps.
+     model: Option<mbos_client::Control>,
++    /// MBOS patch (ADR-0027): the logged-in person `model` apps are bound to (none: no model
++    /// channel is given), and the channel the model service tells a login on.
++    person: Option<u32>,
++    notices: Option<Channel>,
++    /// A `model` app launched while no one was logged in: started after the login.
++    after_login: Option<alloc::string::String>,
+     /// Capabilities `apps.conf` grants to launched commands.
+     grants: Vec<options::Grant>,
+     clients: Vec<Client>,
+@@ -300,6 +307,9 @@ fn main() -> i32 {
+         root,
+         services,
+         model,
++        person: None,
++        notices: None,
++        after_login: None,
+         grants,
+         clients: Vec::new(),
+         decoder: input::Decoder::default(),
+@@ -495,6 +505,11 @@ impl Compositor {
+             0
+         };
+         self.items.push(wait_item(&self.display, ds));
++        // MBOS patch: the login notices (without a channel, an item that never fires).
++        self.items.push(match &self.notices {
++            Some(n) => wait_item(n, signals::READABLE | signals::PEER_CLOSED),
++            None => wait_item(&self.timer, 0),
++        });
+         for c in &self.clients {
+             let mut s = signals::PEER_CLOSED;
+             if c.readable() {
+@@ -555,6 +570,14 @@ impl Compositor {
+                 self.decoder.last_key_ns = 0;
+             }
+         }
++        let notice = self.items[4].observed;
++        if notice & signals::READABLE != 0 {
++            self.session_notice();
++        } else if notice & signals::PEER_CLOSED != 0 {
++            // The login window closed, or the service restarted: the next model app (or
++            // Log out) opens a new one.
++            self.notices = None;
++        }
+         for k in 0..self.clients.len() {
+             let obs = self.items.get(FIXED_ITEMS + k).map_or(0, |i| i.observed);
+             if obs & signals::WRITABLE != 0 {
+@@ -712,8 +735,33 @@ impl Compositor {
+                     }
+                 }
+                 HostAction::Launch { command } => {
+-                    let hs = self.grant(&command);
+-                    launch(&command, hs)
++                    let caps = self
++                        .grants
++                        .iter()
++                        .find(|g| g.command == command)
++                        .map_or(0, |g| g.caps);
++                    if caps & options::caps::LOGIN != 0 {
++                        self.relogin(&command);
++                        self.reap(now);
++                    } else if caps & options::caps::SESSION != 0
++                        && self.person.is_none()
++                        && self.model.is_some()
++                    {
++                        // Nobody to bind it to: log in first, then start it.
++                        self.after_login = Some(command);
++                        if self.notices.is_none()
++                            && let Some(g) = self
++                                .grants
++                                .iter()
++                                .find(|g| g.caps & options::caps::LOGIN != 0)
++                        {
++                            let login = g.command.clone();
++                            self.relogin(&login);
++                        }
++                    } else {
++                        let hs = self.grant(&command);
++                        launch(&command, hs)
++                    }
+                 }
+                 HostAction::SettingChanged { setting } => {
+                     if matches!(setting, vibe_proto::Setting::Scale(_)) {
+@@ -962,11 +1010,12 @@ impl Compositor {
+             out.push(h);
+         }
+         if g.caps & options::caps::MODEL != 0
++            && let Some(person) = self.person
+             && let Some(h) = self.model.as_ref().and_then(|m| {
+                 if g.caps & options::caps::BACKUP != 0 {
+-                    m.bind_backup(mbos_client::DESKTOP_USER).ok()
++                    m.bind_backup(person).ok()
+                 } else {
+-                    m.bind(mbos_client::DESKTOP_USER, true).ok()
++                    m.bind(person, true).ok()
+                 }
+             })
+         {
+@@ -984,6 +1033,60 @@ impl Compositor {
+     }
+ }
+ 
++impl Compositor {
++    /// MBOS patch (ADR-0027): ends the session, if any (the person's model channels are
++    /// revoked, every window closes), and starts `command` with a new login channel.
++    fn relogin(&mut self, command: &str) {
++        let Some(m) = self.model.as_ref() else {
++            println!("compositor: no model service, no login");
++            return;
++        };
++        if let Some(p) = self.person.take() {
++            let _ = m.logout(p);
++            println!("compositor: session of {} ended", p);
++            for c in &mut self.clients {
++                c.dead = true;
++            }
++        }
++        match m.bind_login() {
++            Ok((login, notices)) => {
++                self.notices = Some(notices);
++                launch(command, alloc::vec![login]);
++            }
++            Err(e) => println!("compositor: cannot bind a login channel: {:?}", e),
++        }
++    }
++
++    /// Reads the model service's login notice: `model` apps are now bound to that person.
++    fn session_notice(&mut self) {
++        let Some(n) = &self.notices else { return };
++        let (mut buf, mut hs) = (Vec::new(), Vec::new());
++        match n.read(&mut buf, &mut hs) {
++            Ok(()) => {
++                if let Ok(s) = mbos_client::model::proto::SessionNotice::decode(&buf) {
++                    println!("compositor: session of {} ({})", s.principal, s.name);
++                    // One session per login window: a second notice would replace this
++                    // person without ending their session.
++                    self.notices = None;
++                    if let Some(p) = self.person.replace(s.principal)
++                        && p != s.principal
++                        && let Some(m) = &self.model
++                    {
++                        let _ = m.logout(p);
++                    }
++                    if let Some(command) = self.after_login.take() {
++                        let hs = self.grant(&command);
++                        launch(&command, hs);
++                    }
++                }
++            }
++            // The service closed it (restarted): no new login is told until the next one.
++            Err(e) if e != Error::SHOULD_WAIT => self.notices = None,
++            Err(_) => {}
++        }
++    }
++}
++
+ /// Starts an app: `command` is a path followed by whitespace-separated arguments; `caps` are
+ /// passed as startup handles.
+ fn launch(command: &str, caps: Vec<Handle>) {

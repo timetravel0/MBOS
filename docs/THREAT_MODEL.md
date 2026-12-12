@@ -28,13 +28,28 @@ Decision and controls in [ADR-0021](adr/0021-arm64-model-service.md), evidence i
 | TA-4 | modeld ↔ disk | append + sync | hash-chained frames; only an interrupted last append is dropped; damage fails closed; journal bounded (64 MiB) | damaged-journal boot, three power cuts |
 | TA-5 | App ↔ whole journal (backup, restore) | `Backup`, `RestoreBackup` on a client channel | only channels bound with the `backup` grant (`apps.conf`, Documents only; with write), never handed on by `Delegate`; restore reads the file through one bounded handle and replays it completely to the chain head the user confirmed before replacing the journal, then modeld stops and init restarts it; allowed on a damaged journal (the way back); Documents asks first and backs up the current state (asks again if it cannot) | `mbos-test first`: backup and restore refused without the grant and on a delegated channel, truncated/foreign/missing backups and another head refused with nothing changed, restore then restart; `mbos-test damaged`: restore over a damaged journal; `e2e --only mbos` recovery (kill, reopen, restore) |
 | TA-6 | App ↔ store, read-only viewer (Thread) | `DelegateRead` on a client channel ([ADR-0025](adr/0025-arm64-read-only-delegation.md)) | Thread reads what Documents reads; a broad channel reads everything until the durable ACL (P0); unchanged residual. The channel is unscoped on the caller's principal and grant generation with `write` and `backup` cleared, so `may()` refuses every write, type, import, restore, preview and write-restoring delegation; refused to object-scoped, governance and revoked callers; revocation and channel quotas apply as to any channel | `mbos-test first`: every write refused, reads work, cannot regain write, scoped editor cannot widen, change notices received, `thread_target_revoked` |
+| TA-7 | Person ↔ another person's documents | every request path through `may()` → `Store::can` ([ADR-0027](adr/0027-arm64-persons-and-object-acl.md)) | with accounts: owner reads/writes, read and edit shares (owner only, to persons with accounts), SYSTEM objects readable by all, writable by administrators, types private like documents; administrators get no other read; links to hidden objects omitted from replies and kept by edits (validated as sent, kept links added after); backup/restore refused with two persons, usage for administrators; proposals need write, review needs read | host: `acl::tests` (15+), mutation (allow-all fails 5); `mbos-test persons`: private by default, list/search hide, read vs edit share, owner-only sharing, share to a non-account refused, notices stop after unshare, hidden link omitted and kept and not re-nameable, another person's document refused for history, as-of, bytes, schema, properties, preview, restore, rename, trash, object channel and impact, a type and a document turned into a type stay private, administrator refused, governance refused, backup/restore/usage refused, log out revokes; `persons-again`: same after reboot |
+| TA-8 | Login window ↔ accounts | login channel (`Control::BindLogin`, control holder only) | `LoginRequest`s only; wrong password and unknown name answered alike with the same hashing work; journaled delay after 5 failures (one counter); first account only once; a `SessionNotice` to the launcher is the only way a session starts; `Logout` records and revokes | `mbos-test persons`: short password refused, second first account refused, refused login tells nothing, wrong vs unknown alike, delay after 5 failures even for the right password (monotonic clock); `persons-again`: delay survives reboot; `e2e --only mbos` signs in through the window, a closed login window is replaced |
 
 Open on ARM64 (ADR-0021): reply-budget exhaustion by a granted app, no per-principal quota
-(the journal bound is global), principal-wide authorization, open apps not reconnected after
+(the journal bound is global), principal-wide authorization of files in `/data` (documents
+in the journal are per-object since ADR-0027), open apps not reconnected after
 modeld restarts, planted journal from an unpatched kernel, backups as plain unencrypted
 and unsigned files (a restore trusts the backup's records, principals included, once the user
 confirms; the restore path is opened with modeld's own file access, so its answers reveal
-whether a file exists), no encryption at rest. Also open, carried over from the removed Linux
+whether a file exists), no encryption at rest. Persons (ADR-0027), open: files in
+`/data/home` are shared by every person; the disk image holds the password hashes
+(PBKDF2-HMAC-SHA256, 60 000 iterations: not memory-hard; vibeOS's audited crypto library
+has no Argon2id, and anyone holding the image reads every document without the passwords) and every
+document in clear; object ids are global and the journal bound and preview head are shared
+(an object's existence and other persons' activity can be inferred); one person's failed
+logins delay everyone; the compositor (any control channel holder) is trusted to bind the
+logged-in principal; on a journal from before persons, whoever creates the first account
+owns every existing document; app processes outlive log out without their model channel
+(other capabilities are not per person); PBKDF2 runs on modeld's one loop (a login or a
+password change stalls other clients) and a password change is not rate-limited; every
+granted channel can list account names; no screen lock or idle logout; a backup made before a second account
+existed still holds everything and restores without asking whose it is. Also open, carried over from the removed Linux
 threat model because they hold equally for the ARM64 disk and image: a full rewrite of the
 journal with recomputed digests is undetected without a head kept elsewhere, and records are
 not signed (was T-17); rolling the disk back to an older valid copy silently loses

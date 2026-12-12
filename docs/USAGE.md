@@ -17,6 +17,27 @@ shortcuts. Start from a fresh data disk (`--disk new.img`) to see the whole guid
 and tests:
 [arm64/README.md](../arm64/README.md).
 
+**Persons and sharing** ([ADR-0027](adr/0027-arm64-persons-and-object-acl.md)). The
+first time Documents or People is opened the **Log in** window appears (the Editor opened
+from the launcher edits files only until someone logs in); on a disk without accounts it creates the first one, the administrator (a name of
+1 to 32 bytes, a password of 8 to 128 bytes, typed twice). The documents already on the
+disk become that person's. The app opens once someone has logged in. **People** (launcher)
+lists the accounts, lets the administrator add a person, and changes your own password
+(the current one is needed). **Log out** (launcher) closes every window and shows the Log in
+window for the next person. Documents are private: another person, the administrator too,
+does not see them in the list, in search, in links (a link to a document you cannot read is
+left out of Details, and kept when you edit the fields) or in Thread. To share, select a
+document of yours and press the person button in the header: pick the person, then **Can
+read**, **Can edit** or **Not shared**; the header then says who it is shared with, and
+others see "owner NAME". The guide is readable by everyone and editable by the
+administrator. A wrong name or password both say "Wrong name or password"; after 5 wrong
+attempts in a row, each further attempt waits 30 s, doubling up to 15 minutes, also across
+restarts. With two or more accounts, Back Up and Restore Backup are off (they copy every
+person's documents) and only the administrator sees the space used. Not private: files in
+Home (`/data/home`), and the disk image itself (not encrypted). Tests: `python3
+arm64/model-test.py "$STAGE"` phases `persons` and `persons-again` (guest), the desktop
+e2e logs in through the window.
+
 **Details** (under the text in Documents) shows the revision on view: its type if it has
 one, its fields (`name = value`), its links to other documents (`live`: follows the
 target's current revision; `pinned`: a fixed revision) and, as things are now, the
