@@ -1,34 +1,35 @@
-# Architecture — proposed v0.0.1
+# Architecture
 
-Human, application and agent clients use a unified model API. A privileged Truth Engine owns governed writes; the host or future microkernel owns scheduling, memory, IPC and device access.
+MBOS runs as an ARM64 desktop on a pinned vibeOS kernel and runtime
+([ARM64 integration](ARM64_INTEGRATION.md), [ADR-0026](adr/0026-arm64-only.md)). Applications
+never touch storage: every read and write goes through one model service, `modeld`, over
+kernel channels.
 
 ```mermaid
 flowchart TD
- U[Human / Apps / Agents] --> A[Model API]
- A --> P[Policy and constraints]
- P --> T[Transaction engine]
- T --> J[Durable journal]
- J --> G[Object graph projection]
- G --> Q[Query and impact analysis]
- T --> E[Execution and reconciliation]
- E --> H[Host OS / future kernel]
- H --> O[Observed state]
- O --> A
+ U[Documents / Editor / Thread] -->|channel requests| M[modeld]
+ L[Launcher grants] -->|bind principal| M
+ M --> P[may: grant, scope, write right]
+ P --> S[mbos-model Store: validate, impact, trace, as-of]
+ S --> J[Append-only hash-chained journal on /data]
+ J -->|replay at boot| S
+ M -->|change notices| U
 ```
 
-A transaction checks identity, capability, schema, expected revision, reference integrity and constraints before committing. Journal records and projections must recover consistently after interruption. Projections are disposable; durable committed history is authoritative for managed state. External effects use idempotency keys and explicit observed results; rollback cannot undo arbitrary real-world actions. No attempt to journal CPU instructions or transient memory. Host-first prototype isolates model logic from OS-specific adapters.
+- **One authoritative journal.** `modeld` appends records to one hash-chained journal; the
+  in-memory store is rebuilt from it by replay and is replaceable. A torn tail after a power
+  cut is cut back to the last whole record ([ADR-0003](adr/0003-journal-source-of-truth.md),
+  [ADR-0005](adr/0005-journal-integrity.md)).
+- **One mediated interface.** Channels are bound by the launcher to a principal and grant
+  generation; each request is checked by `may()` against that binding, its object scope and
+  write right. Delegation can only narrow ([ADR-0021](adr/0021-arm64-model-service.md),
+  [ADR-0025](adr/0025-arm64-read-only-delegation.md)).
+- **Model core.** `arm64/mbos/model` is a `no_std` crate: objects with immutable revisions,
+  provenance (time, principal, source, reason), typed properties and live or pinned
+  references, schemas, bytes, impact and trace ([ADR-0022](adr/0022-arm64-record-provenance.md),
+  [ADR-0023](adr/0023-arm64-types-over-ipc.md), [ADR-0024](adr/0024-arm64-file-content.md)).
+- **Applications.** Documents (browse, organize, details, history, impact), the Editor (one
+  object, scoped channel) and Thread (read-only graph of sources and consumers).
 
-## Storage (implemented)
-The append-only `journal` is the single source of truth. `revisions` (object revisions), `refs` (one row per reference: source, source revision, target, field, pinned revision or NULL for floating) and `baselines` are projections. Every write and every replayed record passes through the same `apply` step, which checks identity, schema, expected revision, reference integrity and floating-reference preservation before appending. See [ADR-0003](adr/0003-journal-source-of-truth.md).
-
-## Bootable bootstrap
-The v0.1.1 appliance uses a Linux kernel, BusyBox initramfs and statically linked Rust Truth Engine. A separate ext4 disk holds authoritative data across boots. Linux provides device and memory services; the boot image is not an independent MBOS kernel. See [boot ADR](adr/0002-boot-first.md).
-
-## Representations (implemented)
-`render` projects the model into a read-only directory: data as JSON, documents as Markdown with resolved references, plus a manifest tying every file to a revision, authority and journal digest. Files are a representation, never a source of truth ([ADR-0006](adr/0006-file-projection.md)). A live FUSE view is the planned successor.
-
-## Kernel portability
-The model API dispatch is separated from the HTTP adapter in src/model_api.rs. It still uses Store and SQLite. See [ADR-0009](adr/0009-kernel-independence.md) for staged platform boundaries and independent kernel acceptance gates.
-
-## Mandatory OS boundary
-[ADR-0012](adr/0012-secure-model-native-os.md) supersedes app-only interpretations. Model objects define durable desired resource state and policies; a platform reference monitor mediates real access. Validated policy is compiled into an enforcement generation rather than interpreted via a database query on every syscall. Applications and AI run outside the privileged boundary. Resource operations use capability-scoped IPC, not direct storage or arbitrary shell access. Observed state is collected separately. Linux isolation is the first implementation; dedicated kernel must pass equivalent security and semantic conformance.
+[ADR-0012](adr/0012-secure-model-native-os.md) sets the mandate: model objects define desired
+state and policy; a reference monitor mediates real access.

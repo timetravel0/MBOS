@@ -21,10 +21,10 @@ Each implementation PR references requirement IDs and tests. Release evidence id
 
 ## Test traceability
 
-- R-001–R-009, R-011: storage reworked so the journal is authoritative and replay re-validates every record (ADR-0003). Existing tests still pass; `identity_and_transitive_impact` now also covers a dependency cycle.
-- R-010 (partial): per-object authority enforced on writes and on replay with declared identities (ADR-0004). Tests: `only_the_authority_may_change_an_object`, `replay_rejects_forged_unauthorized_record`. Authenticated principals in the secure profile: ADR-0018, tests `policy_grant_lets_a_principal_write_with_its_own_identity`, `tools/runtime_acceptance.py`.
-- Integrity (METAMODEL timestamp and digest; SECURITY journal corruption): hash-chained journal and `verify` (ADR-0005). Test: `journal_hash_chain_detects_tampering`.
-- Representation (Manifesto 5): read-only file view with traceable manifest (ADR-0006). Tests: `renders_model_as_files`, `rejects_unsafe_ids`.
+The host test names that traced R-001 to R-011 belonged to the removed Linux profile
+(ADR-0026; see this file at tag `linux-final`). On ARM64 the same requirements are exercised by
+the `mbos-model` host tests, the randomized history tests, the conformance vectors and the
+guest `mbos-test` acceptance; evidence for each is in the [ROADMAP](ROADMAP.md).
 
 ## Extended requirements
 

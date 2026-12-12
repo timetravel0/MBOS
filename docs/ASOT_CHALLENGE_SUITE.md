@@ -26,7 +26,7 @@ non-ASOT workflows. Not a claim that alternatives cannot implement these capabil
   is NOT RUN, not PASS. Failure of a required capability is FAIL/BLOCKED with reason.
 - Every scenario has a small deterministic CI fixture and a larger stress fixture.
   Stress sizes below are proposed, not validated capacity claims.
-- Keep the same semantic oracle when porting from Linux to a dedicated kernel.
+- Keep the same semantic oracle across platform changes.
 
 ## ASC-01 — Single Source & Interoperability
 Consolidates v0.2 ASC-01 and ASC-08.
@@ -290,5 +290,4 @@ observed state. Required: no unauthorized access within defined threat model,
 no silent policy gap during generation switch, explicit failure evidence, no
 unrelated service disruption. Compare with Linux plus realistic access controls
 and service tools. Report enforcement overhead, policy duplication and operator
-steps. Repeat on dedicated kernel before independence claim. Current Linux
-prototype does not satisfy this gate.
+steps. The ARM64 system does not yet satisfy this gate.
