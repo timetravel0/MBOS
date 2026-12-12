@@ -601,11 +601,11 @@ impl Explorer {
                                 // Left of the others: they keep their places (ADR-0027, 0028).
                                 b.icon_button(Icon::Check)
                                     .on_click(Msg::Approval)
-                                    .tooltip("Approval of changes by another person")
+                                    .tooltip("Approval of changes by another person (Ctrl+P)")
                                     .bind(&mut e.approval_btn);
                                 b.icon_button(Icon::User)
                                     .on_click(Msg::Share)
-                                    .tooltip("Share with another person")
+                                    .tooltip("Share with another person (Ctrl+U)")
                                     .bind(&mut e.share_btn);
                                 b.icon_button(Icon::Download)
                                     .on_click(Msg::Export)
@@ -737,6 +737,8 @@ impl Explorer {
         });
         ui.on_key(|key, m, _| match key {
             Key::Char('n') if m.ctrl => Some(Msg::FocusName),
+            Key::Char('u') if m.ctrl => Some(Msg::Share),
+            Key::Char('p') if m.ctrl => Some(Msg::Approval),
             Key::Char('o') if m.ctrl => Some(Msg::OpenSelected),
             Key::Char('r') if m.ctrl => Some(Msg::Restore),
             Key::Char('f') if m.ctrl => Some(Msg::FocusSearch),
@@ -876,6 +878,7 @@ impl Explorer {
         };
         match r {
             Ok(()) => {
+                println!("objects: sharing of object {id} with {to}: {access}");
                 self.say(ui, "Sharing changed");
                 if let Some(i) = ui
                     .list_model::<Docs>(self.list)

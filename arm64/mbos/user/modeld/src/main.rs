@@ -1689,12 +1689,13 @@ impl Service {
     /// and the digest an approval must carry. A proposal to stop requiring approval has
     /// `base` 0, no text and no impact.
     fn review(&self, s: Who, proposal: u64) -> Result<Reply, Error> {
+        // Unknown and not allowed alike: a number says nothing about other documents.
         let p = self
             .store
             .governance
             .pending
             .get(&proposal)
-            .ok_or(Error::NotFound)?;
+            .ok_or(Error::Denied)?;
         if s.object.is_some() || p.by == s.session.principal || !self.may(s, p.id, Operation::Write)
         {
             return Err(Error::Denied);
