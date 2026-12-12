@@ -1,0 +1,450 @@
+# Shared host <-> ARM64 model conformance vectors.
+# Executed by tests/conformance.rs (host Store) and by the cfg(test)
+# conformance module in arm64/mbos/model (mbos-model Store, run in the
+# staged workspace by arm64.yml via `cargo test -p mbos-model --lib`).
+# See README.md in this directory for the semantic surface, the DSL and
+# the documented divergences. One scenario = one fresh store.
+# Expectation after => is the observable outcome both implementations
+# must produce, or per-side outcomes `host:... arm64:...` where the
+# implementations genuinely differ by design (documented divergence).
+# `err rejected` matches any error class; specific classes must match.
+
+scenario basic-create-revise-read
+create a alpha => ok rev=1
+get a => ok rev=1 text=alpha
+get a@1 => ok text=alpha
+revise a base=1 beta => ok rev=2
+get a => ok rev=2 text=beta
+get a@1 => ok text=alpha
+get a@2 => ok text=beta
+get a@3 => err notfound
+get missing => err notfound
+create b one => ok rev=1
+revise b base=1 two => ok rev=2
+get a => ok rev=2 text=beta
+replay => ok
+
+scenario optimistic-concurrency
+create a alpha => ok rev=1
+revise a base=0 stale => err conflict
+revise a base=2 future => err conflict
+revise a base=1 beta => ok rev=2
+revise a base=1 again => err conflict
+get a => ok rev=2 text=beta
+replay => ok
+
+scenario duplicate-create-and-missing-revise
+create a alpha => ok rev=1
+create a again => err rejected
+get a => ok rev=1 text=alpha
+revise missing base=1 nope => err rejected
+restore missing rev=1 base=1 => err rejected
+replay => ok
+
+scenario restore-is-a-new-revision
+create a alpha => ok rev=1
+revise a base=1 beta => ok rev=2
+revise a base=2 gamma => ok rev=3
+restore a rev=1 base=3 => ok rev=4
+get a => ok rev=4 text=alpha
+get a@2 => ok text=beta
+restore a rev=2 base=3 => err conflict
+restore a rev=99 base=4 => err rejected
+# Revision 0 is not a restore source on ARM64 (0 = ordinary revise).
+restore a rev=0 base=4 => host:err rejected arm64:err unsupported
+get a => ok rev=4 text=alpha
+replay => ok
+
+scenario live-and-pinned-references
+create target alpha => ok rev=1
+create doc note => ok rev=1
+resolve doc => ok none
+link doc base=1 live target => ok rev=2
+resolve doc => ok text=alpha rev=1
+revise target base=1 beta => ok rev=2
+resolve doc => ok text=beta rev=2
+link doc base=2 pin target@1 => ok rev=3
+resolve doc => ok text=alpha rev=1
+revise target base=2 gamma => ok rev=3
+resolve doc => ok text=alpha rev=1
+unlink doc base=3 => ok rev=4
+resolve doc => ok none
+replay => ok
+
+scenario dangling-references-rejected
+create doc note => ok rev=1
+link doc base=1 live missing => err notfound
+link doc base=1 pin missing@1 => err notfound
+create target alpha => ok rev=1
+link doc base=1 pin target@2 => err notfound
+get doc => ok rev=1 text=note
+resolve doc => ok none
+replay => ok
+
+scenario self-and-cycle-references
+create a alpha => ok rev=1
+create b beta => ok rev=1
+link a base=1 live b => ok rev=2
+link b base=1 live a => ok rev=2
+resolve a => ok text=beta rev=2
+resolve b => ok text=alpha rev=2
+impact a => ok impact=b
+impact b => ok impact=a
+link a base=2 pin a@2 => ok rev=3
+resolve a => ok text=alpha rev=2
+impact a => ok impact=b
+replay => ok
+
+scenario impact-live-only-transitive
+create base alpha => ok rev=1
+create mid note => ok rev=1
+create top note => ok rev=1
+create pinned note => ok rev=1
+link mid base=1 live base => ok rev=2
+link top base=1 live mid => ok rev=2
+link pinned base=1 pin base@1 => ok rev=2
+impact base => ok impact=mid,top
+impact mid => ok impact=top
+impact top => ok impact=-
+impact pinned => ok impact=-
+unlink mid base=2 => ok rev=3
+impact base => ok impact=-
+replay => ok
+
+scenario snapshot-resolve-at
+create target alpha => ok rev=1
+create doc note => ok rev=1
+link doc base=1 live target => ok rev=2
+snapshot s1 => ok
+revise target base=1 beta => ok rev=2
+resolve doc => ok text=beta rev=2
+resolve-at s1 doc => ok text=alpha rev=1
+snapshot s2 => ok
+revise target base=2 gamma => ok rev=3
+resolve-at s1 doc => ok text=alpha rev=1
+resolve-at s2 doc => ok text=beta rev=2
+resolve doc => ok text=gamma rev=3
+replay => ok
+
+scenario restore-reverts-reference
+create target alpha => ok rev=1
+create doc note => ok rev=1
+link doc base=1 live target => ok rev=2
+unlink doc base=2 => ok rev=3
+resolve doc => ok none
+restore doc rev=2 base=3 => ok rev=4
+resolve doc => ok text=alpha rev=1
+restore doc rev=1 base=4 => ok rev=5
+resolve doc => ok none
+replay => ok
+
+scenario tampered-journal-rejected
+create a alpha => ok rev=1
+revise a base=1 beta => ok rev=2
+create b one => ok rev=1
+replay => ok
+tamper => err rejected
+
+# Documented divergence: the host Store enforces object authority inside
+# apply (only the creator/authority may write); the ARM64 model store
+# deliberately leaves read/write policy to its caller (modeld grants),
+# so at store level any principal may revise. See README.md.
+scenario divergence-authority-at-store-level
+create a alpha => ok rev=1
+revise-as other a base=1 beta => host:err denied arm64:ok rev=2
+get a => host:ok rev=1 text=alpha arm64:ok rev=2 text=beta
+
+# Documented divergence: host put is an upsert (expected=0 creates a
+# missing object); ARM64 separates Create from Revise, so revising a
+# missing object is NotFound. See README.md.
+scenario divergence-revise-missing-base-zero
+revise missing base=0 alpha => host:ok rev=1 arm64:err notfound
+
+# Documented divergence: host impact of an unknown object is the empty
+# set; ARM64 graph::impact reports NotFound. See README.md.
+scenario divergence-impact-unknown
+create a alpha => ok rev=1
+impact missing => host:ok impact=- arm64:err notfound
+
+# Documented divergence: a pinned reference to revision 0 is invalid on
+# the host; in the ARM64 Reference encoding revision 0 means live.
+scenario divergence-pin-zero
+create target alpha => ok rev=1
+create doc note => ok rev=1
+link doc base=1 pin target@0 => host:err rejected arm64:ok rev=2
+resolve doc => host:ok none arm64:ok text=alpha rev=1
+
+# Host-only: authority transfer has no ARM64 store equivalent (grants
+# are external policy there). The ARM64 runner reports unsupported.
+scenario host-only-transfer
+create a alpha => ok rev=1
+transfer a base=1 to=other => host:ok rev=2 arm64:err unsupported
+
+# Generated deterministic sequence (seed 20261212, oracle-checked at
+# generation time; regenerate only with a reviewed oracle change).
+scenario generated-sequence
+create a t1 => ok rev=1
+create b t2 => ok rev=1
+create c t3 => ok rev=1
+create d t4 => ok rev=1
+create e t5 => ok rev=1
+create f t6 => ok rev=1
+replay => ok
+revise c base=1 t7 => ok rev=2
+restore f rev=1 base=1 => ok rev=2
+revise a base=1 t8 => ok rev=2
+resolve b => ok none
+get d => ok rev=1 text=t4
+revise e base=1 t9 => ok rev=2
+link d base=1 pin c@1 => ok rev=2
+resolve a => ok none
+unlink f base=2 => ok rev=3
+resolve f => ok none
+revise b base=1 t10 => ok rev=2
+get b@3 => err notfound
+revise b base=2 t11 => ok rev=3
+revise a base=2 t12 => ok rev=3
+replay => ok
+restore c rev=1 base=2 => ok rev=3
+revise c base=3 t13 => ok rev=4
+replay => ok
+link d base=2 live b => ok rev=3
+revise f base=3 t14 => ok rev=4
+replay => ok
+link c base=4 pin c@2 => ok rev=5
+replay => ok
+impact b => ok impact=d
+revise e base=2 t15 => ok rev=3
+impact e => ok impact=-
+revise f base=4 t16 => ok rev=5
+link c base=5 live c => ok rev=6
+restore b rev=1 base=3 => ok rev=4
+revise f base=5 t17 => ok rev=6
+revise f base=6 t18 => ok rev=7
+resolve d => ok text=t2 rev=4
+unlink c base=6 => ok rev=7
+revise c base=7 t19 => ok rev=8
+revise a base=3 t20 => ok rev=4
+restore b rev=4 base=4 => ok rev=5
+revise c base=8 t21 => ok rev=9
+unlink b base=5 => ok rev=6
+get e@2 => ok text=t9
+revise b base=6 t22 => ok rev=7
+unlink c base=9 => ok rev=10
+revise b base=7 t23 => ok rev=8
+revise e base=3 t24 => ok rev=4
+link d base=3 live b => ok rev=4
+revise c base=10 t25 => ok rev=11
+link f base=7 pin d@3 => ok rev=8
+restore d rev=4 base=4 => ok rev=5
+get a@4 => ok text=t20
+impact b => ok impact=d
+impact e => ok impact=-
+restore b rev=4 base=8 => ok rev=9
+revise a base=4 t26 => ok rev=5
+revise a base=5 t27 => ok rev=6
+revise d base=5 t28 => ok rev=6
+link e base=4 live a => ok rev=5
+revise e base=5 t29 => ok rev=6
+revise a base=6 t30 => ok rev=7
+revise f base=8 t31 => ok rev=9
+revise c base=11 t32 => ok rev=12
+revise c base=12 t33 => ok rev=13
+unlink d base=6 => ok rev=7
+revise d base=7 t34 => ok rev=8
+replay => ok
+restore b rev=11 base=9 => err rejected
+restore e rev=5 base=6 => ok rev=7
+get c => ok rev=13 text=t33
+resolve b => ok none
+link c base=13 live e => ok rev=14
+revise c base=14 t35 => ok rev=15
+revise d base=9 t36 => err conflict
+revise b base=9 t37 => ok rev=10
+revise f base=9 t38 => ok rev=10
+link a base=7 pin f@10 => ok rev=8
+restore d rev=7 base=8 => ok rev=9
+revise c base=15 t39 => ok rev=16
+resolve b => ok none
+revise d base=9 t40 => ok rev=10
+revise d base=11 t41 => err conflict
+impact c => ok impact=-
+link f base=10 live c => ok rev=11
+resolve f => ok text=t39 rev=16
+revise e base=7 t42 => ok rev=8
+revise d base=11 t43 => err conflict
+restore c rev=16 base=16 => ok rev=17
+resolve d => ok none
+restore e rev=7 base=8 => ok rev=9
+revise f base=11 t44 => ok rev=12
+unlink b base=10 => ok rev=11
+resolve c => ok text=t24 rev=9
+restore a rev=4 base=8 => ok rev=9
+impact d => ok impact=-
+resolve d => ok none
+get b@12 => err notfound
+revise d base=10 t45 => ok rev=11
+link e base=9 pin f@10 => ok rev=10
+link e base=10 live b => ok rev=11
+unlink d base=11 => ok rev=12
+unlink e base=11 => ok rev=12
+impact f => ok impact=-
+link e base=12 pin c@9 => ok rev=13
+revise e base=13 t46 => ok rev=14
+impact b => ok impact=-
+resolve a => ok none
+revise c base=16 t47 => err conflict
+unlink a base=9 => ok rev=10
+revise c base=17 t48 => ok rev=18
+impact e => ok impact=c,f
+restore b rev=9 base=11 => ok rev=12
+impact f => ok impact=-
+revise a base=9 t49 => err conflict
+impact c => ok impact=f
+get b => ok rev=12 text=t2
+link f base=12 pin e@10 => ok rev=13
+revise e base=14 t50 => ok rev=15
+link b base=12 pin a@9 => ok rev=13
+revise e base=16 t51 => err conflict
+resolve d => ok none
+link a base=10 pin f@6 => ok rev=11
+replay => ok
+link d base=12 live d => ok rev=13
+revise b base=13 t52 => ok rev=14
+resolve d => ok text=t45 rev=13
+restore b rev=14 base=14 => ok rev=15
+resolve f => ok text=t24 rev=10
+resolve a => ok text=t17 rev=6
+impact b => ok impact=-
+revise f base=13 t53 => ok rev=14
+resolve a => ok text=t17 rev=6
+impact a => ok impact=-
+replay => ok
+revise f base=14 t54 => ok rev=15
+impact b => ok impact=-
+link b base=15 live c => ok rev=16
+link a base=11 pin d@10 => ok rev=12
+revise d base=13 t55 => ok rev=14
+link f base=15 pin a@8 => ok rev=16
+link b base=16 pin c@20 => err notfound
+revise d base=14 t56 => ok rev=15
+link e base=15 live b => ok rev=16
+resolve e => ok text=t52 rev=16
+revise a base=12 t57 => ok rev=13
+revise e base=16 t58 => ok rev=17
+link b base=16 pin f@15 => ok rev=17
+get e => ok rev=17 text=t58
+replay => ok
+link e base=17 pin f@5 => ok rev=18
+unlink e base=18 => ok rev=19
+revise c base=18 t59 => ok rev=19
+link d base=15 pin b@2 => ok rev=16
+resolve e => ok none
+impact c => ok impact=-
+link a base=13 live a => ok rev=14
+link a base=14 pin a@4 => ok rev=15
+restore a rev=1 base=15 => ok rev=16
+revise b base=17 t60 => ok rev=18
+revise c base=19 t61 => ok rev=20
+resolve f => ok text=t30 rev=8
+revise b base=18 t62 => ok rev=19
+revise e base=19 t63 => ok rev=20
+get b@2 => ok text=t10
+link c base=20 live d => ok rev=21
+link f base=16 live c => ok rev=17
+impact c => ok impact=f
+revise d base=16 t64 => ok rev=17
+impact c => ok impact=f
+resolve d => ok text=t10 rev=2
+revise f base=17 t65 => ok rev=18
+resolve a => ok none
+link e base=20 live c => ok rev=21
+resolve b => ok text=t54 rev=15
+restore e rev=18 base=21 => ok rev=22
+link e base=22 pin e@9 => ok rev=23
+restore d rev=12 base=17 => ok rev=18
+revise f base=18 t66 => ok rev=19
+restore c rev=14 base=21 => ok rev=22
+revise e base=23 t67 => ok rev=24
+link b base=19 pin d@2 => ok rev=20
+unlink a base=16 => ok rev=17
+replay => ok
+impact f => ok impact=-
+impact c => ok impact=f
+restore a rev=10 base=17 => ok rev=18
+restore e rev=10 base=24 => ok rev=25
+unlink b base=20 => ok rev=21
+unlink d base=18 => ok rev=19
+unlink f base=19 => ok rev=20
+link a base=18 pin a@20 => err notfound
+link b base=21 live f => ok rev=22
+revise a base=17 t68 => err conflict
+restore a rev=5 base=18 => ok rev=19
+link a base=19 pin c@1 => ok rev=20
+resolve f => ok none
+get c@9 => ok text=t21
+restore a rev=7 base=20 => ok rev=21
+resolve f => ok none
+replay => ok
+restore e rev=2 base=25 => ok rev=26
+get d@10 => ok text=t40
+restore e rev=24 base=26 => ok rev=27
+get d@20 => err notfound
+impact a => ok impact=-
+revise d base=19 t69 => ok rev=20
+restore b rev=19 base=22 => ok rev=23
+link d base=20 pin b@7 => ok rev=21
+restore a rev=22 base=21 => err rejected
+get f@13 => ok text=t44
+revise a base=21 t70 => ok rev=22
+impact f => ok impact=-
+revise b base=23 t71 => ok rev=24
+unlink a base=22 => ok rev=23
+revise f base=20 t72 => ok rev=21
+resolve c => ok text=t67 rev=27
+revise d base=21 t73 => ok rev=22
+link a base=23 pin a@4 => ok rev=24
+get b => ok rev=24 text=t71
+link e base=27 pin c@1 => ok rev=28
+revise c base=22 t74 => ok rev=23
+replay => ok
+revise d base=22 t75 => ok rev=23
+link b base=24 pin b@11 => ok rev=25
+link b base=25 live a => ok rev=26
+link a base=24 pin a@2 => ok rev=25
+revise d base=23 t76 => ok rev=24
+restore c rev=21 base=23 => ok rev=24
+get f@18 => ok text=t65
+resolve c => ok text=t76 rev=24
+revise e base=28 t77 => ok rev=29
+revise c base=25 t78 => err conflict
+revise c base=24 t79 => ok rev=25
+link f base=21 pin f@24 => err notfound
+resolve b => ok text=t70 rev=25
+get d@24 => ok text=t76
+restore a rev=8 base=25 => ok rev=26
+unlink a base=26 => ok rev=27
+unlink e base=29 => ok rev=30
+revise f base=21 t80 => ok rev=22
+link a base=27 live c => ok rev=28
+revise e base=30 t81 => ok rev=31
+unlink f base=22 => ok rev=23
+replay => ok
+get a => ok rev=28 text=t30
+resolve a => ok text=t79 rev=25
+impact a => ok impact=b
+get b => ok rev=26 text=t71
+resolve b => ok text=t30 rev=28
+impact b => ok impact=-
+get c => ok rev=25 text=t79
+resolve c => ok text=t76 rev=24
+impact c => ok impact=a,b
+get d => ok rev=24 text=t76
+resolve d => ok text=t22 rev=7
+impact d => ok impact=a,b,c
+get e => ok rev=31 text=t81
+resolve e => ok none
+impact e => ok impact=-
+get f => ok rev=23 text=t80
+resolve f => ok none
+impact f => ok impact=-
