@@ -49,6 +49,10 @@ const WATCHER: u32 = 6000;
 const LATE: u32 = 7000;
 /// Bound only by `read_delegation`, which revokes it.
 const THREAD: u32 = 8000;
+/// Bound by `read_delegation` with the backup grant Documents holds.
+const THREAD_BACKUP: u32 = 8100;
+/// Bound by `read_delegation` as a governance channel.
+const THREAD_GOVERNED: u32 = 8200;
 const NAME: &str = "Meeting notes";
 const THESIS: &str = "Thesis";
 
@@ -1256,6 +1260,24 @@ fn read_delegation(t: &mut T, ctl: &Control) {
         rev == Ok(3) && ro.take_changes().contains(&(id, 3)),
         "read-only: receives change notices",
     );
+    // Documents holds the backup grant: the read-only child must not inherit it.
+    let mut docs = Client::from_handle(ctl.bind_backup(THREAD_BACKUP).unwrap());
+    let child = docs.delegate_read().map(Client::from_handle);
+    t.check(
+        matches!(
+            docs.call(&Request::Backup { offset: 0 }),
+            Ok(Reply::Backup { .. })
+        ) && child.is_ok_and(|mut c| {
+            denied(&c.call(&Request::Backup { offset: 0 }))
+                && denied(&restore(&mut c, SAVED, [0; 32]))
+        }),
+        "read-only: backup grant never handed on",
+    );
+    let mut governed = Client::from_handle(ctl.bind_governance(THREAD_GOVERNED, false).unwrap());
+    t.check(
+        refused(&governed.delegate_read()),
+        "governance channel cannot delegate read",
+    );
     ctl.revoke(THREAD).unwrap();
     let end = Instant::now() + Duration::from_secs(5);
     let mut gone = false;
@@ -1263,6 +1285,13 @@ fn read_delegation(t: &mut T, ctl: &Control) {
         gone = cut(&ro.call(&Request::List));
     }
     t.check(gone, "thread_target_revoked");
+    t.check(
+        matches!(
+            a.delegate_read(),
+            Err(Failure::Service(E::Denied)) | Err(Failure::Transport(_))
+        ),
+        "revoked principal cannot delegate read",
+    );
 }
 
 /// Waits (10 s at most) until the restarted service answers a new channel.
