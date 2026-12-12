@@ -37,8 +37,9 @@ pub struct Acl {
     pub accounts: BTreeMap<u32, Account>,
     /// `(object, principal) -> edit`.
     pub shares: BTreeMap<(u64, u32), bool>,
-    /// Consecutive failed logins since the last success, and the time of the last one.
-    pub failures: BTreeMap<u32, (u32, u64)>,
+    /// Consecutive failed logins (any name) since the last success, and the time of the
+    /// last one: one counter, so the delay says nothing about which names exist.
+    pub failures: (u32, u64),
     /// The highest principal any record carried or named.
     pub max_principal: u32,
 }
@@ -95,11 +96,9 @@ impl Acl {
             .is_some_and(|edit| !write || *edit)
     }
 
-    /// Nanoseconds `principal` must still wait before its next login is checked.
-    pub fn login_delay(&self, principal: u32, now: u64) -> u64 {
-        let Some(&(n, last)) = self.failures.get(&principal) else {
-            return 0;
-        };
+    /// Nanoseconds to wait before the next login is checked.
+    pub fn login_delay(&self, now: u64) -> u64 {
+        let (n, last) = self.failures;
         if n < FREE_FAILURES {
             return 0;
         }
@@ -318,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn login_delay_after_five_failures_and_reset_on_login() {
+    fn login_delay_after_five_failures_any_name_and_reset_on_login() {
         let (mut s, _, _, _) = two_persons();
         let at = |t, change| Record {
             stamp: Some(crate::store::Stamp {
@@ -331,22 +330,24 @@ mod tests {
             change,
         };
         let failed = |t| at(t, Change::LoginFailed { principal: LAURA });
-        for i in 0..4 {
+        for i in 0..3 {
             s.apply(failed(i)).unwrap();
         }
-        assert_eq!(s.acl.login_delay(LAURA, 10), 0);
+        s.apply(at(3, Change::LoginFailed { principal: 0 }))
+            .unwrap();
+        assert_eq!(s.acl.login_delay(10), 0);
         s.apply(failed(100)).unwrap();
-        assert_eq!(s.acl.login_delay(LAURA, 100), DELAY_NS);
-        assert_eq!(s.acl.login_delay(LAURA, 100 + DELAY_NS), 0);
+        assert_eq!(s.acl.login_delay(100), DELAY_NS);
+        assert_eq!(s.acl.login_delay(100 + DELAY_NS), 0);
         s.apply(failed(200)).unwrap();
-        assert_eq!(s.acl.login_delay(LAURA, 200), 2 * DELAY_NS);
+        assert_eq!(s.acl.login_delay(200), 2 * DELAY_NS);
         for i in 0..20 {
             s.apply(failed(300 + i)).unwrap();
         }
-        assert_eq!(s.acl.login_delay(LAURA, 319), MAX_DELAY_NS);
+        assert_eq!(s.acl.login_delay(319), MAX_DELAY_NS);
         s.apply(at(320, Change::Login { principal: LAURA }))
             .unwrap();
-        assert_eq!(s.acl.login_delay(LAURA, 320), 0);
+        assert_eq!(s.acl.login_delay(320), 0);
         let mut by_laura = at(321, Change::Login { principal: LAURA });
         by_laura.principal = LAURA;
         assert_eq!(
@@ -414,5 +415,28 @@ mod tests {
         }
         assert_eq!(t.acl, s.acl);
         assert!(!t.can(LAURA, decisioni, false));
+    }
+
+    #[test]
+    fn types_readable_by_all_missing_objects_by_none() {
+        let (mut s, _, _, _) = two_persons();
+        let ty = create(&mut s, ADMIN, "Person");
+        s.apply(rec(
+            ADMIN,
+            Change::DefineSchema {
+                id: ty,
+                base: 1,
+                schema: crate::schema::Schema::from([(
+                    "email".into(),
+                    crate::schema::Rule {
+                        kind: crate::schema::Kind::Text,
+                        required: false,
+                    },
+                )]),
+            },
+        ))
+        .unwrap();
+        assert!(s.can(LAURA, ty, false) && !s.can(LAURA, ty, true));
+        assert!(!s.can(ADMIN, 999, false) && !s.can(ADMIN, 999, true));
     }
 }

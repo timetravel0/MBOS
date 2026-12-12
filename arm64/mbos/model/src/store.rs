@@ -834,7 +834,11 @@ impl Store {
                 !matches!(change, Change::Unshare { .. }) || acl.shares.contains_key(&(*id, *to))
             }
             Change::Login { principal } => session(*principal) && acl.accounts[principal].enabled,
-            Change::Logout { principal } | Change::LoginFailed { principal } => session(*principal),
+            Change::Logout { principal } => session(*principal),
+            // 0: a name no account has (recorded so the delay survives restarts).
+            Change::LoginFailed { principal } => {
+                by == SYSTEM && (*principal == 0 || acl.accounts.contains_key(principal))
+            }
             _ => unreachable!("object changes are checked by check_change"),
         };
         if ok { Ok(()) } else { Err(Error::Malformed) }
@@ -847,9 +851,15 @@ impl Store {
 
     /// Whether `principal` may read (`write`: write) object `id` under the ACL; `false` for a
     /// missing object.
+    /// Types are read by everyone (a shared document's type must show); written by their
+    /// owner or an edit share like any object. Without accounts everything is allowed.
     pub fn can(&self, principal: u32, id: u64, write: bool) -> bool {
-        self.owner(id)
-            .is_some_and(|owner| self.acl.can(principal, id, owner, write))
+        if !self.acl.enforced() {
+            return true;
+        }
+        let Some(o) = self.get(id) else { return false };
+        let owner = o.revisions[0].principal;
+        (!write && o.latest().schema.is_some()) || self.acl.can(principal, id, owner, write)
     }
 
     fn cost(&self, change: &Change) -> Result<usize, Error> {
@@ -1196,14 +1206,13 @@ impl Store {
                 self.acl.shares.remove(&(id, to));
                 (id, self.get(id).map_or(0, Object::revision))
             }
-            Change::Login { principal } => {
-                self.acl.failures.remove(&principal);
+            Change::Login { .. } => {
+                self.acl.failures = (0, 0);
                 (0, 0)
             }
             Change::Logout { .. } => (0, 0),
-            Change::LoginFailed { principal } => {
-                let f = self.acl.failures.entry(principal).or_insert((0, 0));
-                *f = (f.0.saturating_add(1), time);
+            Change::LoginFailed { .. } => {
+                self.acl.failures = (self.acl.failures.0.saturating_add(1), time);
                 (0, 0)
             }
         })
