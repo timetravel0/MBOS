@@ -174,6 +174,9 @@ if os.path.exists(img):
 phase("persons")
 text = phase("persons-again")
 check("logged in" not in text, "persons-again: no login happened")
+# Mandatory governance (ADR-0028) between those persons, across a reboot.
+phase("governance")
+phase("governance-again")
 
 if failures:
     print(f"MBOS MODEL ACCEPTANCE FAIL ({len(failures)})")
