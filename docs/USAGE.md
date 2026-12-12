@@ -80,8 +80,11 @@ Render and verify now use a single SQLite read snapshot. The rendered manifest h
 
 ## ARM64 desktop (arm64-native)
 
-`bash arm64/run.sh` (stages the tree, builds and opens the desktop in a QEMU window; `--fresh`
-starts from an empty data disk, `arm64/run-disk.img`; other options go to `cargo xtask run`).
+`bash arm64/run.sh` stages the tree, builds and opens the desktop in a QEMU window at
+1920×1080 by default. Pass `--res WIDTHxHEIGHT` to choose another mode. `--fresh` starts
+from an empty data disk (`arm64/run-disk.img`); other options go to `cargo xtask run`.
+After moving the MBOS checkout, a regular launch repairs the existing staging worktree
+when its Git registration is available and keeps the data disk.
 By hand: `stage=$(bash arm64/stage.sh); cd "$stage"; cargo xtask run` (add `--tcg` without Apple
 Silicon; QEMU from Homebrew or MacPorts). Open **Documents** from the launcher: it starts
 on the built-in guide, which explains creating, editing, organizing (rename, collections,
@@ -163,6 +166,30 @@ create, import): Details then shows "Reason …" for that revision. The Editor d
 for a reason. If the clock went backwards, the change is kept and marked "Clock anomaly";
 revisions made before this version show "time not recorded". The time comes from the
 machine's clock and can be set by its administrator: it says when, not who vouches for it.
+
+### Try a complete Thread
+
+```sh
+bash arm64/run.sh --thread-demo
+```
+
+Open **Documents** from the desktop launcher. **Decisioni cucina** is selected on
+startup. Click **Thread** or press **Ctrl+G**. The centre of the graph is the
+selected document. On the left are its sources: **Planimetria cucina**, **Impresa
+Rossi** and **Preventivo cucina**. On the right, **Budget cucina** uses the decision
+directly and **Ordine lavori** uses it via the budget. **Verbale riunione** keeps
+revision 2 of the decision. Solid arrows are live links. Dotted arrows show the
+revision they pin. The quote is at revision 2, while the decision still points
+to revision 1. Click any box to see its current revision and last change.
+
+Back in Documents, **Details** shows the impact of changing **Decisioni cucina**.
+**Budget cucina** is affected directly and **Ordine lavori** is affected in two
+steps. **Verbale riunione** appears under **Pinned (not affected)**.
+
+The demo is offline and uses synthetic documents saved to
+`arm64/thread-demo-disk.img`. Changes persist across launches. Run
+`bash arm64/run.sh --thread-demo --fresh` to discard demo changes and reload the
+original example. On your usual disk, try Thread on the guide's **Collegamenti**.
 
 ### ARM64 channel backpressure
 

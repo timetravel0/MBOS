@@ -1,0 +1,11 @@
+Decisioni cucina
+
+Esempio fittizio di ristrutturazione. Apri Thread (Ctrl+G) da Documents.
+
+Questa decisione segue la planimetria e il contatto dell'impresa.
+Il preventivo approvato resta fissato alla revisione 1.
+Budget e Ordine lavori dipendono dalla decisione, direttamente o tramite
+il budget. Il Verbale riunione conserva la revisione 2 di questa decisione.
+@link planimetria 02-planimetria.txt live
+@link impresa 03-impresa.txt live
+@link preventivo 04-preventivo.txt pinned

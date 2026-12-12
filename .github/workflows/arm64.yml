@@ -122,6 +122,13 @@ jobs:
         run: |
           set -o pipefail
           cargo xtask e2e --release --tcg --no-net --timeout 600 2>&1 | tee target/mbos-evidence/e2e.log
+      - name: Kitchen thread at Full HD and after reboot
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          MBOS_STAGE="$STAGE" MBOS_GUIDE="$PWD/arm64/thread-demo" bash arm64/stage.sh
+          cd "$STAGE"
+          cargo xtask e2e --only mbos-thread --release --tcg --no-net --res 1920x1080 --timeout 600 2>&1 | tee target/mbos-evidence/thread-demo.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

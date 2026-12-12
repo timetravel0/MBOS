@@ -1,0 +1,4 @@
+Verbale riunione
+
+Il verbale conserva le decisioni discusse nella prima riunione.
+@link decisioni 01-decisioni.txt pinned

@@ -1,0 +1,5 @@
+Preventivo cucina
+
+Preventivo fittizio approvato: 4.500 EUR per materiali e montaggio.
+Il campo "stato" è stato aggiunto dopo l'approvazione.
+@field stato registrato

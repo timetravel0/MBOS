@@ -79,8 +79,8 @@ check("modeld: restored " in text and "init: /bin/modeld exited with 0, restarti
       "first boot: a restored backup restarts the service")
 check(text.count("init: started /bin/modeld") == 2, "first boot: init started the service twice")
 text = phase("second")
-want = 2 * guide + 1 + 22 + 81
-check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 1 guide links record, 5 revisions, 5 attribute changes, 5 large-document revisions, 4 semantic graph records, 3 governed records, H3 notification object: 1 create + 80 revisions)")
+want = 2 * guide + 1 + 22 + 5 + 81
+check(f"modeld: ready, {want} records" in text, f"second boot: {want} records replayed (guide, 1 guide links record, 5 revisions, 5 attribute changes, 5 large-document revisions, 4 semantic graph records, 3 governed records, 5 read-delegation records, H3 notification object: 1 create + 80 revisions)")
 check("guide documents" not in text, "second boot: the guide is not added again")
 check("clock anomaly" not in text, "second boot: no clock anomaly (the host clock moves forward)")
 

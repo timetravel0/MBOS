@@ -29,6 +29,8 @@
 //! search by field, the type evolved and one entity moved to it explicitly.
 //! Step 7: a binary file imported, pinned, imported again as a new revision, exported byte
 //! for byte.
+//! Thread (end of boot 1): Ctrl+G on the guide's "Collegamenti" opens the read-only Thread
+//! view (a live and a pinned link drawn); a click selects a box; the window is closed.
 //! Host: the journal on the image replays (the guest's own `mbos-model` code) to exactly
 //! those revisions and attributes, each by the desktop principal, after the guide.
 
@@ -494,6 +496,55 @@ fn first_boot(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), String>
             .any(|l| l.contains(&format!("saved object {ID} as revision 4"))),
         || "an extra revision was saved".into(),
     );
+    s.chord(&["alt", "f4"])?;
+    sleep(800);
+    thread(s, r, out, &ex)
+}
+
+/// Thread on the guide's "Collegamenti" (object 9): Ctrl+G in Documents opens it over a
+/// read-only channel; it draws the focus and its two sources (a live and a pinned link); a
+/// click on the focus selects it. The window is closed again so it covers nothing later.
+fn thread(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), String> {
+    focus(s, &ex.id)?;
+    let mark = s.position();
+    search(s, "Collegamenti")?;
+    wait_all(
+        s,
+        r,
+        mark,
+        &[
+            "objects: search \"Collegamenti\": 1 matches",
+            "objects: showing object 9 revision ",
+        ],
+    );
+    let mark = s.position();
+    s.chord(&["ctrl", "g"])?;
+    wait_all(
+        s,
+        r,
+        mark,
+        &[
+            "objects: opened the thread of object 9",
+            "thread: focus 9: 3 boxes, 2 links, cuts []",
+            "thread: drew 3 boxes in ",
+            "thread: window shown",
+        ],
+    );
+    let known = [ex.id.as_str()];
+    let w = new_window(s, "Thread: Collegamenti", &known)?;
+    // The focus is alone in the centre column: in the middle of the drawing.
+    let c = w.content;
+    click(s, c.x + c.w / 2, c.y + c.h / 2)?;
+    wait(s, r, "thread: selected 9");
+    evidence(s, r, "mbos-11a-thread", out)?;
+    s.chord(&["alt", "f4"])?;
+    for _ in 0..20 {
+        sleep(300);
+        if !windows(s).iter().any(|o| o.id == w.id) {
+            return Ok(());
+        }
+    }
+    r.check(false, || "the Thread window did not close".into());
     Ok(())
 }
 
@@ -1387,13 +1438,18 @@ fn types(s: &mut Session, r: &mut Report, out: &Path, ex: &Win) -> Result<(), St
 }
 
 /// The journal on the image, replayed by the model's own code.
-fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
-    let mut fs = vibe_fs::host::open_image(img, true)?;
+fn replay_journal(
+    fs: &mut vibe_fs::Fs<vibe_fs::host::FileDevice>,
+) -> Result<mbos_model::journal::Replay, String> {
     let bytes = fs
         .read_file("/.model/journal")
         .map_err(|e| format!("host read of the journal: {e:?}"))?;
-    let rp = mbos_model::journal::replay(&bytes)
-        .map_err(|c| format!("journal corrupt at {}", c.offset))?;
+    mbos_model::journal::replay(&bytes).map_err(|c| format!("journal corrupt at {}", c.offset))
+}
+
+fn check_journal(img: &Path, r: &mut Report) -> Result<(), String> {
+    let mut fs = vibe_fs::host::open_image(img, true)?;
+    let rp = replay_journal(&mut fs)?;
     // The guide, 4 revisions, 4 field changes (3 here, 1 on the guide's Primi passi),
     // rename, collection, two imports, Trash and back.
     // Step 6: three documents, the type and its revision, two emails, two bindings, the
@@ -1685,4 +1741,98 @@ pub fn run(rest: &[String], quiet: bool, out: &Path) -> Result<(Report, usize), 
     res?;
     check_journal(&img, &mut r)?;
     Ok((r, bad))
+}
+
+/// Open the seeded kitchen thread on a fresh disk, then reopen it after replay.
+pub fn run_thread_demo(
+    rest: &[String],
+    quiet: bool,
+    out: &Path,
+) -> Result<(Report, usize), String> {
+    let img = out.join("mbos-thread-demo.img");
+    let fs = vibe_fs::host::create_image(&img, 32 << 20)?;
+    fs.unmount().map_err(|e| e.to_string())?;
+    let mut r = Report::default();
+    let mut bad = 0;
+    for (phase, expected) in [
+        (
+            "thread-demo",
+            "modeld: first start: added 7 guide documents, 6 with links",
+        ),
+        ("thread-demo-reboot", "modeld: ready, 20 records"),
+    ] {
+        let mut s = boot(rest, quiet, &img)?;
+        let res = show_thread_demo(&mut s, &mut r, out, phase, expected);
+        if res.is_err() {
+            let _ = shot(&mut s, &format!("mbos-{phase}-failure"), out);
+        }
+        finish(s, out, phase, &mut bad);
+        res?;
+    }
+    use mbos_model::semantic::{Reference, Value};
+    let mut fs = vibe_fs::host::open_image(&img, true)?;
+    let rp = replay_journal(&mut fs)?;
+    let quote_pin = rp
+        .store
+        .get(1)
+        .and_then(|o| o.latest().properties.get("preventivo"));
+    r.check(
+        rp.torn == 0
+            && rp.records == 20
+            && rp.store.get(4).is_some_and(|o| o.revision() == 2)
+            && quote_pin == Some(&Value::Reference(Reference { id: 4, revision: 1 })),
+        || {
+            format!(
+                "demo journal: {} records, {} torn bytes, quote pin {quote_pin:?}",
+                rp.records, rp.torn
+            )
+        },
+    );
+    Ok((r, bad))
+}
+
+fn show_thread_demo(
+    s: &mut Session,
+    r: &mut Report,
+    out: &Path,
+    phase: &str,
+    expected: &str,
+) -> Result<(), String> {
+    s.rewind(0);
+    wait(s, r, expected);
+    let mark = s.position();
+    launch(s, "docu")?;
+    wait_all(
+        s,
+        r,
+        mark,
+        &[
+            "objects: showing object 1 revision 2 of 2",
+            "objects: impact object 1: 2 affected, 1 pinned not affected",
+            "objects: window shown",
+        ],
+    );
+    let ex = new_window(s, "Documents", &[])?;
+    let mark = s.position();
+    s.chord(&["ctrl", "g"])?;
+    wait_all(
+        s,
+        r,
+        mark,
+        &[
+            "objects: opened the thread of object 1",
+            "thread: focus 1: 7 boxes, 6 links, cuts []",
+            "thread: drew 7 boxes in ",
+            "thread: window shown",
+        ],
+    );
+    let w = new_window(s, "Thread: Decisioni cucina", &[&ex.id])?;
+    let c = w.content;
+    click(s, c.x + c.w / 2, c.y + c.h / 2)?;
+    wait(s, r, "thread: selected 1");
+    let image = evidence(s, r, &format!("mbos-{phase}"), out)?;
+    r.check((image.w, image.h) == (1920, 1080), || {
+        format!("{phase}: expected 1920×1080, got {}×{}", image.w, image.h)
+    });
+    Ok(())
 }

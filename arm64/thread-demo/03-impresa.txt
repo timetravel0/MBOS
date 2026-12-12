@@ -1,0 +1,4 @@
+Impresa Rossi
+
+Contatto fittizio dell'impresa incaricata del montaggio.
+@field email mario.rossi@example.invalid

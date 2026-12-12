@@ -43,10 +43,14 @@
 //! the revision current at that time (from the service's stamps, ADR-0022), its fields
 //! and its links as they resolved then; a time before the first dated change is refused.
 //!
+//! Thread (Ctrl+G) opens the Thread view of the selected document: what it links to and
+//! what links to it, drawn, over a read-only channel of this app's principal (ADR-0025).
+//!
 //! Keyboard: Ctrl+N new document name, Enter or Ctrl+O open in the Editor, Ctrl+R restore
 //! the revision shown, Ctrl+F search, Ctrl+L places, F2 rename, Ctrl+M collection, Ctrl+D
-//! Trash / Put Back, Ctrl+J reason for the next change, Ctrl+K field editor, Ctrl+T as of a date, Ctrl+I import, Ctrl+E export, Ctrl+B back up, Ctrl+Shift+B restore a
-//! backup (Tab and the arrows move through lists).
+//! Trash / Put Back, Ctrl+J reason for the next change, Ctrl+K field editor, Ctrl+T as of
+//! a date, Ctrl+G thread, Ctrl+I import, Ctrl+E export, Ctrl+B back up, Ctrl+Shift+B
+//! restore a backup (Tab and the arrows move through lists).
 
 #![no_std]
 #![no_main]
@@ -79,6 +83,7 @@ enum Msg {
     Pick(usize),
     Open(usize),
     OpenSelected,
+    Thread,
     NewName,
     Create,
     PickRev(usize),
@@ -416,6 +421,7 @@ struct Explorer {
     pending: Option<Pending>,
     status: WidgetId,
     open_btn: WidgetId,
+    thread_btn: WidgetId,
     restore_btn: WidgetId,
     search: WidgetId,
     places: WidgetId,
@@ -473,6 +479,7 @@ impl Explorer {
             is_type: false,
             status: WidgetId::NONE,
             open_btn: WidgetId::NONE,
+            thread_btn: WidgetId::NONE,
             restore_btn: WidgetId::NONE,
             search: WidgetId::NONE,
             places: WidgetId::NONE,
@@ -561,6 +568,11 @@ impl Explorer {
                                     .icon(Icon::Trash)
                                     .on_click(Msg::Trash)
                                     .bind(&mut e.trash_btn);
+                                b.button("Thread")
+                                    .icon(Icon::Network)
+                                    .on_click(Msg::Thread)
+                                    .tooltip("What this document links to and what links to it (Ctrl+G)")
+                                    .bind(&mut e.thread_btn);
                                 b.button("Open in Editor")
                                     .icon(Icon::Edit)
                                     .primary()
@@ -691,6 +703,7 @@ impl Explorer {
             Key::Char('j') if m.ctrl => Some(Msg::FocusReason),
             Key::Char('k') if m.ctrl => Some(Msg::FocusField),
             Key::Char('t') if m.ctrl => Some(Msg::FocusAsOf),
+            Key::Char('g') if m.ctrl => Some(Msg::Thread),
             Key::F(2) => Some(Msg::FocusRename),
             _ => None,
         });
@@ -1179,6 +1192,7 @@ impl Explorer {
         ui.set_text(self.collection, "");
         for w in [
             self.open_btn,
+            self.thread_btn,
             self.restore_btn,
             self.trash_btn,
             self.export_btn,
@@ -1256,6 +1270,7 @@ impl Explorer {
         self.show_rev(ui);
         for w in [
             self.open_btn,
+            self.thread_btn,
             self.trash_btn,
             self.export_btn,
             self.rename,
@@ -2273,6 +2288,33 @@ impl Explorer {
         }
     }
 
+    /// The Thread view of the selected document, over a read-only channel of this app's
+    /// principal (ADR-0025): it reads what Documents reads and writes nothing.
+    fn thread(&mut self, ui: &mut Ui<Msg>) {
+        let Some(id) = self.id else { return };
+        let h = match self.client.as_mut().map(|c| c.delegate_read()) {
+            Some(Ok(h)) => h,
+            Some(Err(f)) => return self.say(ui, &describe(f)),
+            None => return,
+        };
+        match Command::new("/bin/thread")
+            .arg("--object")
+            .arg(&format!("{id}"))
+            .handle(h)
+            .spawn()
+        {
+            Ok(p) => {
+                println!(
+                    "objects: opened the thread of object {} (pid {})",
+                    id,
+                    p.pid()
+                );
+                self.say(ui, "Opened the Thread view");
+            }
+            Err(e) => self.say(ui, &format!("Cannot start Thread ({e:?})")),
+        }
+    }
+
     fn ask_restore(&mut self, ui: &mut Ui<Msg>) {
         if self.id.is_none() || self.rev == self.latest {
             return;
@@ -2352,6 +2394,7 @@ impl App for Explorer {
                 self.open(ui);
             }
             Msg::OpenSelected => self.open(ui),
+            Msg::Thread => self.thread(ui),
             Msg::NewName => {}
             Msg::Create => self.create(ui),
             Msg::PickRev(i) => {

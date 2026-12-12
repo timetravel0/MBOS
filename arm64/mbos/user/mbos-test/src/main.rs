@@ -47,6 +47,8 @@ const QUOTA: u32 = 4000;
 const FLOOD: u32 = 5000;
 const WATCHER: u32 = 6000;
 const LATE: u32 = 7000;
+/// Bound only by `read_delegation`, which revokes it.
+const THREAD: u32 = 8000;
 const NAME: &str = "Meeting notes";
 const THESIS: &str = "Thesis";
 
@@ -67,6 +69,11 @@ impl T {
 
 fn denied(r: &Result<Reply, Failure>) -> bool {
     *r == Err(Failure::Service(E::Denied))
+}
+
+/// Refused by the service, whatever the request answers when served.
+fn refused<V>(r: &Result<V, Failure>) -> bool {
+    matches!(r, Err(Failure::Service(E::Denied)))
 }
 
 /// Refused, or the service closed the channel (a revoked principal's channels are dropped).
@@ -722,6 +729,7 @@ fn first(t: &mut T, ctl: &Control) {
     // Real graph across native client channels, persisted before backup/restart.
     semantic_graph(t, ctl);
     governance(t, ctl);
+    read_delegation(t, ctl);
     // Last: a restore stops the service, so every channel above closes.
     backups(t, ctl);
 }
@@ -1140,6 +1148,121 @@ fn semantic_graph(t: &mut T, ctl: &Control) {
         b.properties(dependent, 1) == Ok((1, Properties::new(), None)),
         "prior property snapshot unchanged",
     );
+}
+
+/// ADR-0025: `DelegateRead` hands out an unscoped channel on the caller's principal that
+/// reads what the caller reads and writes nothing; a scoped caller cannot widen itself.
+fn read_delegation(t: &mut T, ctl: &Control) {
+    use mbos_client::model::schema::{Kind, Rule, Schema};
+    use mbos_client::model::semantic::{Properties, Reference};
+    let mut a = Client::from_handle(ctl.bind(THREAD, true).unwrap());
+    let (Ok((id, 1)), Ok((ty, 1))) = (a.create("Thread focus", "one"), a.create("Thread type", ""))
+    else {
+        t.check(false, "read-only: objects created");
+        return;
+    };
+    let schema = Schema::from([(
+        "note".into(),
+        Rule {
+            kind: Kind::Text,
+            required: false,
+        },
+    )]);
+    if a.write(id, 1, "two") != Ok(2) || a.define_schema(ty, 1, schema.clone()) != Ok(2) {
+        t.check(false, "read-only: objects revised");
+        return;
+    }
+    let Ok(h) = a.delegate_read() else {
+        t.check(false, "read-only: channel delegated");
+        return;
+    };
+    let mut ro = Client::from_handle(h);
+    let typ = Reference {
+        id: ty,
+        revision: 2,
+    };
+    t.check(
+        denied(&ro.call(&Request::Create {
+            name: "no".into(),
+            text: "no".into(),
+        })) && denied(&ro.call(&Request::Write {
+            id,
+            base: 2,
+            text: "no".into(),
+        })) && denied(&set(&mut ro, id, Field::Name("no".into())))
+            && denied(&ro.call(&Request::Restore {
+                id,
+                base: 2,
+                rev: 1,
+            }))
+            && refused(&ro.write_properties(id, 2, Properties::new()))
+            && refused(&ro.define_schema(ty, 2, schema))
+            && refused(&ro.bind_schema(id, 2, typ, Properties::new()))
+            && denied(&append(&mut ro, 0, "no"))
+            && refused(&ro.note("import:no.txt", ""))
+            && denied(&ro.call(&Request::PutBytes {
+                id: 0,
+                base: 0,
+                name: "no.bin".into(),
+            }))
+            && denied(&ro.call(&Request::Backup { offset: 0 }))
+            && denied(&restore(&mut ro, SAVED, [0; 32]))
+            && refused(&ro.preview_text(id, 2, "no"))
+            && doc(&mut a, id, 0) == Some((2, "two".into())),
+        "read-only: every write refused",
+    );
+    let here = Reference { id, revision: 0 };
+    t.check(
+        entry(&mut ro, id).is_some()
+            && doc(&mut ro, id, 1) == Some((1, "one".into()))
+            && ro.trace(here, false).is_ok()
+            && ro.trace(Reference { id, revision: 1 }, true).is_ok()
+            && ro.impact(id).is_ok()
+            && ro.properties(id, 0).is_ok()
+            && history(&mut ro, id).len() == 2
+            && ro.as_of(id, 1 << 62).is_ok_and(|(rev, ..)| rev == 2),
+        "read-only: reads work",
+    );
+    let wider = ro.delegate().map(Client::from_handle);
+    let narrow = ro.delegate_object(id, false).map(Client::from_handle);
+    t.check(
+        refused(&ro.delegate_object(id, true))
+            && wider.is_ok_and(|mut c| {
+                denied(&c.call(&Request::Write {
+                    id,
+                    base: 2,
+                    text: "no".into(),
+                }))
+            })
+            && narrow.is_ok_and(|mut c| {
+                denied(&c.call(&Request::Write {
+                    id,
+                    base: 2,
+                    text: "no".into(),
+                }))
+            }),
+        "read-only: cannot regain write",
+    );
+    let mut scoped = Client::from_handle(a.delegate_object(id, true).unwrap());
+    t.check(
+        refused(&scoped.delegate_read()),
+        "scoped editor cannot widen",
+    );
+    drop(scoped);
+    let _ = ro.take_changes();
+    let rev = a.write(id, 2, "three");
+    let _ = ro.call(&Request::List);
+    t.check(
+        rev == Ok(3) && ro.take_changes().contains(&(id, 3)),
+        "read-only: receives change notices",
+    );
+    ctl.revoke(THREAD).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut gone = false;
+    while !gone && Instant::now() < end {
+        gone = cut(&ro.call(&Request::List));
+    }
+    t.check(gone, "thread_target_revoked");
 }
 
 /// Waits (10 s at most) until the restarted service answers a new channel.
