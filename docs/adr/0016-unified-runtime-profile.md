@@ -1,4 +1,6 @@
 # ADR-0016 — Unified secure runtime profile
+
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
 Status: integrated v0.4 candidate, untested in this increment.
 
 A separate secure QEMU boot profile starts one protected Store through the

@@ -6,9 +6,10 @@ Controls proposed: least privilege, explicit actor identity, deny-by-default mut
 
 Never treat imported text as executable instructions. Agents propose changes through the same API as other clients. Secrets are references to protected storage, not plaintext journal payloads. Retention and erasure policies must reconcile historical records with privacy; immutable logical history is not a promise of indefinite physical retention. MVP is local and not production-secure.
 
-Implemented: per-object authority on writes and replay (ADR-0004). Identities are declared via `MBOS_ACTOR`, not authenticated.
-Implemented: SHA-256 hash-chained journal with `verify` (ADR-0005). This detects edits, deletions and projection drift, but not a complete rewrite unless `head` is kept elsewhere. Records are not signed.
-Implemented: object IDs restricted to a safe character set (no path separators, no leading dot) because IDs become file names in rendered views (ADR-0006).
+Implemented on ARM64: the model service checks every request against the channel's bound
+principal, grant generation, object scope and write right; delegation only narrows
+(ADR-0021, ADR-0025). The journal is SHA-256 hash-chained and verified on replay (ADR-0005).
+Every record written since ADR-0022 carries time, principal, source and reason.
 
 ## Mandatory Secure-by-Design development gate
 Threat model for the secure runtime profile: [THREAT_MODEL](THREAT_MODEL.md).
@@ -24,15 +25,9 @@ See [ADR-0012](adr/0012-secure-model-native-os.md). Every change affecting a tru
 | Network | Default off; authenticated TLS, rate limits, secure sessions | cross-origin, unauthenticated LAN, credential leakage denied |
 | Supply chain | Locked dependencies, SBOM, signed release, vulnerability review | altered artifact rejected |
 
-Current prototype gaps: the development profile uses declared, unauthenticated actors (the secure profile authenticates Linux UIDs, ADR-0018); local token scopes are not object-level read isolation; root/host administrator and direct DB access are outside current enforcement; no verified boot, cryptographic principal signatures, authenticated external checkpoint, or production LAN. Keep experimental local status until remedied. No security bypass claims based only on passing unit tests.
-
-Reference monitor: dedicated local AF_UNIX broker, kernel UID credentials, protected storage, journaled grants and revocation on next request. See ADR-0013 for exact threat scope. Legacy semantic workspace remains experimental and separate; not yet complete mediation of MBOS resources.
-
-ADR-0014 adds conservative all-reference authorization for current document rendering and a fixed-worker service lifecycle. Restricted historical and graph queries remain denied. Root-owned binary and path ancestry checked; absolute request deadline bounds one slow client, but aggregate denial of service remains open. See [ADR-0014](adr/0014-model-native-service-runtime.md).
-
-ADR-0015: fixed x86-64 worker syscall allowlist, readiness before running status, separate scoped agent proposals, and portable generation-aware capability predicate. Offline signature verification is not secure boot. External agents remain outside worker sandbox; no root credentials or arbitrary execution exposed by MCP.
-
-ADR-0016 adds a separate network-off secure boot profile and manifest capability ceiling. Root-only semantic API is not a multiuser solution. RLIMIT and seccomp apply to fixed workers; external agents/clients are not sandboxed by these controls. Do not expose legacy Workspace or ModelFS against the protected database.
-
-ADR-0017: app-call is a bounded fixed computation under existing worker seccomp; local GUI uses authenticated OS UID and is not itself sandboxed. Document proposals recheck dependencies and current app ceiling at approval. File projection is broker-mediated, not a FUSE mount. No LAN exposure or production isolation claim.
-Implemented: one identity model (ADR-0018). The journal actor is the authenticated principal (`uid:N` or `runtime-admin`). Delegated writes require an administrator policy grant and are re-checked on replay. Only the secure profile authenticates; the development profile uses declared identities.
+Current gaps (ARM64): authorization is principal-wide, with no durable per-object read ACL
+(P0); governance (preview and independent approval) is not mandatory on every commit (P0);
+journal records are not signed and a complete rewrite is detectable only against an
+independently kept head; the H3 IPC isolation changes await independent review. Status and
+evidence: [ROADMAP](ROADMAP.md). The Linux reference monitor and its controls (ADR-0013 to
+ADR-0019) were removed with that profile (ADR-0026).

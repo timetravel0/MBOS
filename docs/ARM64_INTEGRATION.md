@@ -1,8 +1,8 @@
 # ARM64 integration decision
 
 The upstream source is pinned to 95012b38d239eb24bb902412b7308bf8873d0edc. The experiment runs on QEMU virt,
-not physical ARM hardware. Preserve MBOS master and native-kernel until the
-new foundation demonstrates semantic/security parity; no merge by default.
+not physical ARM hardware. ARM64 is MBOS's only platform (ADR-0026); the Linux profile and
+the native kernel were removed (tag `linux-final`).
 
 ## Reuse decisions
 
@@ -46,6 +46,6 @@ First slice (create/open/edit/save/history/restore, second app, stale and
 unauthorized rejection, reboot): `cargo xtask e2e --only mbos` in the MBOS tree.
 Search, live/pinned references and export are not implemented yet.
 
-A4: repeat existing MBOS ASC acceptance on ARM64, including hostile client
-and recovery scenarios. Only after parity review choose the primary native
-platform. No business-domain apps, no arbitrary footprint gate.
+A4: repeat the MBOS ASC acceptance on ARM64, including hostile client and
+recovery scenarios. ARM64 was chosen as the only platform without a parity
+review (ADR-0026). No business-domain apps, no arbitrary footprint gate.

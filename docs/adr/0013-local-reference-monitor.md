@@ -1,4 +1,6 @@
 # ADR-0013 — First enforced Linux runtime
+
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
 Status: implemented candidate, CI pending.
 
 Separate fresh protected workspace; root broker owns storage (0700 directory,

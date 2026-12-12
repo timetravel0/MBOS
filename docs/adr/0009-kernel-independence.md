@@ -1,4 +1,6 @@
 # ADR-0009 — Kernel independence as a long-term goal
+
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
 Status: accepted direction, implementation staged.
 
 MBOS is an operating environment today on Linux, not an independent kernel. A custom kernel is not required to prove the value of ASOT/MBSE. It is required only if independence from Linux is a project objective, and introduces substantial driver, memory, scheduler, networking and security obligations.

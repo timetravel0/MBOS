@@ -26,9 +26,8 @@ history, stored in one **append-only journal**: the authoritative source of trut
 - **Every change is traceable.** Who changed what, when, and with what authority. The journal is
   hash-chained, so tampering is detectable, and any past state can be rebuilt.
 - **Impact before change.** Ask "what depends on this?" and get a preview before committing.
-- **The model governs the running system, not just documents.** Services, their configuration and
-  their permissions are model objects too. A local broker enforces the policy on real Linux
-  processes and records what was *desired* separately from what was *observed*.
+- **Applications share objects, not copies.** Documents, the Editor and Thread open the same
+  object through one model service that checks every request.
 - **AI is a proposer, not an authority.** Agents can read what they are granted and propose
   changes; a person approves them.
 
@@ -41,30 +40,31 @@ budget = 60 000  ──► report   "Budget 60 000"   updated automatically
 impact(budget)   =   [report]
 ```
 
-## Try it in two minutes
+## Try it
 
-Requires [Rust](https://rustup.rs). On macOS or Linux:
+MBOS runs as an ARM64 desktop on a pinned [vibeOS](docs/ARM64_INTEGRATION.md) in QEMU. On macOS
+(Apple Silicon or Intel, QEMU from Homebrew or MacPorts) or Linux, with
+[Rust](https://rustup.rs):
 
 ```sh
-git clone https://github.com/timetravel0/MBOS.git && cd MBOS
-cargo run -- /tmp/mbos-demo.db serve 127.0.0.1:8080
+git clone --recurse-submodules https://github.com/timetravel0/MBOS.git && cd MBOS
+bash arm64/run.sh --thread-demo
 ```
 
-Open http://127.0.0.1:8080 and paste the token printed after `MBOS WEB READY`. With **+ Data** create
-`budget`, then with **+ Document** a document that references it; change the budget and watch the
-document follow. Explore history, baselines and impact.
-
-This is the local development workspace: single user, no security boundary. The secure profile
-(a bootable Linux VM with the policy broker) and every other feature are covered step by step,
-with expected outputs, in the **[usage and test manual](docs/USAGE.md)**.
+Open **Documents** from the launcher: a synthetic kitchen-renovation thread is loaded. Press
+**Ctrl+G** to see what the selected document rests on and what depends on it. Every feature is
+covered step by step, with expected results, in the **[usage and test manual](docs/USAGE.md)**.
 
 ## What MBOS is not (yet)
 
 - Not production software and not a security product: a research prototype.
-- Not its own kernel: it runs on Linux today. An independent kernel is a later research track.
+- Not its own kernel: it runs on a pinned upstream ARM64 kernel and runtime (vibeOS).
 - Not a claim that its individual mechanisms are new. The hypothesis is that integrating them
-  into one operating environment gives measurable benefits, and the project plans to test this
-  against a properly configured Linux setup (systemd, permissions, scripts).
+  into one operating environment gives measurable benefits.
+
+An earlier Linux profile (host CLI, boot appliance, web gateway) and an x86-64 kernel
+experiment were removed ([ADR-0026](docs/adr/0026-arm64-only.md)); they remain at git tag
+`linux-final`.
 
 ## Project status
 
@@ -78,8 +78,7 @@ is stated, with CI evidence for each claim.
 | Principles | [Manifesto](docs/MANIFESTO.md) |
 | How it is built | [Architecture](docs/ARCHITECTURE.md), [Metamodel](docs/METAMODEL.md), [decisions (ADRs)](docs/adr/) |
 | How it is secured | [Security](docs/SECURITY.md), [Threat model](docs/THREAT_MODEL.md) |
-| How it is judged | [ASOT Challenge Suite](docs/ASOT_CHALLENGE_SUITE.md), [comparison with systemd](docs/COMPARISON.md), [Requirements](docs/REQUIREMENTS.md), [Use cases](docs/USE_CASES.md) |
-| AI integration | [AI integration](docs/AI_INTEGRATION.md) |
+| How it is judged | [ASOT Challenge Suite](docs/ASOT_CHALLENGE_SUITE.md), [Requirements](docs/REQUIREMENTS.md), [Use cases](docs/USE_CASES.md) |
 | Related work | [Prior art](docs/PRIOR_ART.md) |
 | Every command | [Usage and test manual](docs/USAGE.md) |
 | Contributing | [CONTRIBUTING](CONTRIBUTING.md), [CHANGELOG](CHANGELOG.md) |

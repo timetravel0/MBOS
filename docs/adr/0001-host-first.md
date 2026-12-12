@@ -1,5 +1,7 @@
 # ADR-0001 — Host-first development
 
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
+
 Status: proposed architecture baseline.
 
 Decision: implement the model engine as a portable Rust library and host CLI before independent kernel integration. Separate persistence and platform adapters from model semantics. Use QEMU for future boot experiments.

@@ -1,4 +1,6 @@
 # ADR-0015 — Governed proposals and fixed-worker isolation
+
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
 Status: implemented candidate; no manual intermediate tests.
 
 The broker mediates current typed reads conservatively (schema and every

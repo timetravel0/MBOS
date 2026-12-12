@@ -1,5 +1,7 @@
 # ADR-0010 — AI-assisted semantic import and ontology governance
 
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
+
 Status: proposed; implementation and verification pending.
 
 External documents are evidence. AI reads the existing ontology and model through

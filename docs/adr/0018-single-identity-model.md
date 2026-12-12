@@ -1,5 +1,7 @@
 # ADR-0018 — One identity model: the journal actor is the principal
 
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
+
 Status: implemented (branch `asot-core`).
 
 Context: the runtime broker (ADR-0013) wrote every change as `runtime-admin` and put the real author in the payload as `_runtime_uid`. Every runtime object therefore had the same authority, so the per-object authority of ADR-0004 protected nothing. Provenance sat in user data instead of the journal `actor` field, and replay could not check who was allowed to write.

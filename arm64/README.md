@@ -38,7 +38,7 @@ launcher grant, Editor object mode, xtask phase) and MBOS's own sources from
 
 | Path | Role |
 |---|---|
-| `mbos/model` | `mbos-model`, portable `no_std` engine: identities, immutable revisions, restore, authorization (`src/capability.rs`, shared with the Linux broker), journal framing and recovery, wire protocol. Host-tested; linked unchanged into the guest. |
+| `mbos/model` | `mbos-model`, portable `no_std` engine: identities, immutable revisions, restore, authorization (`src/capability.rs`), journal framing and recovery, wire protocol. Host-tested; linked unchanged into the guest. |
 | `mbos/client` | `mbos-client`: the launcher control channel (bind/revoke principals) and the app client (requests, delegation, change notices). |
 | `mbos/user/modeld` | `/bin/modeld`, the single authoritative service; the only holder of `MODEL_STORE`. |
 | `mbos/user/objects` | `/bin/objects`, "Documents" in the launcher: list, create, history, restore, open in the Editor. |

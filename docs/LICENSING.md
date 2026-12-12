@@ -2,7 +2,9 @@
 
 MBOS is licensed under the [Apache License 2.0](../LICENSE), approved by the owner on 2026-12-04.
 
-Direct dependencies and their licenses, all compatible with Apache-2.0: `rusqlite` (MIT), the
-bundled SQLite (public domain), `serde_json` (MIT or Apache-2.0), `sha2` (MIT or Apache-2.0).
-The boot image is built from the build host's Linux kernel (GPL-2.0) and BusyBox (GPL-2.0); they
-are separate programs, not linked into MBOS, and are not distributed in this repository.
+The ARM64 system is built on [vibeOS](../arm64/vibeos) (MIT License, pinned as a git submodule;
+its license notice is kept intact in `arm64/vibeos/LICENSE`). MBOS's own code links only vibeOS
+crates (for example `vibe-crypto`, `vibe-rt`); MIT is compatible with Apache-2.0.
+
+Dependencies of the removed Linux profile (ADR-0026) are listed in this file at tag
+`linux-final`.

@@ -1,4 +1,6 @@
 # ADR-0014 — Protected projections and first model-native service lifecycle
+
+Superseded by [ADR-0026](0026-arm64-only.md) (2026-12-12): the profile this decision applies to was removed; the code is at tag `linux-final`.
 Status: implemented candidate; new CI evidence pending.
 
 Extend the dedicated Linux reference monitor, not legacy HTTP/ModelFS.

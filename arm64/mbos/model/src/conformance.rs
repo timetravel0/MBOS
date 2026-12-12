@@ -1,8 +1,7 @@
-//! ARM64 runner for the shared host <-> ARM64 conformance vectors.
-//! The same file is executed against the host `Store` by
-//! `tests/conformance.rs` at the repository root; see
-//! `conformance/README.md` in this crate for the DSL and the documented
-//! divergences encoded as per-side expectations. This module is
+//! ARM64 runner for the model conformance vectors (written against the
+//! removed host `Store` too, ADR-0026); see `conformance/README.md` in
+//! this crate for the DSL and the per-side expectations, of which only
+//! `arm64:` is read. This module is
 //! `cfg(test)` only, so the staged-workspace job
 //! (`cargo test -p mbos-model --lib`) executes it.
 
