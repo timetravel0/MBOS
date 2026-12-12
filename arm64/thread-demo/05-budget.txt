@@ -1,0 +1,4 @@
+Budget cucina
+
+Il budget segue le decisioni correnti sulla ristrutturazione.
+@link decisioni 01-decisioni.txt live

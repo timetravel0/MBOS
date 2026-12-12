@@ -193,7 +193,9 @@ pub struct Layout {
     pub hidden_right: bool,
 }
 
-const GAP: i32 = 16;
+// Leave room for short field labels and pinned revision markers between boxes.
+const GAP: i32 = 76;
+const MIN_GAP: i32 = 16;
 
 /// Place columns 0, ±1.. centred in `width` x `height`. The box width shrinks from `box_w`
 /// toward `min_box_w`; if that is still not enough, outer column pairs are dropped and
@@ -211,9 +213,11 @@ pub fn layout(
     let widest = t.nodes.iter().map(|n| n.column.unsigned_abs() as i32).max().unwrap_or(0);
     let mut k = widest;
     let mut bw;
+    let mut gap;
     loop {
         let n = 2 * k + 1;
-        let fit = (width - (n - 1) * GAP) / n;
+        gap = ((width - n * min_box_w) / (n - 1).max(1)).clamp(MIN_GAP, GAP);
+        let fit = (width - (n - 1) * gap) / n;
         bw = box_w.min(fit);
         if bw >= min_box_w || k == 0 {
             break;
@@ -221,7 +225,7 @@ pub fn layout(
         k -= 1;
     }
     let n = 2 * k + 1;
-    let total = n * bw + (n - 1) * GAP;
+    let total = n * bw + (n - 1) * gap;
     let x0 = ((width - total) / 2).max(0);
     let mut boxes = Vec::new();
     for c in -k..=k {
@@ -233,7 +237,7 @@ pub fn layout(
             .collect();
         col.sort();
         let slot = (height / (col.len().max(1) as i32)).max(box_h);
-        let x = x0 + (c + k) * (bw + GAP);
+        let x = x0 + (c + k) * (bw + gap);
         for (i, (_, id)) in col.iter().enumerate() {
             let y = i as i32 * slot + (slot - box_h) / 2;
             boxes.push(Placed { id: *id, rect: Rect { x, y, w: bw, h: box_h } });
@@ -406,9 +410,10 @@ mod tests {
     #[test]
     fn narrow_window_hides_outer_columns() {
         let t = run(&[l(1, 2), l(2, 3), l(3, 4), l(5, 1), l(6, 5), l(7, 6)], 1);
-        // 5 columns at min width 60 with gaps 16: 5*60 + 4*16 = 364; 7 would need 532.
+        // The gaps shrink to keep five columns visible at 400 px.
         let lay = layout(&t, &nm, 400, 300, 120, 60, 30);
         assert!(lay.hidden_left && lay.hidden_right);
+        assert_eq!(lay.boxes.len(), 5);
         assert!(lay.boxes.iter().all(|p| p.id != 4 && p.id != 7));
         assert!(lay.boxes.iter().all(|p| p.rect.x >= 0 && p.rect.x + p.rect.w <= 400));
         for (i, a) in lay.boxes.iter().enumerate() {

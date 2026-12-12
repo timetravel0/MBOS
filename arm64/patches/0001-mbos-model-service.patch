@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 6cc3c71..fe0395a 100644
+index 6cc3c71..a9eb1f5 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -43,6 +43,7 @@ dependencies = [
@@ -75,7 +75,25 @@ index 6cc3c71..fe0395a 100644
  [[package]]
  name = "patch"
  version = "0.1.0"
-@@ -517,6 +562,7 @@ dependencies = [
+@@ -296,6 +341,17 @@ dependencies = [
+  "vibe-tls",
+ ]
+
++[[package]]
++name = "thread"
++version = "0.1.0"
++dependencies = [
++ "mbos-client",
++ "vibe-app",
++ "vibe-gfx",
++ "vibe-rt",
++ "vibe-ui",
++]
++
+ [[package]]
+ name = "tr"
+ version = "0.1.0"
+@@ -517,6 +573,7 @@ dependencies = [
  name = "xtask"
  version = "0.1.0"
  dependencies = [
@@ -1296,23 +1314,24 @@ index 182aee2..14ec538 100644
  //!     Skipped with `--no-net` or without an `ssh` client.
  //!
 -//! `--only kernel|user|desktop|terminal|apps|files|editor|settings|display|net|ssh` runs one phase. PNG
-+//! `--only kernel|user|desktop|terminal|apps|files|editor|settings|display|net|ssh|mbos` runs one phase. PNG
++//! `--only kernel|user|desktop|terminal|apps|files|editor|settings|display|net|ssh|mbos|mbos-thread` runs one phase. PNG
  //! copies of the screenshots go to `target/e2e/`, serial logs to
  //! `target/e2e/serial-<phase>.log`.
  
-@@ -336,9 +336,10 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
+@@ -336,9 +336,11 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
          && o != "display"
          && o != "netui"
          && o != "ssh"
 +        && o != "mbos"
++        && o != "mbos-thread"
      {
          return Err(format!(
 -            "--only takes kernel, user, desktop, terminal, apps, files, editor, settings, display, net, netui, agent or ssh, not '{o}'"
-+            "--only takes kernel, user, desktop, terminal, apps, files, editor, settings, display, net, netui, agent, ssh or mbos, not '{o}'"
++            "--only takes kernel, user, desktop, terminal, apps, files, editor, settings, display, net, netui, agent, ssh, mbos or mbos-thread, not '{o}'"
          ));
      }
      let out: PathBuf = crate::root().join("target").join("e2e");
-@@ -498,6 +499,18 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
+@@ -498,6 +500,29 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
              bad += b;
          }
      }
@@ -1321,6 +1340,17 @@ index 182aee2..14ec538 100644
 +        let (r, b) = crate::e2e_mbos::run(&rest, quiet, &out)?;
 +        eprintln!(
 +            "xtask: e2e mbos: {} checks, {} failed, {b} warning/error log lines",
++            r.checks,
++            r.failures.len()
++        );
++        checks += r.checks;
++        failures += r.failures.len();
++        bad += b;
++    }
++    if only.as_deref() == Some("mbos-thread") {
++        let (r, b) = crate::e2e_mbos::run_thread_demo(&rest, quiet, &out)?;
++        eprintln!(
++            "xtask: e2e mbos-thread: {} checks, {} failed, {b} warning/error log lines",
 +            r.checks,
 +            r.failures.len()
 +        );
