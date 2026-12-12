@@ -24,9 +24,10 @@ and nothing more.
    the caller could, through the same `may(Read)` check, and receives the same change
    notices.
 3. **What is refused**: on the new channel every write, type definition or binding,
-   import (`Append`, `AppendBytes`, `Note`, `PutBytes`), restore, preview, backup and
-   backup restore is refused by `may()` / `writer()` (`Operation::Write` needs
-   `who.write`; `Propose` is never granted). Delegation from it cannot restore write:
+   import (`Append`, `AppendBytes`, `Note`, `PutBytes`), restore and preview is refused by
+   `may()` / `writer()` (`Operation::Write` needs `who.write`; `Propose` is never granted).
+   Backup and backup restore are refused by `who.backup`, which `delegate` clears for every
+   delegated channel, including one whose parent holds the backup grant. Delegation from it cannot restore write:
    `Delegate` keeps `write = false`, `DelegateObject { write: true }` is refused.
    `DelegateRead` itself is refused, like `Delegate`, when the grant is not live
    (revoked or a new generation), the service has failed, or the caller is a governance
@@ -41,8 +42,9 @@ and nothing more.
 ## Consequences
 
 - Documents can start a viewer that cannot change the store even if it misbehaves.
-- The channel counts against the principal's channel quota; revocation closes it with the
-  principal's other channels (`thread_target_revoked`).
+- The channel counts against the principal's channel quota. Revocation refuses its
+  requests, like the principal's other channels (`thread_target_revoked`), but its slot
+  stays held until the client closes it, so queued replies stay charged to modeld.
 - Residual, unchanged and restated: authorization is principal-wide, so what Thread can
   read equals what Documents can read, which until the durable ACL (P0) is everything.
   No per-object read restriction exists for a broad channel to filter.

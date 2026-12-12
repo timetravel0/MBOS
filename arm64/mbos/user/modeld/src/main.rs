@@ -98,7 +98,8 @@ struct Who {
     write: bool,
     /// May take a backup of the whole journal and (with `write`) restore one.
     backup: bool,
-    /// None only for launcher-bound or unrestricted legacy delegated channels.
+    /// None for launcher-bound channels, unrestricted legacy delegated channels and read-only
+    /// delegated channels (`DelegateRead`).
     object: Option<u64>,
     // 0 normal, 1 propose-only, 2 approve-only; never delegated.
     governance: u8,
@@ -1374,7 +1375,7 @@ fn room(conns: &[Conn], principal: u32) -> Result<(), Error> {
 
 /// What a delegated channel may reach, relative to its parent.
 enum Scope {
-    /// The parent's exact scope and rights (`Delegate`).
+    /// The parent's exact scope and rights, except the backup grant (`Delegate`).
     Same,
     /// One object, read or read and write, never more than the parent (`DelegateObject`).
     Object(u64, bool),
