@@ -16,6 +16,7 @@ pub mod codec;
 #[cfg(test)]
 mod conformance;
 pub mod graph;
+pub mod governance;
 pub mod guide;
 pub mod journal;
 pub mod password;
