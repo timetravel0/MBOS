@@ -1,5 +1,10 @@
 # Changelog
 
+## ARM64 only (ADR-0026, 2026-12-12)
+- Removed the Linux profile (`src/`, `tests/`, `boot/`, `workspace/`, `tools/`, `examples/`) and the native x86-64 kernel (`native/`); their last state is tag `linux-final`. Links below to removed files resolve at that tag.
+- `arm64/mbos/model/src/capability.rs` is a real file instead of a symlink into the host core.
+- CI: docs and ARM64 rustfmt gates plus the ARM64 workflow.
+
 Work on branch `asot-core`, following the review of v0.1 (journal, refs, authority, integrity, projection). Each step is one commit with its tests and documentation.
 
 ## Step 1 — Journal as single source of truth, first-class references
@@ -185,7 +190,7 @@ Work on branch `asot-core`, following the review of v0.1 (journal, refs, authori
 - `tools/hostile_process.py`: a non-root program trying every bypass in the threat model's plan; run by `runtime_acceptance.py` without grants and with one read grant (`MBOS HOSTILE PROCESS PASS (101 attempts denied)`). Threat model: T-03, T-04, T-05, T-07, T-22 now Mitigated; T-06 Partial (network not mediated).
 
 ## v0.4 criterion 6: minimal comparison with systemd
-- `tools/compare_systemd.py` builds ASC-08 with systemd units, a root-only drop-in and a text runbook, using the same 1 MiB failure; `runtime_acceptance.py` prints the MBOS metrics with the same keys. Method: [docs/COMPARISON.md](docs/COMPARISON.md); results in the ROADMAP.
+- `tools/compare_systemd.py` builds ASC-08 with systemd units, a root-only drop-in and a text runbook, using the same 1 MiB failure; `runtime_acceptance.py` prints the MBOS metrics with the same keys. Method: docs/COMPARISON.md (`docs/COMPARISON.md` at `linux-final`); results in the ROADMAP.
 - Fix found by the comparison: the observed record changed only with the state, so failed retries left no trace. Records now carry start attempts, and every attempt, including explicit retries, is journaled. The first restart metric had also been read after recovery.
 
 ## v0.4 criterion 1: libc and capability handles

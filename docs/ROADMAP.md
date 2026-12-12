@@ -13,14 +13,11 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started** · **Retired** (removed with its profile, evidence kept as history).
 
-Last updated at commit `711437b` on `master`.
-The v0.4.x evidence below is from [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
-and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green;
-ARM64 and native evidence is recorded in their sections below. The ARM64 desktop/model track
-and the native kernel experiment now live on `master`; their workflows must therefore run on
-`master` pushes and pull requests touching their paths (trigger change in the same PR as this
-roadmap refresh), so status claims for those tracks need evidence from `master` runs, not only
-from the old feature branches.
+Last updated on branch `arm64-only` (ADR-0026). The retired v0.4.x evidence is from
+[verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
+and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green.
+ARM64 evidence is recorded in its entries below; status claims for it need evidence from
+`master` runs of the ARM64 workflow.
 
 Owner decision (2026-12-12, [ADR-0026](adr/0026-arm64-only.md)): MBOS is ARM64 only. The Linux
 profile and the native x86-64 kernel were removed; their last state is git tag `linux-final`.

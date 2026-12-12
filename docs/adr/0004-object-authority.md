@@ -1,6 +1,8 @@
 # ADR-0004 — Per-object authority
 
-Status: implemented (branch `asot-core`, step 2).
+Status: implemented (branch `asot-core`, step 2) on the removed Linux profile only (ADR-0026).
+On ARM64 the model store leaves authority to `modeld`, whose authorization is principal-wide;
+the durable per-object ACL is open (P0).
 
 Context: Manifesto principle 2 ("every authoritative claim has a declared authority and scope") is what turns a source of truth into an *authoritative* source of truth. v0.1 recorded a fixed actor `"local"` and let anyone change anything.
 

@@ -4,12 +4,10 @@ on:
     branches: [master, arm64-native]
     paths:
       - 'arm64/**'
-      - 'src/capability.rs'
       - '.github/workflows/arm64.yml'
   pull_request:
     paths:
       - 'arm64/**'
-      - 'src/capability.rs'
       - '.github/workflows/arm64.yml'
   workflow_dispatch:
 permissions:

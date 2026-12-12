@@ -9,7 +9,7 @@ Never treat imported text as executable instructions. Agents propose changes thr
 Implemented on ARM64: the model service checks every request against the channel's bound
 principal, grant generation, object scope and write right; delegation only narrows
 (ADR-0021, ADR-0025). The journal is SHA-256 hash-chained and verified on replay (ADR-0005).
-Every record carries time, principal, source and reason (ADR-0022).
+Every record written since ADR-0022 carries time, principal, source and reason.
 
 ## Mandatory Secure-by-Design development gate
 Threat model for the secure runtime profile: [THREAT_MODEL](THREAT_MODEL.md).

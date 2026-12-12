@@ -9,8 +9,11 @@ Update this file in the same change whenever a trust boundary, adversary capabil
 changes.
 
 Scope: the ARM64 desktop on pinned vibeOS: kernel, launcher, `modeld`, its journal under
-`/data/.model`, and applications talking to `modeld` over channels. The kernel, the launcher's
-grant table (`apps.conf`) and the person at the console are trusted. The threat model of the
+`/data/.model`, and applications talking to `modeld` over channels. Trusted: the kernel, the
+launcher's grant table (`apps.conf`), the person at the console, and everything outside the
+guest: the host, QEMU, the hardware, the build host and its toolchain. Anyone with the host
+can read and change the disk image (the acceptance tests themselves write `/.model/journal`
+through `cargo xtask disk put`). The threat model of the
 removed Linux profile (ADR-0026) is in this file at tag `linux-final`.
 
 ## Trust boundaries, controls and tests
@@ -31,7 +34,13 @@ Open on ARM64 (ADR-0021): reply-budget exhaustion by a granted app, no per-princ
 modeld restarts, planted journal from an unpatched kernel, backups as plain unencrypted
 and unsigned files (a restore trusts the backup's records, principals included, once the user
 confirms; the restore path is opened with modeld's own file access, so its answers reveal
-whether a file exists), no encryption at rest.
+whether a file exists), no encryption at rest. Also open, carried over from the removed Linux
+threat model because they hold equally for the ARM64 disk and image: a full rewrite of the
+journal with recomputed digests is undetected without a head kept elsewhere, and records are
+not signed (was T-17); rolling the disk back to an older valid copy silently loses
+acknowledged history (T-18, R-024); no secure boot, signed image or anti-rollback (T-20,
+R-024, R-027); no SBOM, dependency review or signed release, the pinned upstream and
+toolchain are trusted (T-21, R-027).
 
 ARM64 object channel attenuation: the trusted service stores the scope per connection, not in client requests. A delegated object channel cannot widen its scope or write right, including legacy redelegation; backup authority is stripped. List/search, notifications and graph endpoints use the same scope check. Trusted launcher bindings remain principal-wide, and revocation remains principal-wide. No persistent ACL or per-object revocation claim. Preview head and timing are possible global-state side channels; do not expose global preview digests to restricted clients.
 
