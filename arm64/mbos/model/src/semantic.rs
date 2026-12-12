@@ -1,7 +1,11 @@
 //! Typed properties and direct references, stored in immutable document revisions.
 //! No I/O or independent store. Dynamic schemas are a later layer.
+use crate::{
+    Error,
+    codec::{Reader, Writer},
+    store::Store,
+};
 use alloc::{collections::BTreeMap, string::String};
-use crate::{Error, codec::{Reader, Writer}, store::Store};
 
 pub const MAX_PROPERTIES: usize = 32;
 pub const MAX_KEY: usize = 64;
@@ -25,16 +29,23 @@ pub enum Value {
 pub type Properties = BTreeMap<String, Value>;
 
 pub fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= MAX_KEY &&
-        key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    !key.is_empty()
+        && key.len() <= MAX_KEY
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Read/write and visibility policy belong to the caller; this checks structural
 /// validity identically on commit and replay.
 pub fn validate(store: &Store, properties: &Properties) -> Result<(), Error> {
-    if properties.len() > MAX_PROPERTIES { return Err(Error::Malformed); }
+    if properties.len() > MAX_PROPERTIES {
+        return Err(Error::Malformed);
+    }
     for (key, value) in properties {
-        if !valid_key(key) { return Err(Error::Malformed); }
+        if !valid_key(key) {
+            return Err(Error::Malformed);
+        }
         match value {
             Value::Text(s) if s.len() > MAX_VALUE => return Err(Error::Malformed),
             Value::Reference(r) => {
@@ -47,9 +58,16 @@ pub fn validate(store: &Store, properties: &Properties) -> Result<(), Error> {
 }
 
 /// Resolves a single hop, never recursively traverses a graph.
-pub fn resolve(store: &Store, reference: Reference) -> Result<(u64, &crate::store::Revision), Error> {
+pub fn resolve(
+    store: &Store,
+    reference: Reference,
+) -> Result<(u64, &crate::store::Revision), Error> {
     let object = store.get(reference.id).ok_or(Error::NotFound)?;
-    let rev = if reference.revision == 0 { object.revision() } else { reference.revision };
+    let rev = if reference.revision == 0 {
+        object.revision()
+    } else {
+        reference.revision
+    };
     Ok((rev, object.at(rev).ok_or(Error::NotFound)?))
 }
 
@@ -68,7 +86,9 @@ pub fn encode(properties: &Properties, w: &mut Writer) {
 
 pub fn decode(r: &mut Reader) -> Result<Properties, Error> {
     let n = r.u32()? as usize;
-    if n > MAX_PROPERTIES { return Err(Error::Malformed); }
+    if n > MAX_PROPERTIES {
+        return Err(Error::Malformed);
+    }
     let mut properties = Properties::new();
     for _ in 0..n {
         let key = r.str(MAX_KEY)?;
@@ -80,7 +100,10 @@ pub fn decode(r: &mut Reader) -> Result<Properties, Error> {
                 1 => Value::Boolean(true),
                 _ => return Err(Error::Malformed),
             },
-            4 => Value::Reference(Reference { id: r.u64()?, revision: r.u64()? }),
+            4 => Value::Reference(Reference {
+                id: r.u64()?,
+                revision: r.u64()?,
+            }),
             _ => return Err(Error::Malformed),
         };
         if !valid_key(&key) || properties.insert(key, value).is_some() {
@@ -94,24 +117,46 @@ pub fn decode(r: &mut Reader) -> Result<Properties, Error> {
 /// changes. The caller must filter both endpoints through its read policy.
 pub fn direct_impact(store: &Store, target: u64) -> impl Iterator<Item = u64> + '_ {
     store.objects.iter().filter_map(move |(&id, object)| {
-        object.latest().properties.values().any(|v|
-            matches!(v, Value::Reference(r) if r.id == target && r.revision == 0)
-        ).then_some(id)
+        object
+            .latest()
+            .properties
+            .values()
+            .any(|v| matches!(v, Value::Reference(r) if r.id == target && r.revision == 0))
+            .then_some(id)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{journal, store::{Change, Record}};
-    fn record(change: Change) -> Record { Record { stamp: None,  principal: 2, change } }
+    use crate::{
+        journal,
+        store::{Change, Record},
+    };
+    fn record(change: Change) -> Record {
+        Record {
+            stamp: None,
+            principal: 2,
+            change,
+        }
+    }
     fn create(id: u64, text: &str) -> Record {
-        record(Change::Create { id, name: "Note".into(), text: text.into() })
+        record(Change::Create {
+            id,
+            name: "Note".into(),
+            text: text.into(),
+        })
     }
     fn refs() -> Properties {
         Properties::from([
-            ("live".into(), Value::Reference(Reference { id: 1, revision: 0 })),
-            ("pinned".into(), Value::Reference(Reference { id: 1, revision: 1 })),
+            (
+                "live".into(),
+                Value::Reference(Reference { id: 1, revision: 0 }),
+            ),
+            (
+                "pinned".into(),
+                Value::Reference(Reference { id: 1, revision: 1 }),
+            ),
             ("count".into(), Value::Integer(-3)),
             ("done".into(), Value::Boolean(true)),
         ])
@@ -122,10 +167,25 @@ mod tests {
         let mut bytes = alloc::vec::Vec::new();
         let mut head = [0; 32];
         for rec in [
-            create(1, "old"), create(2, "links"),
-            record(Change::Properties { id: 2, base: 1, properties: refs() }),
-            record(Change::Revise { id: 1, base: 1, text: "new".into(), restored_from: 0 }),
-            record(Change::Revise { id: 2, base: 2, text: "edited".into(), restored_from: 0 }),
+            create(1, "old"),
+            create(2, "links"),
+            record(Change::Properties {
+                id: 2,
+                base: 1,
+                properties: refs(),
+            }),
+            record(Change::Revise {
+                id: 1,
+                base: 1,
+                text: "new".into(),
+                restored_from: 0,
+            }),
+            record(Change::Revise {
+                id: 2,
+                base: 2,
+                text: "edited".into(),
+                restored_from: 0,
+            }),
         ] {
             assert_eq!(Record::decode(&rec.encode()), Ok(rec.clone()));
             let (frame, next) = journal::frame(&head, &rec);
@@ -140,12 +200,36 @@ mod tests {
         assert!(o.at(1).unwrap().properties.is_empty());
         assert_eq!(o.at(2).unwrap().properties, refs());
         assert_eq!(o.latest().properties, refs());
-        assert_eq!(resolve(&store, Reference { id: 1, revision: 0 }).unwrap().1.text.as_str(), "new");
-        assert_eq!(resolve(&store, Reference { id: 1, revision: 1 }).unwrap().1.text.as_str(), "old");
-        assert_eq!(direct_impact(&store, 1).collect::<alloc::vec::Vec<_>>(), alloc::vec![2]);
-        store.apply(record(Change::Properties { id: 2, base: 3, properties: Properties::from([
-            ("pinned".into(), Value::Reference(Reference { id: 1, revision: 1 })),
-        ]) })).unwrap();
+        assert_eq!(
+            resolve(&store, Reference { id: 1, revision: 0 })
+                .unwrap()
+                .1
+                .text
+                .as_str(),
+            "new"
+        );
+        assert_eq!(
+            resolve(&store, Reference { id: 1, revision: 1 })
+                .unwrap()
+                .1
+                .text
+                .as_str(),
+            "old"
+        );
+        assert_eq!(
+            direct_impact(&store, 1).collect::<alloc::vec::Vec<_>>(),
+            alloc::vec![2]
+        );
+        store
+            .apply(record(Change::Properties {
+                id: 2,
+                base: 3,
+                properties: Properties::from([(
+                    "pinned".into(),
+                    Value::Reference(Reference { id: 1, revision: 1 }),
+                )]),
+            }))
+            .unwrap();
         assert_eq!(direct_impact(&store, 1).count(), 0);
     }
     #[test]
@@ -154,11 +238,33 @@ mod tests {
         store.apply(create(1, "x")).unwrap();
         for (base, properties, expected) in [
             (0, Properties::new(), Error::Conflict),
-            (1, Properties::from([("bad".into(), Value::Reference(Reference { id: 9, revision: 0 }))]), Error::NotFound),
-            (1, Properties::from([("bad".into(), Value::Reference(Reference { id: 1, revision: 2 }))]), Error::NotFound),
-            (1, Properties::from([("".into(), Value::Boolean(true))]), Error::Malformed),
+            (
+                1,
+                Properties::from([(
+                    "bad".into(),
+                    Value::Reference(Reference { id: 9, revision: 0 }),
+                )]),
+                Error::NotFound,
+            ),
+            (
+                1,
+                Properties::from([(
+                    "bad".into(),
+                    Value::Reference(Reference { id: 1, revision: 2 }),
+                )]),
+                Error::NotFound,
+            ),
+            (
+                1,
+                Properties::from([("".into(), Value::Boolean(true))]),
+                Error::Malformed,
+            ),
         ] {
-            let rec = record(Change::Properties { id: 1, base, properties });
+            let rec = record(Change::Properties {
+                id: 1,
+                base,
+                properties,
+            });
             assert_eq!(store.apply(rec), Err(expected));
             assert_eq!(store.get(1).unwrap().revision(), 1);
         }
@@ -166,9 +272,17 @@ mod tests {
     #[test]
     fn replay_rejects_hash_valid_but_invalid_semantics() {
         let (mut bytes, head) = journal::frame(&[0; 32], &create(1, "x"));
-        let rec = record(Change::Properties { id: 1, base: 1, properties: Properties::from([
-            ("missing".into(), Value::Reference(Reference { id: 99, revision: 0 })),
-        ]) });
+        let rec = record(Change::Properties {
+            id: 1,
+            base: 1,
+            properties: Properties::from([(
+                "missing".into(),
+                Value::Reference(Reference {
+                    id: 99,
+                    revision: 0,
+                }),
+            )]),
+        });
         bytes.extend(journal::frame(&head, &rec).0);
         assert_eq!(journal::replay(&bytes).unwrap_err().error, Error::NotFound);
     }

@@ -42,7 +42,9 @@ use alloc::vec::Vec;
 
 use mbos_model::capability::{Grant, Operation};
 use mbos_model::journal::{self, Digest};
-use mbos_model::proto::{CHUNK, Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, fit_history, part};
+use mbos_model::proto::{
+    CHUNK, Control, Entry, MAX_ENTRIES, Reply, Request, RevInfo, fit, fit_history, part,
+};
 use mbos_model::store::{Change, Field, Record, Store};
 use mbos_model::{
     Edit, Error, MAX_JOURNAL, MAX_NAME, MAX_TEXT, SYSTEM, Session, authorized, journal_room,
@@ -68,7 +70,8 @@ const MAX_PER_PRINCIPAL: usize = 16;
 // larger), so modeld's unread replies never reach its process budget: one principal cannot
 // make replies to another fail. Beyond that, each channel holds at most one pending reply
 // in modeld's own memory (`Conn::pending`).
-const _: () = assert!(MAX_CLIENTS * limits::CHANNEL_BYTES_PER_ENDPOINT <= limits::CHANNEL_BYTES_PER_PROCESS);
+const _: () =
+    assert!(MAX_CLIENTS * limits::CHANNEL_BYTES_PER_ENDPOINT <= limits::CHANNEL_BYTES_PER_PROCESS);
 /// Rights a bound channel needs to be served (a channel without `WAIT` would make every
 /// `wait_many` fail).
 const SERVED: u32 = rights::READ | rights::WRITE | rights::WAIT;
@@ -98,7 +101,7 @@ struct Who {
     /// None only for launcher-bound or unrestricted legacy delegated channels.
     object: Option<u64>,
     // 0 normal, 1 propose-only, 2 approve-only; never delegated.
-    governance:u8,
+    governance: u8,
 }
 
 struct Conn {
@@ -119,18 +122,18 @@ const MAX_DRAFTS: usize = 8 * 1024 * 1024;
 const MAX_PRINCIPAL_DRAFTS: usize = 2 * MAX_TEXT;
 
 struct Pending {
-    who:Who,
-    rec:Record,
-    reason:alloc::string::String,
-    review:mbos_model::preview::Preview,
-    digest:Digest,
-    head:Digest,
+    who: Who,
+    rec: Record,
+    reason: alloc::string::String,
+    review: mbos_model::preview::Preview,
+    digest: Digest,
+    head: Digest,
 }
 struct Service {
     // MODEL_STORE resource moved by init; no duplicate right. TRANSFER is required by spawn.
     resource: Handle,
-    pending:BTreeMap<u64,Pending>,
-    next_proposal:u64,
+    pending: BTreeMap<u64, Pending>,
+    next_proposal: u64,
     file: File,
     store: Store,
     head: Digest,
@@ -149,7 +152,8 @@ impl Service {
     fn open(file: File, resource: Handle) -> Service {
         let mut s = Service {
             resource,
-            pending:BTreeMap::new(),next_proposal:1,
+            pending: BTreeMap::new(),
+            next_proposal: 1,
             file,
             store: Store::default(),
             head: [0; 32],
@@ -227,12 +231,14 @@ impl Service {
                 continue;
             }
             let id = self.store.next_id();
-            let made = self.commit(Record { stamp: None, 
+            let made = self.commit(Record {
+                stamp: None,
                 principal: SYSTEM,
                 change: Change::Create { id, name, text },
             });
             let filed = made.and_then(|_| {
-                self.commit(Record { stamp: None, 
+                self.commit(Record {
+                    stamp: None,
                     principal: SYSTEM,
                     change: Change::Set {
                         id,
@@ -248,14 +254,21 @@ impl Service {
         // Links name other guide files: committed once every file has its object.
         let mut linked = 0;
         for (f, id, g) in &added {
-            let Some(g) = g.as_ref().filter(|g| !g.fields.is_empty() || !g.links.is_empty()) else {
+            let Some(g) = g
+                .as_ref()
+                .filter(|g| !g.fields.is_empty() || !g.links.is_empty())
+            else {
                 continue;
             };
-            let mut properties: Properties = g.fields.iter()
-                .map(|(k, v)| (k.clone(), Value::Text(v.clone()))).collect();
+            let mut properties: Properties = g
+                .fields
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::Text(v.clone())))
+                .collect();
             let mut known = true;
             for (key, file, mode) in &g.links {
-                let Some(target) = added.iter().find(|(n, ..)| n == file).map(|(_, t, _)| *t) else {
+                let Some(target) = added.iter().find(|(n, ..)| n == file).map(|(_, t, _)| *t)
+                else {
                     known = false;
                     break;
                 };
@@ -263,16 +276,38 @@ impl Service {
                     Link::Live => 0,
                     Link::Pinned => self.store.get(target).map_or(0, |o| o.revision()),
                 };
-                properties.insert(key.clone(), Value::Reference(Reference { id: target, revision }));
+                properties.insert(
+                    key.clone(),
+                    Value::Reference(Reference {
+                        id: target,
+                        revision,
+                    }),
+                );
             }
             let base = self.store.get(*id).map_or(0, |o| o.revision());
-            if !known || self.commit(Record { stamp: None,  principal: SYSTEM, change: Change::Properties { id: *id, base, properties } }).is_err() {
+            if !known
+                || self
+                    .commit(Record {
+                        stamp: None,
+                        principal: SYSTEM,
+                        change: Change::Properties {
+                            id: *id,
+                            base,
+                            properties,
+                        },
+                    })
+                    .is_err()
+            {
                 println!("modeld: guide file {}: links not added", f);
                 continue;
             }
             linked += 1;
         }
-        println!("modeld: first start: added {} guide documents, {} with links", added.len(), linked);
+        println!(
+            "modeld: first start: added {} guide documents, {} with links",
+            added.len(),
+            linked
+        );
     }
 
     /// Whether `who` holds a live write grant (before any object is named).
@@ -340,17 +375,21 @@ impl Service {
             }
         };
         // Keep the active journal untouched until a complete staging file is durable.
-        let staged = File::model_stage(&self.resource).map_err(|_|Error::Unavailable)?;
+        let staged = File::model_stage(&self.resource).map_err(|_| Error::Unavailable)?;
         // Bounded chunks also give crash tests an observable in-progress write boundary.
-        for (i,chunk) in bytes.chunks(CHUNK).enumerate() {
-            staged.write_all_at(chunk,(i*CHUNK) as u64).map_err(|_|Error::Unavailable)?;
-            if i==0 { println!("modeld: restore staging write started"); }
+        for (i, chunk) in bytes.chunks(CHUNK).enumerate() {
+            staged
+                .write_all_at(chunk, (i * CHUNK) as u64)
+                .map_err(|_| Error::Unavailable)?;
+            if i == 0 {
+                println!("modeld: restore staging write started");
+            }
         }
-        staged.sync_all().map_err(|_|Error::Unavailable)?;
+        staged.sync_all().map_err(|_| Error::Unavailable)?;
         drop(staged);
         println!("modeld: restore staging durable");
         // After attempting publication, do not serve using the old open inode.
-        self.stop=true;
+        self.stop = true;
         println!("modeld: restore publishing");
         if File::model_publish(&self.resource).is_err() {
             println!("modeld: restore publication outcome unknown; restarting");
@@ -364,7 +403,9 @@ impl Service {
     }
 
     fn may(&self, who: Who, id: u64, op: Operation) -> bool {
-        if who.object.is_some_and(|allowed| allowed != id) { return false; }
+        if who.object.is_some_and(|allowed| allowed != id) {
+            return false;
+        }
         let session = who.session;
         let Some(g) = self.grants.get(&session.principal) else {
             return false;
@@ -416,11 +457,18 @@ impl Service {
         let time = vibe_rt::time::wall_clock_ns().unwrap_or(0);
         let stamp = self.store.stamp(time, &self.why.0, &self.why.1);
         if stamp.anomaly {
-            println!("modeld: clock anomaly: commit time {} is before the previous record's; marked", time);
+            println!(
+                "modeld: clock anomaly: commit time {} is before the previous record's; marked",
+                time
+            );
         }
         rec.stamp = Some(stamp);
         self.store.check(&rec)?;
-        if let Change::ApprovedText{baseline,..}=&rec.change { if *baseline!=self.head {return Err(Error::Conflict);} }
+        if let Change::ApprovedText { baseline, .. } = &rec.change {
+            if *baseline != self.head {
+                return Err(Error::Conflict);
+            }
+        }
         let (bytes, head) = journal::frame(&self.head, &rec);
         if !journal_room(self.end, bytes.len()) {
             println!("modeld: the journal is full ({} bytes); refused", self.end);
@@ -471,7 +519,11 @@ impl Service {
         let (import, reason) = held.clone().unwrap_or_default();
         let source = match &req {
             Request::Restore { .. } => "restore".into(),
-            Request::Create { .. } | Request::Write { .. } | Request::PutBytes { .. } if !import.is_empty() => import,
+            Request::Create { .. } | Request::Write { .. } | Request::PutBytes { .. }
+                if !import.is_empty() =>
+            {
+                import
+            }
             _ if s.object.is_some() => "editor".into(),
             _ => "desktop".into(),
         };
@@ -483,14 +535,19 @@ impl Service {
         if self.failed {
             return Err(Error::Unavailable);
         }
-        if !self.live(s) { return Err(Error::Denied); }
+        if !self.live(s) {
+            return Err(Error::Denied);
+        }
         let req = match req {
             Request::Note { source, reason } => {
                 if !self.writer(s) {
                     return Err(Error::Denied);
                 }
                 let named = |n: &str| n.is_empty() || mbos_model::store::valid_name(n);
-                let import = source.is_empty() || source.strip_prefix("import:").is_some_and(|f| !f.is_empty() && named(f));
+                let import = source.is_empty()
+                    || source
+                        .strip_prefix("import:")
+                        .is_some_and(|f| !f.is_empty() && named(f));
                 if !import || !named(&reason) {
                     return Err(Error::Malformed);
                 }
@@ -499,19 +556,45 @@ impl Service {
                 *note = Some((source, reason));
                 return Ok(Reply::Noted);
             }
-            Request::Append { offset, text: data_text } => {
+            Request::Append {
+                offset,
+                text: data_text,
+            } => {
                 let data = data_text.into_bytes();
-                return self.append(s, offset, data, parts, draft, note, held, staged, principal_staged);
+                return self.append(
+                    s,
+                    offset,
+                    data,
+                    parts,
+                    draft,
+                    note,
+                    held,
+                    staged,
+                    principal_staged,
+                );
             }
             Request::AppendBytes { offset, data } => {
-                return self.append(s, offset, data, parts, draft, note, held, staged, principal_staged);
+                return self.append(
+                    s,
+                    offset,
+                    data,
+                    parts,
+                    draft,
+                    note,
+                    held,
+                    staged,
+                    principal_staged,
+                );
             }
-            Request::Create { name, text } => {
-                Request::Create { name, text: whole(parts, &text)? }
-            }
-            Request::Write { id, base, text } => {
-                Request::Write { id, base, text: whole(parts, &text)? }
-            }
+            Request::Create { name, text } => Request::Create {
+                name,
+                text: whole(parts, &text)?,
+            },
+            Request::Write { id, base, text } => Request::Write {
+                id,
+                base,
+                text: whole(parts, &text)?,
+            },
             Request::PutBytes { id, base, name } => {
                 return self.put_bytes(s, id, base, name, parts);
             }
@@ -522,10 +605,18 @@ impl Service {
 
     /// Holds one more part for the channel's next `Create`, `Write` or `PutBytes`.
     #[allow(clippy::too_many_arguments)]
-    fn append(&mut self, s: Who, offset: u32, data: Vec<u8>, mut parts: Vec<u8>, draft: &mut Vec<u8>,
+    fn append(
+        &mut self,
+        s: Who,
+        offset: u32,
+        data: Vec<u8>,
+        mut parts: Vec<u8>,
+        draft: &mut Vec<u8>,
         note: &mut Option<(alloc::string::String, alloc::string::String)>,
-        held: Option<(alloc::string::String, alloc::string::String)>, staged: usize, principal_staged: usize)
-        -> Result<Reply, Error> {
+        held: Option<(alloc::string::String, alloc::string::String)>,
+        staged: usize,
+        principal_staged: usize,
+    ) -> Result<Reply, Error> {
         let text = data;
         if !self.writer(s) {
             return Err(Error::Denied);
@@ -542,12 +633,17 @@ impl Service {
         if parts.len() + text.len() > MAX_TEXT {
             return Err(Error::Malformed);
         }
-        if others + parts.len() + text.len() > MAX_DRAFTS ||
-            principal_others + parts.len() + text.len() > MAX_PRINCIPAL_DRAFTS {
+        if others + parts.len() + text.len() > MAX_DRAFTS
+            || principal_others + parts.len() + text.len() > MAX_PRINCIPAL_DRAFTS
+        {
             return Err(Error::Exhausted);
         }
-        parts.try_reserve_exact(text.len()).map_err(|_|Error::Exhausted)?;
-        if others + parts.capacity() > MAX_DRAFTS || principal_others + parts.capacity() > MAX_PRINCIPAL_DRAFTS {
+        parts
+            .try_reserve_exact(text.len())
+            .map_err(|_| Error::Exhausted)?;
+        if others + parts.capacity() > MAX_DRAFTS
+            || principal_others + parts.capacity() > MAX_PRINCIPAL_DRAFTS
+        {
             return Err(Error::Exhausted);
         }
         parts.extend_from_slice(&text);
@@ -560,13 +656,41 @@ impl Service {
 
     /// File content of any kind (ADR-0024): a new object, or a revision of `id` on `base`.
     /// Broad writers only, with the checks of `Create` and `Write`.
-    fn put_bytes(&mut self, s: Who, id: u64, base: u64, name: alloc::string::String, data: Vec<u8>)
-        -> Result<Reply, Error> {
-        if s.object.is_some() { return Err(Error::Denied); }
-        let (id, current) = if base == 0 { (self.store.next_id(), 0) } else { (id, self.current(s, id)?) };
-        self.write_check(s, Edit { id, expected: base, text: "" }, current)?;
-        let (id, rev) = self.commit(Record { stamp: None, principal: s.session.principal,
-            change: Change::Bytes { id, base, name, data } })?;
+    fn put_bytes(
+        &mut self,
+        s: Who,
+        id: u64,
+        base: u64,
+        name: alloc::string::String,
+        data: Vec<u8>,
+    ) -> Result<Reply, Error> {
+        if s.object.is_some() {
+            return Err(Error::Denied);
+        }
+        let (id, current) = if base == 0 {
+            (self.store.next_id(), 0)
+        } else {
+            (id, self.current(s, id)?)
+        };
+        self.write_check(
+            s,
+            Edit {
+                id,
+                expected: base,
+                text: "",
+            },
+            current,
+        )?;
+        let (id, rev) = self.commit(Record {
+            stamp: None,
+            principal: s.session.principal,
+            change: Change::Bytes {
+                id,
+                base,
+                name,
+                data,
+            },
+        })?;
         Ok(Reply::Committed { id, rev })
     }
 
@@ -574,130 +698,304 @@ impl Service {
         match req {
             // `Delegate` is answered by the loop, which owns the channels; `Append` was
             // handled above.
-            Request::Delegate | Request::DelegateObject { .. } | Request::Append { .. } | Request::Note { .. }
-            | Request::AppendBytes { .. } | Request::PutBytes { .. } => Err(Error::Malformed),
+            Request::Delegate
+            | Request::DelegateObject { .. }
+            | Request::Append { .. }
+            | Request::Note { .. }
+            | Request::AppendBytes { .. }
+            | Request::PutBytes { .. } => Err(Error::Malformed),
             Request::ReadBytes { id, rev, offset } => {
                 if !self.may(s, id, Operation::Read) {
                     return Err(Error::Denied);
                 }
                 let o = self.store.get(id).ok_or(Error::NotFound)?;
                 let rev = if rev == 0 { o.revision() } else { rev };
-                let data = o.at(rev).ok_or(Error::NotFound)?.data.as_deref().ok_or(Error::Malformed)?;
+                let data = o
+                    .at(rev)
+                    .ok_or(Error::NotFound)?
+                    .data
+                    .as_deref()
+                    .ok_or(Error::Malformed)?;
                 let at = (offset as usize).min(data.len());
                 let end = data.len().min(at + CHUNK);
-                Ok(Reply::Bytes { rev, total: data.len() as u32, data: data[at..end].into() })
+                Ok(Reply::Bytes {
+                    rev,
+                    total: data.len() as u32,
+                    data: data[at..end].into(),
+                })
             }
-            Request::ProposeText { id,base,text,reason } => {
-                if s.governance!=1 || !self.live(s) {return Err(Error::Denied);}
-                if !mbos_model::store::valid_name(&reason) {return Err(Error::Malformed);}
+            Request::ProposeText {
+                id,
+                base,
+                text,
+                reason,
+            } => {
+                if s.governance != 1 || !self.live(s) {
+                    return Err(Error::Denied);
+                }
+                if !mbos_model::store::valid_name(&reason) {
+                    return Err(Error::Malformed);
+                }
                 // One pending proposal per principal, at most 16 globally.
-                let head=self.head;
-                self.pending.retain(|_,p|p.head==head);
-                let rec=Record { stamp: None, principal:s.session.principal,change:Change::Revise{id,base,text,restored_from:0}};
-                let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
-                    s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
-                    |id|self.may(s,id,Operation::Read))?;
-                if review.impact.len()>MAX_ENTRIES {return Err(Error::Exhausted);}
-                let mut bytes=rec.encode();
+                let head = self.head;
+                self.pending.retain(|_, p| p.head == head);
+                let rec = Record {
+                    stamp: None,
+                    principal: s.session.principal,
+                    change: Change::Revise {
+                        id,
+                        base,
+                        text,
+                        restored_from: 0,
+                    },
+                };
+                let review = mbos_model::preview::prepare(
+                    &self.store,
+                    self.head,
+                    s.session.generation,
+                    s.session.principal,
+                    &rec,
+                    |id| self.may(s, id, Operation::Read),
+                    |id| self.may(s, id, Operation::Read),
+                )?;
+                if review.impact.len() > MAX_ENTRIES {
+                    return Err(Error::Exhausted);
+                }
+                let mut bytes = rec.encode();
                 bytes.extend_from_slice(reason.as_bytes());
-                let digest=journal::digest(&self.head,&bytes);
-                let proposal=self.next_proposal;
-                self.next_proposal=proposal.checked_add(1).ok_or(Error::Exhausted)?;
-                let pending=Pending{who:s,rec,reason,review,digest,head:self.head};
-                let reply=Self::proposal_reply(proposal,&pending)?;
-                if self.pending.len()>=16 && !self.pending.values().any(|p|p.who.session.principal==s.session.principal) {return Err(Error::Exhausted);}
-                self.pending.retain(|_,p|p.who.session.principal!=s.session.principal);
-                self.pending.insert(proposal,pending);
+                let digest = journal::digest(&self.head, &bytes);
+                let proposal = self.next_proposal;
+                self.next_proposal = proposal.checked_add(1).ok_or(Error::Exhausted)?;
+                let pending = Pending {
+                    who: s,
+                    rec,
+                    reason,
+                    review,
+                    digest,
+                    head: self.head,
+                };
+                let reply = Self::proposal_reply(proposal, &pending)?;
+                if self.pending.len() >= 16
+                    && !self
+                        .pending
+                        .values()
+                        .any(|p| p.who.session.principal == s.session.principal)
+                {
+                    return Err(Error::Exhausted);
+                }
+                self.pending
+                    .retain(|_, p| p.who.session.principal != s.session.principal);
+                self.pending.insert(proposal, pending);
                 Ok(reply)
             }
             Request::ReviewProposal { proposal } => {
-                if s.governance!=2 || !self.live(s) {return Err(Error::Denied);}
-                let p=self.pending.get(&proposal).ok_or(Error::NotFound)?;
-                if p.who.session.principal==s.session.principal {return Err(Error::Denied);}
-                if p.head!=self.head {return Err(Error::Conflict);}
-                if !self.live(p.who) {return Err(Error::Denied);}
-                Self::proposal_reply(proposal,p)
-            }
-            Request::ApproveProposal { proposal,digest } => {
-                if s.governance!=2 || !self.live(s) {return Err(Error::Denied);}
-                let p=self.pending.get(&proposal).ok_or(Error::NotFound)?;
-                if p.who.session.principal==s.session.principal {return Err(Error::Denied);}
-                if p.digest!=digest {return Err(Error::Conflict);}
-                let p=self.pending.remove(&proposal).ok_or(Error::NotFound)?;
-                if !self.live(p.who) {return Err(Error::Denied);}
-                mbos_model::preview::recheck(&p.review,&self.store,self.head,p.who.session.generation,
-                    p.who.session.principal,&p.rec,|id|self.may(p.who,id,Operation::Read),
-                    |id|self.may(p.who,id,Operation::Read))?;
-                let Change::Revise{id,base,text,..}=p.rec.change else {return Err(Error::Malformed);};
-                let (id,rev)=self.commit(Record { stamp: None, principal:p.rec.principal,
-                    change:Change::ApprovedText{id,base,text,approver:s.session.principal,reason:p.reason,baseline:p.head}})?;
-                Ok(Reply::Committed{id,rev})
-            }
-            Request::ReadProperties { id, rev } => {
-                if !self.may(s,id,Operation::Read) { return Err(Error::Denied); }
-                let (rev,value)=mbos_model::semantic::resolve(&self.store,
-                    mbos_model::semantic::Reference{id,revision:rev})?;
-                // A restricted reader must not obtain hidden IDs through properties.
-                // Refuse the entire snapshot rather than return a lossy editable map.
-                if value.binding.is_some_and(|b|!self.may(s,b.id,Operation::Read)) ||
-                    value.properties.values().any(|v| matches!(v,mbos_model::semantic::Value::Reference(r)
-                        if !self.may(s,r.id,Operation::Read))) {
+                if s.governance != 2 || !self.live(s) {
                     return Err(Error::Denied);
                 }
-                Ok(Reply::Properties { rev, properties:value.properties.clone(),binding:value.binding })
+                let p = self.pending.get(&proposal).ok_or(Error::NotFound)?;
+                if p.who.session.principal == s.session.principal {
+                    return Err(Error::Denied);
+                }
+                if p.head != self.head {
+                    return Err(Error::Conflict);
+                }
+                if !self.live(p.who) {
+                    return Err(Error::Denied);
+                }
+                Self::proposal_reply(proposal, p)
             }
-            Request::WriteProperties { id, base, properties } => {
+            Request::ApproveProposal { proposal, digest } => {
+                if s.governance != 2 || !self.live(s) {
+                    return Err(Error::Denied);
+                }
+                let p = self.pending.get(&proposal).ok_or(Error::NotFound)?;
+                if p.who.session.principal == s.session.principal {
+                    return Err(Error::Denied);
+                }
+                if p.digest != digest {
+                    return Err(Error::Conflict);
+                }
+                let p = self.pending.remove(&proposal).ok_or(Error::NotFound)?;
+                if !self.live(p.who) {
+                    return Err(Error::Denied);
+                }
+                mbos_model::preview::recheck(
+                    &p.review,
+                    &self.store,
+                    self.head,
+                    p.who.session.generation,
+                    p.who.session.principal,
+                    &p.rec,
+                    |id| self.may(p.who, id, Operation::Read),
+                    |id| self.may(p.who, id, Operation::Read),
+                )?;
+                let Change::Revise { id, base, text, .. } = p.rec.change else {
+                    return Err(Error::Malformed);
+                };
+                let (id, rev) = self.commit(Record {
+                    stamp: None,
+                    principal: p.rec.principal,
+                    change: Change::ApprovedText {
+                        id,
+                        base,
+                        text,
+                        approver: s.session.principal,
+                        reason: p.reason,
+                        baseline: p.head,
+                    },
+                })?;
+                Ok(Reply::Committed { id, rev })
+            }
+            Request::ReadProperties { id, rev } => {
+                if !self.may(s, id, Operation::Read) {
+                    return Err(Error::Denied);
+                }
+                let (rev, value) = mbos_model::semantic::resolve(
+                    &self.store,
+                    mbos_model::semantic::Reference { id, revision: rev },
+                )?;
+                // A restricted reader must not obtain hidden IDs through properties.
+                // Refuse the entire snapshot rather than return a lossy editable map.
+                if value
+                    .binding
+                    .is_some_and(|b| !self.may(s, b.id, Operation::Read))
+                    || value.properties.values().any(|v| {
+                        matches!(v,mbos_model::semantic::Value::Reference(r)
+                        if !self.may(s,r.id,Operation::Read))
+                    })
+                {
+                    return Err(Error::Denied);
+                }
+                Ok(Reply::Properties {
+                    rev,
+                    properties: value.properties.clone(),
+                    binding: value.binding,
+                })
+            }
+            Request::WriteProperties {
+                id,
+                base,
+                properties,
+            } => {
                 // Only broad writer channels may change the graph in this increment.
                 // An object editor cannot erase hidden edges via whole-map replacement.
-                if s.object.is_some() || !self.may(s,id,Operation::Write) { return Err(Error::Denied); }
-                let rec=Record { stamp: None,  principal:s.session.principal,change:Change::Properties{id,base,properties} };
+                if s.object.is_some() || !self.may(s, id, Operation::Write) {
+                    return Err(Error::Denied);
+                }
+                let rec = Record {
+                    stamp: None,
+                    principal: s.session.principal,
+                    change: Change::Properties {
+                        id,
+                        base,
+                        properties,
+                    },
+                };
                 // The preventive checks (endpoint visibility, schema validation) without the
                 // impact, which the client asks for itself (`Impact`) and which may be too
                 // large to list. This is not an independently approved commit.
-                mbos_model::preview::validate(&self.store,s.session.generation,
-                    s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
-                    |id|self.may(s,id,Operation::Write))?;
-                let (id,rev)=self.commit(rec)?;
-                Ok(Reply::Committed{id,rev})
+                mbos_model::preview::validate(
+                    &self.store,
+                    s.session.generation,
+                    s.session.principal,
+                    &rec,
+                    |id| self.may(s, id, Operation::Read),
+                    |id| self.may(s, id, Operation::Write),
+                )?;
+                let (id, rev) = self.commit(rec)?;
+                Ok(Reply::Committed { id, rev })
             }
             // Types (ADR-0023): like `WriteProperties`, broad writers only, checked first.
             Request::DefineSchema { id, base, schema } => {
                 self.typed(s, id, Change::DefineSchema { id, base, schema })
             }
-            Request::BindSchema { id, base, binding, properties } => {
-                if !self.may(s, binding.id, Operation::Read) { return Err(Error::Denied); }
-                self.typed(s, id, Change::BindSchema { id, base, binding, properties })
+            Request::BindSchema {
+                id,
+                base,
+                binding,
+                properties,
+            } => {
+                if !self.may(s, binding.id, Operation::Read) {
+                    return Err(Error::Denied);
+                }
+                self.typed(
+                    s,
+                    id,
+                    Change::BindSchema {
+                        id,
+                        base,
+                        binding,
+                        properties,
+                    },
+                )
             }
             Request::ReadSchema { id, rev } => {
-                if !self.may(s, id, Operation::Read) { return Err(Error::Denied); }
-                let (rev, value) = mbos_model::semantic::resolve(&self.store,
-                    mbos_model::semantic::Reference { id, revision: rev })?;
-                Ok(Reply::Schema { rev, schema: value.schema.clone() })
+                if !self.may(s, id, Operation::Read) {
+                    return Err(Error::Denied);
+                }
+                let (rev, value) = mbos_model::semantic::resolve(
+                    &self.store,
+                    mbos_model::semantic::Reference { id, revision: rev },
+                )?;
+                Ok(Reply::Schema {
+                    rev,
+                    schema: value.schema.clone(),
+                })
             }
-            Request::Trace { reference, incoming } => {
+            Request::Trace {
+                reference,
+                incoming,
+            } => {
                 let readable = |id| self.may(s, id, Operation::Read);
                 let edges = if incoming {
                     mbos_model::trace::incoming(&self.store, reference, readable)?
                 } else {
                     mbos_model::trace::outgoing(&self.store, reference, readable)?
                 };
-                if edges.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
+                if edges.len() > MAX_ENTRIES {
+                    return Err(Error::Exhausted);
+                }
                 Ok(Reply::Trace(edges))
             }
             Request::Impact { id } => {
-                let impact = mbos_model::graph::impact(&self.store,id, |id|self.may(s,id,Operation::Read))?;
-                if impact.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
+                let impact = mbos_model::graph::impact(&self.store, id, |id| {
+                    self.may(s, id, Operation::Read)
+                })?;
+                if impact.len() > MAX_ENTRIES {
+                    return Err(Error::Exhausted);
+                }
                 Ok(Reply::Impact(impact))
             }
             Request::PreviewText { id, base, text } => {
-                if s.object.is_some() { return Err(Error::Denied); }
-                let rec=Record { stamp: None,  principal:s.session.principal,
-                    change:Change::Revise { id,base,text,restored_from:0 } };
-                let review=mbos_model::preview::prepare(&self.store,self.head,s.session.generation,
-                    s.session.principal,&rec,|id|self.may(s,id,Operation::Read),
-                    |id|self.may(s,id,Operation::Write))?;
-                if review.impact.len() > MAX_ENTRIES { return Err(Error::Exhausted); }
-                Ok(Reply::Preview { head:self.head, impact:review.impact })
+                if s.object.is_some() {
+                    return Err(Error::Denied);
+                }
+                let rec = Record {
+                    stamp: None,
+                    principal: s.session.principal,
+                    change: Change::Revise {
+                        id,
+                        base,
+                        text,
+                        restored_from: 0,
+                    },
+                };
+                let review = mbos_model::preview::prepare(
+                    &self.store,
+                    self.head,
+                    s.session.generation,
+                    s.session.principal,
+                    &rec,
+                    |id| self.may(s, id, Operation::Read),
+                    |id| self.may(s, id, Operation::Write),
+                )?;
+                if review.impact.len() > MAX_ENTRIES {
+                    return Err(Error::Exhausted);
+                }
+                Ok(Reply::Preview {
+                    head: self.head,
+                    impact: review.impact,
+                })
             }
             Request::AsOf { id, time } => {
                 use mbos_model::semantic::Value;
@@ -707,7 +1005,11 @@ impl Service {
                 let o = self.store.get(id).ok_or(Error::NotFound)?;
                 let first = self.store.first_time.unwrap_or(0);
                 // Nothing is known before the first dated record: never the latest state.
-                let rev = if first == 0 || time < first { 0 } else { o.revision_at(time) };
+                let rev = if first == 0 || time < first {
+                    0
+                } else {
+                    o.revision_at(time)
+                };
                 let mut links = Vec::new();
                 if let Some(r) = o.at(rev) {
                     for (key, value) in &r.properties {
@@ -720,17 +1022,31 @@ impl Service {
                         links.push(mbos_model::proto::AsOfLink {
                             key: key.clone(),
                             id: x.id,
-                            rev: if x.revision == 0 { t.revision_at(time) } else { x.revision },
+                            rev: if x.revision == 0 {
+                                t.revision_at(time)
+                            } else {
+                                x.revision
+                            },
                             pinned: x.revision != 0,
                             name: t.name_at(time).into(),
                         });
                     }
                 }
-                Ok(Reply::AsOf { rev, name: o.name_at(time).into(), first, links })
+                Ok(Reply::AsOf {
+                    rev,
+                    name: o.name_at(time).into(),
+                    first,
+                    links,
+                })
             }
             Request::Usage => {
-                if s.object.is_some() || !self.live(s) { return Err(Error::Denied); }
-                Ok(Reply::Usage { used: self.end, limit: MAX_JOURNAL })
+                if s.object.is_some() || !self.live(s) {
+                    return Err(Error::Denied);
+                }
+                Ok(Reply::Usage {
+                    used: self.end,
+                    limit: MAX_JOURNAL,
+                })
             }
             Request::Backup { offset } => self.backup(s, offset),
             Request::RestoreBackup { .. } => Err(Error::Malformed),
@@ -740,7 +1056,8 @@ impl Service {
             Request::Search { query } => Ok(self.listing(s, &query)),
             Request::Set { id, field } => {
                 let rev = self.current(s, id)?;
-                self.commit(Record { stamp: None, 
+                self.commit(Record {
+                    stamp: None,
                     principal: s.session.principal,
                     change: Change::Set { id, field },
                 })?;
@@ -788,7 +1105,9 @@ impl Service {
                 Ok(Reply::History { id, revisions })
             }
             Request::Create { name, text } => {
-                if s.object.is_some() { return Err(Error::Denied); }
+                if s.object.is_some() {
+                    return Err(Error::Denied);
+                }
                 let id = self.store.next_id();
                 self.write_check(
                     s,
@@ -799,7 +1118,8 @@ impl Service {
                     },
                     0,
                 )?;
-                let (id, rev) = self.commit(Record { stamp: None, 
+                let (id, rev) = self.commit(Record {
+                    stamp: None,
                     principal: s.session.principal,
                     change: Change::Create { id, name, text },
                 })?;
@@ -816,7 +1136,8 @@ impl Service {
                     },
                     current,
                 )?;
-                let (id, rev) = self.commit(Record { stamp: None, 
+                let (id, rev) = self.commit(Record {
+                    stamp: None,
                     principal: s.session.principal,
                     change: Change::Revise {
                         id,
@@ -829,15 +1150,16 @@ impl Service {
             }
             Request::Restore { id, base, rev } => {
                 let current = self.current(s, id)?;
-                let object=self.store.get(id).ok_or(Error::NotFound)?;
-                let source=object.at(rev).ok_or(Error::NotFound)?;
-                if s.object.is_some() &&
-                    (source.properties!=object.latest().properties ||
-                    source.binding!=object.latest().binding ||
-                    source.schema!=object.latest().schema) {
+                let object = self.store.get(id).ok_or(Error::NotFound)?;
+                let source = object.at(rev).ok_or(Error::NotFound)?;
+                if s.object.is_some()
+                    && (source.properties != object.latest().properties
+                        || source.binding != object.latest().binding
+                        || source.schema != object.latest().schema)
+                {
                     return Err(Error::Denied);
                 }
-                let text=source.text.as_ref().clone();
+                let text = source.text.as_ref().clone();
                 self.write_check(
                     s,
                     Edit {
@@ -853,7 +1175,8 @@ impl Service {
                     text,
                     restored_from: rev,
                 };
-                let (id, rev) = self.commit(Record { stamp: None, 
+                let (id, rev) = self.commit(Record {
+                    stamp: None,
                     principal: s.session.principal,
                     change,
                 })?;
@@ -869,7 +1192,8 @@ impl Service {
             .objects
             .iter()
             .filter(|(id, o)| {
-                self.may(s, **id, Operation::Read) && o.matches(query, |t| self.may(s, t, Operation::Read))
+                self.may(s, **id, Operation::Read)
+                    && o.matches(query, |t| self.may(s, t, Operation::Read))
             })
             .map(|(id, o)| Entry {
                 id: *id,
@@ -888,10 +1212,22 @@ impl Service {
     /// Commits a type change on `id` from a broad writer channel, after the same checks as
     /// `WriteProperties`.
     fn typed(&mut self, s: Who, id: u64, change: Change) -> Result<Reply, Error> {
-        if s.object.is_some() || !self.may(s, id, Operation::Write) { return Err(Error::Denied); }
-        let rec = Record { stamp: None, principal: s.session.principal, change };
-        mbos_model::preview::validate(&self.store, s.session.generation, s.session.principal, &rec,
-            |id| self.may(s, id, Operation::Read), |id| self.may(s, id, Operation::Write))?;
+        if s.object.is_some() || !self.may(s, id, Operation::Write) {
+            return Err(Error::Denied);
+        }
+        let rec = Record {
+            stamp: None,
+            principal: s.session.principal,
+            change,
+        };
+        mbos_model::preview::validate(
+            &self.store,
+            s.session.generation,
+            s.session.principal,
+            &rec,
+            |id| self.may(s, id, Operation::Read),
+            |id| self.may(s, id, Operation::Write),
+        )?;
         let (id, rev) = self.commit(rec)?;
         Ok(Reply::Committed { id, rev })
     }
@@ -908,10 +1244,20 @@ impl Service {
             .ok_or(Error::NotFound)
     }
 
-    fn proposal_reply(proposal:u64,p:&Pending)->Result<Reply,Error> {
-        let Change::Revise{id,base,text,..}=&p.rec.change else {return Err(Error::Malformed);};
-        Ok(Reply::Proposal{proposal,id:*id,base:*base,principal:p.rec.principal,text:text.clone(),
-            reason:p.reason.clone(),digest:p.digest,impact:p.review.impact.clone()})
+    fn proposal_reply(proposal: u64, p: &Pending) -> Result<Reply, Error> {
+        let Change::Revise { id, base, text, .. } = &p.rec.change else {
+            return Err(Error::Malformed);
+        };
+        Ok(Reply::Proposal {
+            proposal,
+            id: *id,
+            base: *base,
+            principal: p.rec.principal,
+            text: text.clone(),
+            reason: p.reason.clone(),
+            digest: p.digest,
+            impact: p.review.impact.clone(),
+        })
     }
 
     fn control(&mut self, c: Control, handles: &mut Vec<Handle>, conns: &mut Vec<Conn>) {
@@ -944,25 +1290,49 @@ impl Service {
                         write,
                         backup,
                         object: None,
-                        governance:0,
+                        governance: 0,
                     },
                     draft: Default::default(),
                     note: None,
                     pending: None,
                 });
             }
-            Control::BindGovernance { principal,approve } => {
-                let Some(h)=handles.pop() else {return;};
-                if !h.info().is_ok_and(|i|i.obj_type==obj::CHANNEL && i.rights&SERVED==SERVED) ||
-                    room(conns,principal).is_err() {return;}
-                let g=self.grants.entry(principal).or_insert(Grants{live:false,generation:1});
-                g.live=true;
-                conns.push(Conn{ch:Channel::from_handle(h),who:Who{
-                    session:Session{principal,generation:g.generation},write:false,backup:false,
-                    object:None,governance:if approve {2}else{1}},draft:Default::default(),note:None,pending:None});
+            Control::BindGovernance { principal, approve } => {
+                let Some(h) = handles.pop() else {
+                    return;
+                };
+                if !h
+                    .info()
+                    .is_ok_and(|i| i.obj_type == obj::CHANNEL && i.rights & SERVED == SERVED)
+                    || room(conns, principal).is_err()
+                {
+                    return;
+                }
+                let g = self.grants.entry(principal).or_insert(Grants {
+                    live: false,
+                    generation: 1,
+                });
+                g.live = true;
+                conns.push(Conn {
+                    ch: Channel::from_handle(h),
+                    who: Who {
+                        session: Session {
+                            principal,
+                            generation: g.generation,
+                        },
+                        write: false,
+                        backup: false,
+                        object: None,
+                        governance: if approve { 2 } else { 1 },
+                    },
+                    draft: Default::default(),
+                    note: None,
+                    pending: None,
+                });
             }
             Control::Revoke { principal } => {
-                self.pending.retain(|_,p|p.who.session.principal!=principal);
+                self.pending
+                    .retain(|_, p| p.who.session.principal != principal);
                 if let Some(g) = self.grants.get_mut(&principal) {
                     g.live = false;
                     g.generation += 1;
@@ -1002,7 +1372,12 @@ fn room(conns: &[Conn], principal: u32) -> Result<(), Error> {
 }
 
 /// A new channel bound to the same principal, grant generation and access as `who`.
-fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut Vec<Conn>) -> Result<Handle, Error> {
+fn delegate(
+    svc: &Service,
+    mut who: Who,
+    scope: Option<(u64, bool)>,
+    conns: &mut Vec<Conn>,
+) -> Result<Handle, Error> {
     let s = who.session;
     let live = svc
         .grants
@@ -1011,13 +1386,19 @@ fn delegate(svc: &Service, mut who: Who, scope: Option<(u64,bool)>, conns: &mut 
     if !live {
         return Err(Error::Denied);
     }
-    if svc.failed { return Err(Error::Unavailable); }
-    if who.governance!=0 {return Err(Error::Denied);}
+    if svc.failed {
+        return Err(Error::Unavailable);
+    }
+    if who.governance != 0 {
+        return Err(Error::Denied);
+    }
     if let Some((id, write)) = scope {
-        if !svc.may(who,id,Operation::Read) || (write && !svc.may(who,id,Operation::Write)) {
+        if !svc.may(who, id, Operation::Read) || (write && !svc.may(who, id, Operation::Write)) {
             return Err(Error::Denied);
         }
-        if svc.store.get(id).is_none() { return Err(Error::NotFound); }
+        if svc.store.get(id).is_none() {
+            return Err(Error::NotFound);
+        }
         who.object = Some(id);
         who.write = write;
     }
@@ -1068,7 +1449,11 @@ fn main() {
         items.clear();
         items.push(wait_item(&control, signals::READABLE));
         for c in &conns {
-            let wanted = if c.pending.is_some() { signals::WRITABLE } else { signals::READABLE };
+            let wanted = if c.pending.is_some() {
+                signals::WRITABLE
+            } else {
+                signals::READABLE
+            };
             items.push(wait_item(&c.ch, wanted | signals::PEER_CLOSED));
         }
         if let Err(e) = wait_many(&mut items, None) {
@@ -1093,11 +1478,13 @@ fn main() {
                 }
                 let who = conns[i].who;
                 let delegation = match Request::decode(&buf) {
-                    Ok((seq, Request::Delegate)) => Some((seq,None)),
-                    Ok((seq, Request::DelegateObject{id,write})) => Some((seq,Some((id,write)))),
+                    Ok((seq, Request::Delegate)) => Some((seq, None)),
+                    Ok((seq, Request::DelegateObject { id, write })) => {
+                        Some((seq, Some((id, write))))
+                    }
                     _ => None,
                 };
-                if let Some((seq,scope)) = delegation
+                if let Some((seq, scope)) = delegation
                     && hs.is_empty()
                 {
                     conns[i].draft = Default::default();
@@ -1113,15 +1500,21 @@ fn main() {
                     continue;
                 }
                 let staged = conns.iter().map(|c| c.draft.capacity()).sum();
-                let principal_staged=conns.iter().filter(|c|c.who.session.principal==who.session.principal).map(|c|c.draft.capacity()).sum();
+                let principal_staged = conns
+                    .iter()
+                    .filter(|c| c.who.session.principal == who.session.principal)
+                    .map(|c| c.draft.capacity())
+                    .sum();
                 let Conn { draft, note, .. } = &mut conns[i];
                 let (seq, reply, changed) = match Request::decode(&buf) {
                     // A client never sends handles; any it does are closed with `hs`.
-                    Ok((seq, req)) if hs.is_empty() => match svc.handle(who, req, draft, note, staged, principal_staged) {
-                        Ok(r @ Reply::Committed { id, rev }) => (seq, r, Some((id, rev))),
-                        Ok(r) => (seq, r, None),
-                        Err(e) => (seq, Reply::Failed(e), None),
-                    },
+                    Ok((seq, req)) if hs.is_empty() => {
+                        match svc.handle(who, req, draft, note, staged, principal_staged) {
+                            Ok(r @ Reply::Committed { id, rev }) => (seq, r, Some((id, rev))),
+                            Ok(r) => (seq, r, None),
+                            Err(e) => (seq, Reply::Failed(e), None),
+                        }
+                    }
                     Ok((seq, _)) => {
                         *draft = Default::default();
                         *note = None;
