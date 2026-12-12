@@ -84,7 +84,77 @@ impl Control {
         self.0
             .write(&Ctl::Revoke { principal }.encode(), &mut Vec::new())
     }
+
+    /// A login channel (ADR-0027) for a login screen, and the launcher's end of the notice
+    /// channel: one [`model::proto::SessionNotice`] arrives on it per successful login.
+    pub fn bind_login(&self) -> Result<(Login, Channel)> {
+        let (client, server) = Channel::create()?;
+        let (tell, notices) = Channel::create()?;
+        self.0.write(
+            &Ctl::BindLogin.encode(),
+            &mut alloc::vec![server.into_handle(), tell.into_handle()],
+        )?;
+        let h = client.into_handle().duplicate(CLIENT_RIGHTS)?;
+        Ok((Login::from_handle(h), notices))
+    }
+
+    /// The person's session ended: recorded by the service, then revoked.
+    pub fn logout(&self, principal: u32) -> Result<()> {
+        self.0
+            .write(&Ctl::Logout { principal }.encode(), &mut Vec::new())
+    }
 }
+
+/// A login channel's client end (the login screen's).
+pub struct Login {
+    ch: Channel,
+    seq: u32,
+}
+
+impl Login {
+    pub fn from_handle(h: Handle) -> Login {
+        Login {
+            ch: Channel::from_handle(h),
+            seq: 0,
+        }
+    }
+
+    pub fn from_startup() -> Option<Login> {
+        take_channel(CLIENT_RIGHTS).map(Login::from_handle)
+    }
+
+    pub fn handle(&self) -> &Handle {
+        self.ch.as_handle()
+    }
+
+    /// Sends `req` and waits for its reply (a password check can take a while).
+    pub fn call(
+        &mut self,
+        req: &model::proto::LoginRequest,
+    ) -> core::result::Result<model::proto::LoginReply, Failure> {
+        self.seq = self.seq.wrapping_add(1).max(1);
+        let seq = self.seq;
+        self.ch
+            .write(&req.encode(seq), &mut Vec::new())
+            .map_err(Failure::Transport)?;
+        let deadline = Some(Instant::now() + LOGIN_TIMEOUT);
+        loop {
+            let mut buf = Vec::new();
+            let mut hs = Vec::new();
+            self.ch
+                .recv(&mut buf, &mut hs, deadline)
+                .map_err(Failure::Transport)?;
+            match model::proto::LoginReply::decode(&buf) {
+                Ok((s, r)) if s == seq => return Ok(r),
+                Ok(_) => {}
+                Err(_) => return Err(Failure::Protocol),
+            }
+        }
+    }
+}
+
+/// A password check under software emulation can take seconds.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A failed request: the transport, or the service's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,6 +568,74 @@ impl Client {
     ) -> core::result::Result<Handle, Failure> {
         match self.exchange(&Request::DelegateObject { id, write })? {
             (Reply::Session, mut hs) if hs.len() == 1 => Ok(hs.pop().unwrap()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// Lets person `to` read `id` (`edit`: also change it). Owner only.
+    pub fn share(&mut self, id: u64, to: u32, edit: bool) -> core::result::Result<(), Failure> {
+        match self.call(&Request::Share { id, to, edit })? {
+            Reply::Committed { .. } => Ok(()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    pub fn unshare(&mut self, id: u64, to: u32) -> core::result::Result<(), Failure> {
+        match self.call(&Request::Unshare { id, to })? {
+            Reply::Committed { .. } => Ok(()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// `(person, name, edit)` of each share of `id`. Owner only.
+    pub fn shares(&mut self, id: u64) -> core::result::Result<Vec<(u32, String, bool)>, Failure> {
+        match self.call(&Request::Shares { id })? {
+            Reply::Shares(v) => Ok(v),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// `(person, name, administrator)` of each enabled account.
+    pub fn accounts(&mut self) -> core::result::Result<Vec<(u32, String, bool)>, Failure> {
+        match self.call(&Request::Accounts)? {
+            Reply::Accounts(v) => Ok(v),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// An administrator adds a person; returns its principal.
+    pub fn add_account(
+        &mut self,
+        name: &str,
+        password: &str,
+    ) -> core::result::Result<u32, Failure> {
+        match self.call(&Request::AddAccount {
+            name: name.into(),
+            password: password.into(),
+        })? {
+            Reply::Account { principal } => Ok(principal),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    pub fn change_password(&mut self, old: &str, new: &str) -> core::result::Result<(), Failure> {
+        match self.call(&Request::ChangePassword {
+            old: old.into(),
+            new: new.into(),
+        })? {
+            Reply::Done => Ok(()),
+            _ => Err(Failure::Protocol),
+        }
+    }
+
+    /// `(principal, name, administrator)`; principal 0 when the journal has no persons.
+    pub fn who_am_i(&mut self) -> core::result::Result<(u32, String, bool), Failure> {
+        match self.call(&Request::WhoAmI)? {
+            Reply::Me {
+                principal,
+                name,
+                admin,
+            } => Ok((principal, name, admin)),
             _ => Err(Failure::Protocol),
         }
     }
