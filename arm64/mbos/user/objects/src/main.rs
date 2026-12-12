@@ -128,6 +128,10 @@ enum Msg {
     Share,
     ShareWith(Option<usize>),
     ShareAccess(Option<usize>),
+    Approval,
+    Govern(Option<usize>),
+    PickProposal(Option<usize>),
+    Decision(Option<usize>),
 }
 
 /// Which documents the list shows.
@@ -356,6 +360,7 @@ fn describe(f: Failure) -> String {
             "The document store restarted: close Documents and open it again".into()
         }
         Failure::Protocol => "Unexpected answer from the document store".into(),
+        Failure::Proposed(_) => "Waiting for another person's approval".into(),
     }
 }
 
@@ -456,6 +461,12 @@ struct Explorer {
     others: Vec<u32>,
     share_to: Option<u32>,
     share_btn: WidgetId,
+    approval_btn: WidgetId,
+    /// The selected document requires approval, and its pending proposals (ADR-0028).
+    governed: bool,
+    proposals: Vec<mbos_client::model::proto::Pending>,
+    /// The proposal being decided: number, reviewed digest (none: one's own, to withdraw).
+    deciding: Option<(u64, Option<[u8; 32]>)>,
 }
 
 impl Explorer {
@@ -518,6 +529,10 @@ impl Explorer {
             others: Vec::new(),
             share_to: None,
             share_btn: WidgetId::NONE,
+            approval_btn: WidgetId::NONE,
+            governed: false,
+            proposals: Vec::new(),
+            deciding: None,
             people,
             me,
         };
@@ -583,7 +598,11 @@ impl Explorer {
                                     b.caption("Create a document or pick one on the left.")
                                         .bind(&mut e.meta);
                                 });
-                                // Left of the others: they keep their places (ADR-0027).
+                                // Left of the others: they keep their places (ADR-0027, 0028).
+                                b.icon_button(Icon::Check)
+                                    .on_click(Msg::Approval)
+                                    .tooltip("Approval of changes by another person")
+                                    .bind(&mut e.approval_btn);
                                 b.icon_button(Icon::User)
                                     .on_click(Msg::Share)
                                     .tooltip("Share with another person")
@@ -870,6 +889,205 @@ impl Explorer {
             }
             Err(Failure::Service(ModelError::Malformed)) => self.say(ui, "It was not shared"),
             Err(f) => self.say(ui, &describe(f)),
+        }
+    }
+
+    /// " · requires approval" and the proposals waiting, for the header (ADR-0028).
+    fn approval(&mut self, id: u64) -> String {
+        let (governed, pending) = self
+            .client
+            .as_mut()
+            .and_then(|c| c.proposals(id).ok())
+            .unwrap_or_default();
+        (self.governed, self.proposals) = (governed, pending);
+        match (governed, self.proposals.len()) {
+            (false, _) => String::new(),
+            (true, 0) => " \u{b7} requires approval".into(),
+            (true, 1) => " \u{b7} requires approval \u{b7} 1 proposal waiting".into(),
+            (true, n) => format!(" \u{b7} requires approval \u{b7} {n} proposals waiting"),
+        }
+    }
+
+    fn owner(&self) -> Option<u32> {
+        self.revs_info
+            .first()
+            .filter(|r| r.rev == 1)
+            .map(|r| r.principal)
+    }
+
+    /// The check button: makes the document require approval, or lists its proposals.
+    fn ask_approval(&mut self, ui: &mut Ui<Msg>) {
+        let Some(id) = self.id else { return };
+        let name = self.all.iter().find(|e| e.id == id).map_or("", |e| &e.name);
+        if !self.governed {
+            if self.owner() != Some(self.me) {
+                return self.say(ui, "Only the owner makes a document require approval");
+            }
+            return self.dialogs.message(
+                ui,
+                MessageBox::new(
+                    "Require approval?",
+                    &format!("From now on every change of \u{201c}{name}\u{201d} is kept as a proposal until another person who can edit it approves it. Nobody saves it directly, you included."),
+                )
+                .icon(Icon::Check)
+                .button("Require approval")
+                .cancel("Cancel"),
+                Msg::Govern,
+            );
+        }
+        let mut m = MessageBox::new(
+            "Waiting for approval",
+            &if self.proposals.is_empty() {
+                format!("\u{201c}{name}\u{201d} requires approval. No proposal is waiting.")
+            } else {
+                format!("\u{201c}{name}\u{201d} requires approval. Pick a proposal to review it.")
+            },
+        )
+        .icon(Icon::Check);
+        for p in self.proposals.iter().take(3) {
+            let what = if p.base == 0 {
+                "stop requiring approval".into()
+            } else if p.reason.is_empty() {
+                "new text".into()
+            } else {
+                p.reason.clone()
+            };
+            m = m.button(&format!("{}: {what}", p.name));
+        }
+        if self.owner() == Some(self.me) {
+            m = m.button("Stop requiring approval");
+        }
+        self.dialogs
+            .message(ui, m.cancel("Close"), Msg::PickProposal);
+    }
+
+    fn govern(&mut self, ui: &mut Ui<Msg>, on: bool) {
+        let (Some(id), Some(c)) = (self.id, self.client.as_mut()) else {
+            return;
+        };
+        match c.govern(id, on) {
+            Ok(()) if on => self.say(ui, "Changes now need another person's approval"),
+            Ok(()) => self.say(ui, "Approval is no longer required"),
+            Err(Failure::Proposed(_)) => {
+                self.say(ui, "Proposed: another person approves ending it")
+            }
+            Err(Failure::Service(ModelError::Denied)) => self.say(
+                ui,
+                "Someone else who can edit it must be able to approve: share it for editing first",
+            ),
+            Err(f) => self.say(ui, &describe(f)),
+        }
+        println!(
+            "objects: approval of object {id} {}",
+            if on { "on" } else { "off" }
+        );
+        self.reshow(ui, id);
+    }
+
+    /// A proposal picked: one's own may be withdrawn, another's is reviewed.
+    fn pick_proposal(&mut self, ui: &mut Ui<Msg>, pick: Option<usize>) {
+        let Some(i) = pick else { return };
+        let Some(p) = self.proposals.iter().take(3).nth(i).cloned() else {
+            // The button after the proposals.
+            return self.govern(ui, false);
+        };
+        let Some(c) = self.client.as_mut() else {
+            return;
+        };
+        if p.by == self.me {
+            self.deciding = Some((p.proposal, None));
+            return self.dialogs.message(
+                ui,
+                MessageBox::new(
+                    "Your proposal",
+                    "It waits for another person who can edit the document. Withdraw it?",
+                )
+                .icon(Icon::Check)
+                .destructive("Withdraw")
+                .cancel("Keep"),
+                Msg::Decision,
+            );
+        }
+        let r = match c.review(p.proposal) {
+            Ok(r) => r,
+            Err(Failure::Service(ModelError::Denied)) => {
+                return self.say(ui, "Only another person who can edit it reviews a proposal");
+            }
+            Err(f) => return self.say(ui, &describe(f)),
+        };
+        println!("objects: reviewing proposal {} by {}", p.proposal, p.name);
+        let what = if r.base == 0 {
+            "End the approval requirement: changes are saved directly again.".into()
+        } else {
+            let mut excerpt: String = r.text.chars().take(400).collect();
+            if excerpt.len() < r.text.len() {
+                excerpt.push('\u{2026}');
+            }
+            let impact = match r.impact.len() {
+                0 => String::new(),
+                1 => "\n\nIt affects 1 document that uses it.".into(),
+                n => format!("\n\nIt affects {n} documents that use it."),
+            };
+            format!("New text of revision {}:\n\n{excerpt}{impact}", r.base + 1)
+        };
+        let reason = if p.reason.is_empty() {
+            String::new()
+        } else {
+            format!("\u{201c}{}\u{201d}\n\n", p.reason)
+        };
+        self.deciding = Some((p.proposal, Some(r.digest)));
+        self.dialogs.message(
+            ui,
+            MessageBox::new(
+                &format!("Proposal by {}", p.name),
+                &format!("{reason}{what}"),
+            )
+            .icon(Icon::Check)
+            .button("Approve")
+            .destructive("Refuse")
+            .cancel("Cancel"),
+            Msg::Decision,
+        );
+    }
+
+    fn decide(&mut self, ui: &mut Ui<Msg>, answer: Option<usize>) {
+        let (Some((n, digest)), Some(answer), Some(id)) = (self.deciding.take(), answer, self.id)
+        else {
+            return;
+        };
+        let Some(c) = self.client.as_mut() else {
+            return;
+        };
+        let r = match (digest, answer) {
+            (Some(d), 0) => c.approve(n, d).map(|()| "Approved"),
+            _ => c.refuse(n).map(|()| {
+                if digest.is_none() {
+                    "Withdrawn"
+                } else {
+                    "Refused"
+                }
+            }),
+        };
+        match r {
+            Ok(done) => {
+                println!("objects: proposal {n} {}", done.to_lowercase());
+                self.say(ui, done);
+            }
+            Err(Failure::Service(ModelError::Conflict)) => {
+                self.say(ui, "Something changed meanwhile: review the proposal again")
+            }
+            Err(f) => self.say(ui, &describe(f)),
+        }
+        self.reload(ui, Some(id));
+    }
+
+    /// Shows `id` again (its header and revisions) if it is listed.
+    fn reshow(&mut self, ui: &mut Ui<Msg>, id: u64) {
+        if let Some(i) = ui
+            .list_model::<Docs>(self.list)
+            .and_then(|l| l.0.iter().position(|(e, _)| e.id == id))
+        {
+            self.show(ui, i, true);
         }
     }
 
@@ -1354,6 +1572,7 @@ impl Explorer {
             self.trash_btn,
             self.export_btn,
             self.share_btn,
+            self.approval_btn,
             self.rename,
             self.collection,
             self.fname,
@@ -1425,6 +1644,7 @@ impl Explorer {
             meta.push_str(" \u{b7} in the Trash");
         }
         meta.push_str(&self.sharing(id));
+        meta.push_str(&self.approval(id));
         ui.set_text(self.meta, &meta);
         self.show_rev(ui);
         for w in [
@@ -1433,6 +1653,7 @@ impl Explorer {
             self.trash_btn,
             self.export_btn,
             self.share_btn,
+            self.approval_btn,
             self.rename,
             self.collection,
             self.fname,
@@ -2633,6 +2854,11 @@ impl App for Explorer {
             Msg::Share => self.ask_share(ui),
             Msg::ShareWith(pick) => self.ask_access(ui, pick),
             Msg::ShareAccess(access) => self.share(ui, access),
+            Msg::Approval => self.ask_approval(ui),
+            Msg::Govern(Some(0)) => self.govern(ui, true),
+            Msg::Govern(_) => {}
+            Msg::PickProposal(pick) => self.pick_proposal(ui, pick),
+            Msg::Decision(answer) => self.decide(ui, answer),
             Msg::PickBackup => self.dialogs.file(
                 ui,
                 FileDialog::open()
