@@ -16,7 +16,7 @@ gets a line here, whoever is right.
 | 2026-12-25 | The question before a change says that pinned documents are not affected, and not which | the audit, F5 | fixed in the source |
 | 2026-12-25 | At 1280×800 the title of a document is cut: "Battery c…" | the audit, F15 | open |
 | 2026-12-25 | An empty MBOS starts with a guide in Italian under an interface in English | the audit, F17 | open, a need |
-| 2026-12-24 | One test of the unmodified upstream kernel failed once on a shared runner: a thread woke 12 ms late. Passed before and after | CI ([ROADMAP](ROADMAP.md)) | open: cause not shown, the test not changed |
+| 2026-12-24 | One test of the unmodified upstream kernel (`second_woken_thread_preempts_once_due`) fails now and then: 3 of 39 runs since 20 December. Always the first of its rounds, where a thread wakes about 12 ms late, against 2.4 to 2.9 ms in the runs that pass | CI ([ROADMAP](ROADMAP.md)) | open: three delays so alike do not look like a busy runner, as was thought at first. Not studied, not reported upstream yet, the test not changed |
 | 2026-12-24 | The Editor saves without naming what follows | the walk before the launch | open, [issue 29](https://github.com/timetravel0/MBOS/issues/29) |
 | 2026-12-24 | Thread shows two buttons, Impact and Back, that never do anything | the walk before the launch | open, [issue 27](https://github.com/timetravel0/MBOS/issues/27); a [correction from outside](https://github.com/timetravel0/MBOS/pull/31) waits for the owner |
 
