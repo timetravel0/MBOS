@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """One change of one figure: ordinary files against the MBOS model.
 
-usage: compare.py [STAGE_DIR]     (the staged tree of arm64/stage.sh; needs git and cargo)
+usage: python3 arm64/challenge/compare.py [STAGE_DIR]     (needs git and cargo)
+example: python3 arm64/challenge/compare.py "$(bash arm64/stage.sh)"
+output: a table, one row for each way of working below
 
 The situation is the README's: a budget of 50,000 is copied into reports, a contract and
 other files. It becomes 60,000. The fixture is arm64/mbos/model/challenge/budget.txt: 80 files
@@ -29,6 +31,9 @@ the mistakes of real people are not measured.
 """
 import os, re, shutil, subprocess, sys, tempfile
 
+if sys.argv[1:2] in (["-h"], ["--help"]):
+    print(__doc__.strip())
+    sys.exit(0)
 here = os.path.dirname(os.path.abspath(__file__))
 fixture = os.path.join(here, "..", "mbos", "model", "challenge", "budget.txt")
 N = {k: int(v) for k, v in (l.split() for l in open(fixture) if l.strip() and l[0] != "#")}

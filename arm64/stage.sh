@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# usage: stage=$(bash arm64/stage.sh)     example: then  cd "$stage" && cargo xtask build --release
+# output: the path of the tree on standard output; progress on standard error
+#
 # Builds the MBOS ARM64 source tree: the pinned vibeOS revision, MBOS's versioned patches
 # (arm64/patches, applied in name order) and MBOS's own sources (arm64/mbos/{model,client}
 # -> mbos/, arm64/mbos/user/* -> user/*, built into /bin like upstream programs,
@@ -7,6 +10,7 @@
 # The tree is a disposable git worktree of the submodule; its target/ is kept between runs.
 # Prints the tree's path. MBOS_STAGE overrides the location; MBOS_GUIDE selects seed files.
 set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '2,/^set /p' "$0" | sed -e '/^set /d' -e 's/^# \{0,1\}//'; exit 0 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 stage=${MBOS_STAGE:-$here/.stage}
 case "$stage" in

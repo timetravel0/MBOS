@@ -123,9 +123,14 @@ fn describe(f: Failure) -> String {
         Failure::Service(ModelError::Conflict) => {
             "A document changed meanwhile, or your proposal on it waits in Approvals: look again and retry".into()
         }
-        Failure::Service(ModelError::Exhausted) => "No room for this".into(),
+        Failure::Service(ModelError::Exhausted) => "No room for this: the document store is full, or there is too much at once".into(),
         Failure::Service(ModelError::Unavailable) => "The document store is unavailable".into(),
-        Failure::Service(e) => format!("Not accepted ({e:?})"),
+        Failure::Service(ModelError::NotFound) => {
+            "That baseline or revision is not there any more: close this window and open it again".into()
+        }
+        Failure::Service(ModelError::Malformed) => {
+            "Not accepted: a baseline needs a name of one line".into()
+        }
         Failure::Proposed(_) => "Waiting for another person's approval".into(),
         Failure::Transport(_) | Failure::Protocol => {
             "The document store restarted: close this window and open it again".into()

@@ -76,7 +76,13 @@ fn describe(f: Failure) -> String {
         Failure::Service(ModelError::Unavailable) | Failure::Transport(_) => {
             "The store is unavailable".into()
         }
-        Failure::Service(e) => format!("{e:?}"),
+        Failure::Service(ModelError::Exhausted) => "Too many links to draw (more than 256)".into(),
+        Failure::Service(ModelError::NotFound) => {
+            "That document is not there any more: open Thread again from Documents".into()
+        }
+        Failure::Service(ModelError::Conflict | ModelError::Malformed) => {
+            "The document changed meanwhile: open Thread again from Documents".into()
+        }
         Failure::Protocol => "Unexpected answer from the document store".into(),
         // Thread writes nothing.
         Failure::Proposed(_) => "Waiting for approval".into(),

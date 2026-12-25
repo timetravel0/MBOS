@@ -17,3 +17,19 @@ jobs:
         run: |
           rustup component add rustfmt
           find arm64/mbos -name '*.rs' ! -type l -print0 | xargs -0 rustfmt --edition 2024 --check
+  quickstart:
+    # The front door: the documents against the repository, and the documented commands on
+    # the published release, from a clone, on a machine that has nothing of MBOS.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+      - run: python3 arm64/docs-test.py
+      - run: python3 arm64/walkthrough.py --clone . --approval --out "$RUNNER_TEMP/walkthrough"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mbos-quickstart-screens-and-times
+          path: ${{ runner.temp }}/walkthrough
+          if-no-files-found: warn

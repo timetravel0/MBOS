@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
+# Runs the tests of the Editor, Thread and Files logic on this computer, without QEMU.
+#
+# usage, example: bash arm64/host-app-tests.sh
+# output: cargo's "test result: ok" lines; logs in arm64/vibeos/target/mbos-evidence
 set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '2,/^set /p' "$0" | sed -e '/^set /d' -e 's/^# \{0,1\}//'; exit 0 ;; esac
 cd "$(dirname "$0")/vibeos"
 upstream=$PWD
 mkdir -p target/mbos-evidence

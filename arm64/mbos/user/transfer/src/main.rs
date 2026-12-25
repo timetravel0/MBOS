@@ -82,7 +82,12 @@ fn describe(f: Failure) -> String {
         Failure::Service(ModelError::Exhausted) => {
             "Too large: a bundle holds up to 8 MiB, and the document store has a limit".into()
         }
-        Failure::Service(e) => format!("Not accepted ({e:?})"),
+        Failure::Service(ModelError::NotFound) => {
+            "A document of this list is not there any more: open Transfer again".into()
+        }
+        Failure::Service(ModelError::Unavailable) => {
+            "Nothing can be moved now: the document store has a problem. Start again".into()
+        }
         Failure::Proposed(_) | Failure::Protocol => "Unexpected answer".into(),
         Failure::Transport(_) => {
             "The document store restarted: close this window and open it again".into()
