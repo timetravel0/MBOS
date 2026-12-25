@@ -36,9 +36,11 @@ None of MBOS's mechanisms is new, and several are more complete elsewhere:
 | History | kept by the application's database; its administrators can usually change the database | an append-only file, each record chained to the one before by its hash, all of it checked each time it is opened. Limits: [glossary](GLOSSARY.md#words-of-the-project) |
 | Programs that act alone | accounts with the rights of a user | an agent may only propose, on the documents it was given |
 
+The same task done three ways, with numbers: [scoreboard](SCOREBOARD.md).
+
 The column "usual practice" is this project's reading, not a survey. Whether the difference is worth
-anything is the research question; the one comparison measured so far is with ordinary files
-(`arm64/challenge/compare.py`), not with these tools.
+anything is the research question; what is measured so far is with ordinary files
+([scoreboard](SCOREBOARD.md), `arm64/challenge/compare.py`), not with these tools.
 
 ## Where MBOS is behind
 

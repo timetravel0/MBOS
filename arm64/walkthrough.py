@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Walks docs/QUICKSTART.md on the real desktop in QEMU, with a mouse and a keyboard, and times it.
 
-usage: python3 arm64/walkthrough.py [--clone FROM] [--stage DIR] [--approval]
-                                    [--pause SECONDS] [--budget SECONDS] [--out DIR]
+usage: python3 arm64/walkthrough.py [--clone FROM | --stage DIR | --files DIR] [--approval]
+                    [--program NAME] [--pause SECONDS] [--budget SECONDS] [--out DIR]
 
   (nothing)       runs `bash quickstart.sh --fresh` of this checkout: the published release
   --clone FROM    first clones FROM (an address or a path) into an empty directory and works
                   there: the path of a new reader. The clone and the download are timed too
   --stage DIR     uses the kernel and system image built in DIR (arm64/stage.sh, then
                   `cargo xtask build --release`) in place of the published ones
-  --approval      then the part "Approval" of the quickstart, with a second person
+  --files DIR     boots exactly the files in DIR (a kernel, an example image, boot.sh)
+  --approval      then the part "Approval" of the quickstart, with a second person, who
+                  approves; and the question who approved what, and when
+  --program NAME  then a program from outside the core (programs/, docs/PROGRAMS.md): it is
+                  given Battery capacity with a minimum, and its finding is approved. Only
+                  limit-check is known
   --pause N       waits N seconds before each action, for the time a person takes to read
   --budget N      fails if the question that names what a change affects comes later than N
                   seconds after the start (default 300)
@@ -17,8 +22,9 @@ usage: python3 arm64/walkthrough.py [--clone FROM] [--stage DIR] [--approval]
                   (default arm64/.quickstart/walkthrough)
 
 example: python3 arm64/walkthrough.py --clone https://github.com/timetravel0/MBOS.git
-output:  one line per step with the seconds since the start, then WALKTHROUGH PASS or FAIL and
-         the reason; exit status 0 or 1. The times are of this machine and of a script: they
+output:  one line per step with the seconds since the start and the actions so far (a click, a
+         key combination or a text typed is one), then WALKTHROUGH PASS or FAIL and the
+         reason; exit status 0 or 1. A step also fails if the screen shows nothing new. The times are of this machine and of a script: they
          do not hold the time to read, unless --pause stands for it.
 
 Needs what quickstart.sh needs. No window is opened: the script talks to QEMU's own control
@@ -54,7 +60,7 @@ class Desktop:
 
     def __init__(self, command, cwd, out, started, env=None):
         self.out, self.t0, self.log, self.at = out, started, [], 0
-        self.times, self.pause = [], 0
+        self.times, self.pause, self.actions, self.seen = [], 0, 0, None
         self.tmp = tempfile.mkdtemp(prefix="mbos-")
         path = f"{self.tmp}/qmp"
         self.process = subprocess.Popen(
@@ -106,16 +112,32 @@ class Desktop:
         raise Failed(f"nothing on the console with {text!r} in {seconds} s")
 
     def step(self, name):
-        self.times.append((round(time.time() - self.t0, 1), name))
-        print(f"{self.times[-1][0]:7.1f} s  {name}", flush=True)
+        self.times.append((round(time.time() - self.t0, 1), name, self.actions))
+        print(f"{self.times[-1][0]:7.1f} s  {self.actions:3} actions  {name}", flush=True)
         time.sleep(1)
         self.qmp("screendump", filename=str(self.out / f"{len(self.times):02}.png"), format="png")
+        self.look(name)
+
+    def look(self, name):
+        """The console says what a program did; this checks that the screen shows something new."""
+        path = pathlib.Path(self.tmp) / "screen.ppm"
+        self.qmp("screendump", filename=str(path), format="ppm")
+        size = SCREEN[0] * SCREEN[1] * 3
+        shown = path.read_bytes()[-size:]
+        dots = [shown[i:i + 3] for i in range(0, size, 3 * 7)]
+        before, self.seen = self.seen, dots
+        if len(set(dots)) < 16:
+            raise Failed(f"{name}: the screen is blank")
+        changed = sum(a != b for a, b in zip(dots, before)) if before else len(dots)
+        if changed * 500 < len(dots):
+            raise Failed(f"{name}: the screen shows nothing new")
 
     def _send(self, *events):
         self.qmp("input-send-event", events=list(events))
         time.sleep(0.02)
 
-    def press(self, *keys):
+    def press(self, *keys, counted=True):
+        self.actions += counted
         for down in (True, False):
             for k in keys if down else reversed(keys):
                 self._send({"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}})
@@ -125,15 +147,17 @@ class Desktop:
         self.press(*keys)
 
     def type(self, text):
+        self.actions += 1
         for c in text:
             if c == "_":
-                self.press("shift", "minus")
+                self.press("shift", "minus", counted=False)
             elif c.isupper():
-                self.press("shift", c.lower())
+                self.press("shift", c.lower(), counted=False)
             else:
-                self.press(KEYS.get(c, c))
+                self.press(KEYS.get(c, c), counted=False)
 
     def click(self, x, y):
+        self.actions += 1
         self._send(*({"type": "abs", "data": {"axis": a, "value": int(v * 0x7FFF / m)}}
                      for a, v, m in (("x", x, SCREEN[0]), ("y", y, SCREEN[1]))))
         for down in (True, False):
@@ -270,10 +294,7 @@ def approval(d, named):  # named: built from this checkout, not the published re
     d.close_window()
     d.retype(FIELD, "battery")
     for spot, row, rows in ((KIND, 3, 5), (TARGET, 0, 7)):
-        d.on(spot)  # the list opens above its box, 30 px a row
-        time.sleep(1)
-        d.on((spot[0], spot[1] - 40 - 30 * (rows - 1 - row)))
-        time.sleep(0.5)
+        choose(d, spot, row, rows)
     d.on(SET)
     d.wait("objects: set field battery of object 7 as revision 2")
     d.step("a note with a live link to Battery capacity")
@@ -307,6 +328,85 @@ def approval(d, named):  # named: built from this checkout, not the published re
     if any("set field capacity_wh of object 1 as revision 5" in l for l in d.log):
         raise Failed("Cancel saved the change")
     d.step("cancelled: nothing was saved")
+    d.act("ctrl", "f")
+    d.press("ctrl", "a")
+    d.type("flight readiness")
+    d.wait('objects: search "flight readiness": 1 matches')
+    time.sleep(1)
+    choose(d, KIND, 0, 5)
+    d.retype(FIELD, "status")
+    d.retype(VALUE, "ready")
+    d.on(SET)
+    d.wait("objects: change of object 7 proposed as proposal 1")
+    d.step("a change of the note waits for another person")
+    log_in(d, "Ada", 1001)
+    d.launch("appr", "review: 1 waiting")
+    d.act("down")
+    d.wait("review: proposal 1 of object 7 by Eva: 1 parts")
+    d.step("Ada reads the whole change")
+    d.act("ctrl", "ret")
+    d.wait("review: proposal 1 of object 7 approved")
+    d.wait("review: 0 waiting")
+    d.step("Ada approved it")
+    d.close_window()
+    d.look("Approvals closed")
+    d.launch("appr", "review: 2 steps shown")
+    d.step("who approved what, and when: proposed by Eva, approved by Ada")
+    d.close_window()
+
+
+def log_in(d, name, principal):
+    d.launch("log out", "launched /bin/login")
+    d.type(name)
+    d.press("tab")
+    d.type(f"{name.lower()}-password")
+    d.press("ret")
+    d.wait(f"compositor: session of {principal} ({name})")
+    time.sleep(0.8)
+
+
+def program(d, other):  # other: somebody else is logged in
+    """limit-check, from outside the core (docs/PROGRAMS.md): it finds, a person decides."""
+    if other:
+        log_in(d, "Eva", 1000)
+        d.launch("docu", "objects: window shown")
+    for field, value, revision in (("capacity_wh_min", "187.5", 5), ("capacity_wh", "170", 6)):
+        d.retype(FIELD, field)
+        d.retype(VALUE, value)
+        d.on(SET)
+        d.wait("objects: confirm change to object 1: affects")
+        d.act("ret")
+        d.wait(f"objects: set field {field} of object 1 as revision {revision}")
+        time.sleep(1)
+    d.step("Battery capacity has a minimum, 187.5, and is 170")
+    d.launch("grants", "launched /bin/agents")
+    d.type("Checker")
+    for key in ("tab", "tab", "down", "tab", "spc"):  # the first document, the second program
+        d.press(key)
+        time.sleep(0.3)
+    d.wait('agents: 1 "Checker" may work on object 1')
+    d.wait("agents: started 1 with limit-check")
+    d.wait("limit-check: capacity_wh: NOT MET: 170 is below 187.5")
+    d.wait("limit-check: object 1 revision 6: affects 0, proposal 1")
+    d.step("limit-check found it and proposed to write it down")
+    d.close_window()
+    d.launch("appr", "review: 1 waiting")
+    d.act("down")
+    d.wait("review: proposal 1 of object 1 by Eva: 1 parts")
+    d.step("Eva reads what the program proposes")
+    d.act("ctrl", "ret")
+    d.wait("review: proposal 1 of object 1 approved")
+    d.close_window()
+    d.wait("objects: details object 1 revision 7")
+    d.step("Battery capacity says NOT MET, by a person's decision")
+
+
+def choose(d, spot, row, rows):
+    """Row `row` of a list of `rows`: it opens above its box, 30 px a row."""
+    d.on(spot)
+    time.sleep(1)
+    d.on((spot[0], spot[1] - 40 - 30 * (rows - 1 - row)))
+    time.sleep(0.5)
 
 
 def main():
@@ -314,6 +414,8 @@ def main():
     p.add_argument("-h", "--help", action="store_true")
     p.add_argument("--clone")
     p.add_argument("--stage")
+    p.add_argument("--files")
+    p.add_argument("--program", choices=["limit-check"])
     p.add_argument("--approval", action="store_true")
     p.add_argument("--pause", type=float, default=0)
     p.add_argument("--budget", type=float, default=300)
@@ -322,15 +424,15 @@ def main():
     if a.help:
         print(__doc__.strip())
         return 0
-    if a.clone and a.stage:
-        p.error("--clone and --stage do not go together")
+    if sum(map(bool, (a.clone, a.stage, a.files))) > 1:
+        p.error("--clone, --stage and --files do not go together")
     out = pathlib.Path(a.out).resolve()
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     started, root, d, work, seconds, why = time.time(), ROOT, None, None, None, ""
     try:
         command, env = ["bash", "quickstart.sh", "--fresh"], None
-        if a.clone or a.stage:
+        if a.clone or a.stage or a.files:
             work = pathlib.Path(tempfile.mkdtemp(prefix="mbos-walk-"))
         if a.clone:
             source = str(pathlib.Path(a.clone).resolve()) if pathlib.Path(a.clone).exists() else a.clone
@@ -345,12 +447,16 @@ def main():
                             str(ROOT / "arm64/se-example"), str(work / "mbos-built-arm64-example.img")], check=True)
             shutil.copy(ROOT / "arm64/release/boot.sh", work)
             command, root = ["bash", "boot.sh", "--example"], work
+        elif a.files:  # the data disk goes in `work`, the files stay as they are
+            command, root = ["bash", str(pathlib.Path(a.files).resolve() / "boot.sh"), "--example"], work
         d = Desktop(command, root, out, started, env)
         d.pause = a.pause
         seconds = quickstart(d)
         deeper(d)
         if a.approval:
-            approval(d, bool(a.stage))
+            approval(d, bool(a.stage or a.files))
+        if a.program:
+            program(d, a.approval)
         if seconds > a.budget:
             why = f"the question came after {seconds:.1f} s; the budget is {a.budget:.0f} s"
     except (Failed, OSError, subprocess.CalledProcessError) as e:
@@ -365,7 +471,7 @@ def main():
             d.stop()
         if work:
             shutil.rmtree(work, ignore_errors=True)
-    result = {"files": "built" if a.stage else VERSION, "cloned": bool(a.clone), "pause": a.pause,
+    result = {"files": "built" if a.stage or a.files else VERSION, "cloned": bool(a.clone), "pause": a.pause,
               "seconds_to_first_success": seconds and round(seconds, 1), "steps": d.times if d else [],
               "failed": why}
     (out / "times.json").write_text(json.dumps(result, indent=1) + "\n")

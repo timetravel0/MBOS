@@ -15,6 +15,8 @@ real, confidential or export-controlled data in it.
 
 - **It computes nothing.** No formulas, units or checks of a value against a requirement. "Can
   affect" means *is linked to*, not *is wrong now*.
+- **Figures in prose are not linked.** Only fields are. A number written in a text stays as it was when the field
+  changes, also in the example ([scoreboard](SCOREBOARD.md)).
 - **Followers are not told.** When a value changes, the documents that link to it keep their text;
   they are not marked for review. Only the person making the change sees the question.
 - **The question is asked in Documents only.** Text saved from the Editor is saved without it
@@ -44,8 +46,8 @@ real, confidential or export-controlled data in it.
 ## Platform
 
 - **ARM64 only**, and by decision ([ADR-0026](adr/0026-arm64-only.md)). It runs as a virtual machine in
-  QEMU, which emulates ARM64 on an x86 computer. Never tried on real hardware. The tests run on x86-64
-  Linux; macOS and hardware acceleration are not tried by this project
+  QEMU, which emulates ARM64 on an x86 computer. Never tried on real hardware: [what is missing](HARDWARE.md). The tests run on x86-64
+  Linux, the quickstart on ARM64 Linux too; macOS and hardware acceleration are not tried by this project
   ([issue 26](https://github.com/timetravel0/MBOS/issues/26)).
 - The kernel, drivers and desktop are [vibeOS](https://github.com/DimitriFourny/vibeOS), a
   demonstration by another author, with patches.
