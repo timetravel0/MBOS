@@ -7,7 +7,8 @@ means, what it depends on, and who approved it.**
 one place, link them instead of copying the number, and see what a change affects *before* saving
 it. Baselines, traceability and approval are there for every document you make, because they belong to the
 system and not to one application. MBOS is a **research prototype** to try and to judge, not a PLM, a SysML tool or
-production software: [limits](docs/LIMITS.md) · [comparison with the tools you use](docs/COMPARISON.md).
+production software: [limits](docs/LIMITS.md) · [comparison with the tools you use](docs/COMPARISON.md) ·
+[measured scoreboard, losses included](docs/SCOREBOARD.md) · [failure log](docs/FAILURES.md).
 
 ![MBOS asks before saving. The capacity of a drone's battery is being changed to 170: the change can
 affect Power budget and Endurance test plan directly, System design description in two steps;
@@ -25,6 +26,7 @@ git clone --depth 1 https://github.com/timetravel0/MBOS.git && cd MBOS
 bash quickstart.sh
 ```
 
+`bash quickstart.sh --verify` first says how far your computer is supported, and downloads nothing.
 A desktop opens in a window, with a synthetic drone in it: requirement REQ-014, the battery
 capacity it constrains, and four documents that use it.
 
@@ -38,6 +40,28 @@ capacity it constrains, and four documents that use it.
    interface document agreed with the supplier still keeps the old revision, because it is *pinned*.
 
 Each step with what you should see, and what to try next: **[docs/QUICKSTART.md](docs/QUICKSTART.md)**.
+
+## What works today
+
+<!-- generated from project.json: python3 arm64/facts.py --write (status) -->
+| Area | State | Limits |
+| --- | --- | --- |
+| Documents with revisions, fields, live and pinned links | **shipped** | 64 MB in all, 1 MB each; no units, no formulas, no check against a requirement |
+| Impact named before saving | **shipped** | in Documents only, not in the Editor; followers are not marked for review; beyond 256 none is named |
+| Baselines: make, compare, restore | **shipped** | always everything you can read; a baseline itself is not approved |
+| Approval by another person | **shipped** | one approver, one document at a time, no roles, no legal signature |
+| Persons, login, encrypted documents | **shipped** | one person at a time; not audited; files in Home are not encrypted |
+| Agents that propose and never approve | **shipped** | a script without an AI model; no sandbox |
+| Pins and required approvals named in the question | **in progress** | in the source, not in the published release |
+| Programs from outside the core | **in progress** | in the source, with [one example](docs/PROGRAMS.md); one document for each agent; built with the system, not installed |
+| Signed release | **in progress** | prepared; the published prerelease has checksums only |
+| Real ARM64 hardware | **planned** | QEMU only today; [what is missing](docs/HARDWARE.md) |
+| Followers marked for review (suspect links) | **planned** | nothing today: compare with a baseline |
+| Several persons at once, a server, exchange with CAD, PLM, ReqIF or SysML tools | **not planned** | use the tools that do it: [comparison](docs/COMPARISON.md) |
+<!-- end -->
+
+*Shipped*: in the published release, tested in the emulator. *In progress*: in the source or prepared. *Planned*: a
+[need](docs/ROADMAP.md#needs) without a date. What went wrong: [failure log](docs/FAILURES.md).
 
 ## The idea
 
@@ -113,15 +137,19 @@ An earlier Linux profile and an x86-64 kernel experiment were removed
 
 ## Project status
 
-Plan, milestones and current status: **[ROADMAP](docs/ROADMAP.md)**, the only place where status
-is stated, with CI evidence for each claim.
+Plan, milestones and current status: **[ROADMAP](docs/ROADMAP.md)**, with CI evidence
+for each claim. The table of what works is generated from [project.json](project.json), whose version and
+numbers a test compares with the code, the logs and the release page.
 
 ## Learn more
 
 | To understand | Read |
 |---|---|
 | The words, in systems-engineering terms | [Glossary](docs/GLOSSARY.md) |
-| Whether it is for you | [Limits](docs/LIMITS.md), [comparison](docs/COMPARISON.md) |
+| Whether it is for you | [Limits](docs/LIMITS.md), [comparison](docs/COMPARISON.md), [scoreboard](docs/SCOREBOARD.md) |
+| What went wrong | [Failure log](docs/FAILURES.md) |
+| How to add a program of yours | [Programs beside the system](docs/PROGRAMS.md) |
+| What real hardware needs | [Hardware](docs/HARDWARE.md) |
 | What is tested and how to repeat it | [Testing](docs/TESTING.md) |
 | Principles | [Manifesto](docs/MANIFESTO.md) |
 | How it is built | [Architecture](docs/ARCHITECTURE.md), [Metamodel](docs/METAMODEL.md), [decisions (ADRs)](docs/adr/) |

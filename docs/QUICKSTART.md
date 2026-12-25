@@ -15,7 +15,21 @@ git clone --depth 1 https://github.com/timetravel0/MBOS.git && cd MBOS
 bash quickstart.sh
 ```
 
-It downloads the published release (18 MB), checks it, puts the example in it and opens a
+`bash quickstart.sh --verify` says first how far your computer is supported and what is missing, and
+downloads nothing:
+
+<!-- generated from project.json: python3 arm64/facts.py --write (hosts) -->
+| Your computer | Tier | Why |
+| --- | --- | --- |
+| Linux on x86-64 | **fully supported** | every test of the project runs on it |
+| Linux on ARM64 | **best effort** | the quickstart is tested on it at each change; building and the other tests are not |
+| macOS on Apple Silicon | **best effort** | never tried by this project; issue 26 asks for it |
+| macOS on Intel | **best effort** | never tried by this project |
+| Linux inside Windows (WSL 2) | **best effort** | never tried by this project; the window needs WSLg |
+| Windows without WSL | **unsupported** | the scripts need a Unix shell; use WSL 2 |
+<!-- end -->
+
+The quickstart downloads the published release (18 MB), checks it, puts the example in it and opens a
 desktop in a window. If something is missing it says what, and how to get it.
 
 ## Six steps
@@ -65,7 +79,7 @@ followers on the right, the pinned link dotted.
    **Require approval**.
 
 From now on every change to it, yours too, waits in **Approvals** until another person who may edit
-it has read it whole. The documents of the example belong to the system, not to you, so they
+it has read it whole. Opened with nothing waiting, **Approvals** says who proposed and who approved what, and when. The documents of the example belong to the system, not to you, so they
 cannot be shared or made to require approval. If a document that requires approval has a live
 link to one that does not, changing the second needs no approval: pin what must not move.
 
@@ -77,7 +91,7 @@ this relates to PLM, SysML and requirements tools in the [comparison](COMPARISON
 | Command | What it does |
 |---|---|
 | `bash quickstart.sh --help` | the steps, in the order of the work |
-| `bash quickstart.sh --check` | says whether this computer has what is needed |
+| `bash quickstart.sh --verify` | says how far this computer is supported and whether it has what is needed |
 | `bash quickstart.sh --fresh` | starts the example again from nothing |
 | `bash quickstart.sh --from-source` | builds this checkout (Rust, about 2 GB of toolchain, some minutes) |
 

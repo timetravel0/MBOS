@@ -14,6 +14,7 @@ It checks that
   - every script answers --help with its use, an example and what it prints
   - the help of quickstart.sh names the workflow in order
   - scripts say what is missing in plain words, without a stack trace
+  - facts that several documents state are those of project.json (arm64/facts.py)
   - limits stated in docs/LIMITS.md are the ones in the code
   - the example repacks into the published image as the kitchen thread does, to the same bytes
     as the published demo image (needs the network once; not with --offline)
@@ -25,16 +26,19 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FRONT = ["README.md", "docs/QUICKSTART.md", "docs/GLOSSARY.md", "docs/COMPARISON.md", "docs/LIMITS.md",
-         "docs/TESTING.md"]
+         "docs/TESTING.md", "docs/SCOREBOARD.md", "docs/PROGRAMS.md", "docs/HARDWARE.md", "docs/FAILURES.md"]
 SCRIPTS = ["quickstart.sh", "arm64/run.sh", "arm64/stage.sh", "arm64/verify-upstream.sh",
            "arm64/host-app-tests.sh", "arm64/model-test.py", "arm64/challenge/compare.py", "arm64/seed-image.py",
-           "arm64/walkthrough.py", "arm64/docs-test.py", "arm64/release/boot.sh", "arm64/release/build.sh",
+           "arm64/walkthrough.py", "arm64/docs-test.py", "arm64/facts.py", "arm64/demo.py", "arm64/programs.sh", "arm64/programs-test.py",
+           "arm64/challenge/scoreboard.py", "arm64/release/boot.sh", "arm64/release/build.sh",
            "arm64/release/sign.sh", "arm64/release/sbom.py"]
 problems = []
+OUT = tempfile.TemporaryDirectory(prefix="mbos-docs-")
 
 
 def bad(what):
@@ -62,6 +66,14 @@ def anchors(text):
         h = re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", h)
         found.add(re.sub(r"[^\w\- ]", "", h.lower()).strip().replace(" ", "-"))
     return found
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / f"arm64/{name}.py")
+    loaded = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(loaded)
+    return loaded
 
 
 def links():
@@ -108,8 +120,9 @@ def screen():
     sources = "\n".join(read(p) for p in tracked("arm64/mbos/user/*.rs", "arm64/patches/*.patch", "arm64/se-example/*"))
     sources = sources.replace("\\u{2026}", "\u2026").replace("\\u{201c}", "\u201c")
     n = 0
-    steps = read("README.md").split("## Quickstart")[1].split("## The idea")[0]
+    steps = read("README.md").split("## Quickstart")[1].split("\n## ")[0]
     for doc, text in (("README.md", steps), ("docs/QUICKSTART.md", read("docs/QUICKSTART.md"))):
+        text = re.sub(r"<!-- generated.*?<!-- end -->", "", text, flags=re.S)  # not words of the screen
         words = re.findall(r"\*\*([^*]+)\*\*", prose(text)) + re.findall(r"(?<!\*)\*([^*\n]+)\*(?!\*)", prose(text))
         for word in words:
             word = " ".join(word.split())
@@ -143,6 +156,11 @@ def helps():
     print(f"ok   {len(SCRIPTS)} scripts explain themselves")
 
 
+def facts():
+    module("facts").check(bad=bad)
+    print("ok   facts as in project.json")
+
+
 def errors():
     empty = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
     for script, args, status, words in (
@@ -154,6 +172,10 @@ def errors():
             ("arm64/release/sign.sh", [], 2, "usage"),
             ("arm64/release/sign.sh", ["v0", "/nonexistent/key", "a@b"], 1, "Nothing was signed"),
             ("arm64/release/build.sh", ["1.0"], 1, "VERSION is like"),
+            ("arm64/challenge/scoreboard.py", ["--walkthrough", "/nonexistent"], 1, "First run"),
+            ("arm64/programs.sh", ["/nonexistent"], 1, "not a staged tree"),
+            ("arm64/demo.py", [], 2, "usage"),
+            ("arm64/demo.py", ["/nonexistent", "--out", OUT.name], 1, "No file was made"),
             ("arm64/release/boot.sh", ["--demo"], 1, "")):
         r = run(script, *args, cwd=ROOT, env=empty)
         said = r.stdout + r.stderr
@@ -181,10 +203,7 @@ def limits():
 
 
 def image():
-    spec = importlib.util.spec_from_file_location("seed", ROOT / "arm64/seed-image.py")
-    seed = importlib.util.module_from_spec(spec)
-    sys.dont_write_bytecode = True
-    spec.loader.exec_module(seed)
+    seed = module("seed-image")
     script = read("quickstart.sh")
     version = re.search(r"^version=(\S+)", script, re.M)[1]
     system_sha = re.search(r"^system_sha=(\w+)", script, re.M)[1]
@@ -205,7 +224,7 @@ def main():
     if sys.argv[1:] and sys.argv[1:] != ["--offline"]:
         print(__doc__.strip())
         return 0 if sys.argv[1] in ("-h", "--help") else 2
-    for check in (links, commands, screen, helps, errors, limits) + (() if sys.argv[1:] else (image,)):
+    for check in (links, commands, screen, facts, helps, errors, limits) + (() if sys.argv[1:] else (image,)):
         check()
     print(f"DOCS {'FAIL: ' + str(len(problems)) + ' problems' if problems else 'PASS'}")
     return 1 if problems else 0

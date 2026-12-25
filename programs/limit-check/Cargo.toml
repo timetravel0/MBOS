@@ -1,0 +1,20 @@
+[package]
+name = "limit-check"
+version = "0.1.0"
+edition = "2024"
+description = "Compares fields with their limits"
+
+[lib]
+name = "limit_check"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "limit-check"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+vibe-rt = { workspace = true }
+mbos-client = { workspace = true }

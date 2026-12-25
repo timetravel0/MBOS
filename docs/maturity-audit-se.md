@@ -127,6 +127,21 @@ Read one by one in README, QUICKSTART, GLOSSARY, COMPARISON and LIMITS. "Fixed" 
 
 Promises not kept that remain on the front door: none known.
 
+### The amendment: M6 to M8
+
+Added on the same day, after the owner's amendment; what was finished was not done again. Checked in the same way.
+
+| Asked | What there is | How it was checked |
+|---|---|---|
+| A scoreboard with method, raw times and losses | [Scoreboard](SCOREBOARD.md): five measures of nine better in MBOS, three in the folder of copies, one divided; six standing losses | `scoreboard.py` on real `.docx` and `.xlsx` files, opened also with two other libraries; the walkthrough on the published release. PLM tools not run: their makers' pages, linked |
+| One source of facts, and a check that fails | `project.json`, `arm64/facts.py` | made false on purpose, one at a time or together: a test count, a download size, a tier of support, a link. Each was reported and the exit status was 1 |
+| A status table with limits | README, generated | compared with the ROADMAP for what is planned |
+| Verify the host before anything is downloaded | `quickstart.sh --verify` | run on x86-64 Linux; the other answers with a false `uname`; ARM64 Linux in CI |
+| A demo only if it works | `arm64/demo.py`, once a week in CI, five kept | made; blocked when the pinned link of the example was made live on purpose; the sixth oldest deleted |
+| A failure log | [Failures](FAILURES.md), linked from the README | each line has its source |
+| The path to a board | [Hardware](HARDWARE.md) | no board was reachable. GICv2 and a start at EL2 tried in emulation. **Residual high**: nothing has run on real hardware |
+| An example outside the core, on a contract, pinned | [Programs](PROGRAMS.md), limit-check | started on the desktop, its proposal read and approved, in the demo check |
+
 ### The gate
 
 | Condition | Result |
@@ -135,6 +150,9 @@ Promises not kept that remain on the front door: none known.
 | Friction log closed, or carried with its severity | met: F5, F8, F12, F14, F15, F17, F18 carried |
 | No unkept claim on the front door | met, as read by an agent |
 | Comparison, limits and glossary present | met |
+| Scoreboard with its losses, linked beside the comparison (M6) | met |
+| A stale fact is found; status table and verify mode (M7) | met |
+| The demo is blocked when it does not work; failure log; an example on the contract (M8) | met; the real hardware part is a declared residual |
 
 The gate of the work order passes. It does not say that systems engineers will value MBOS: it says that they can now judge it.
 Promotion stays closed until the owner opens it.

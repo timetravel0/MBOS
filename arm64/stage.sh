@@ -8,7 +8,8 @@
 # arm64/mbos/xtask/*.rs -> xtask/src/, MBOS acceptance phases of the host tool;
 # arm64/mbos/assets/ -> assets/, files baked into the system image such as the guide).
 # The tree is a disposable git worktree of the submodule; its target/ is kept between runs.
-# Prints the tree's path. MBOS_STAGE overrides the location; MBOS_GUIDE selects seed files.
+# Prints the tree's path. MBOS_STAGE overrides the location; MBOS_GUIDE selects seed files;
+# MBOS_PROGRAMS=1 adds the programs from outside the core (arm64/programs.sh).
 set -euo pipefail
 case "${1:-}" in -h|--help) sed -n '2,/^set /p' "$0" | sed -e '/^set /d' -e 's/^# \{0,1\}//'; exit 0 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
@@ -58,4 +59,5 @@ if [ -n "${MBOS_GUIDE:-}" ]; then
 else
   cp -R "$here"/mbos/assets/. "$stage/assets/"
 fi
+if [ -n "${MBOS_PROGRAMS:-}" ]; then bash "$here/programs.sh" "$stage"; fi
 echo "$stage"

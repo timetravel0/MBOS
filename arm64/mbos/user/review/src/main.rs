@@ -103,8 +103,8 @@ fn when(ns: u64) -> String {
     }
     let d = DateTime::from_unix_ns(ns);
     format!(
-        "{:02}-{:02} {:02}:{:02}:{:02}",
-        d.month, d.day, d.hour, d.minute, d.second
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        d.year, d.month, d.day, d.hour, d.minute, d.second
     )
 }
 

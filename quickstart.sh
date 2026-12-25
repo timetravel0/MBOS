@@ -10,13 +10,14 @@ usage() {
   cat <<'TXT'
 MBOS quickstart: change an engineering parameter and see what depends on it, before saving.
 
-usage: bash quickstart.sh [--fresh] [--from-source] [--check] [QEMU options]
+usage: bash quickstart.sh [--fresh] [--from-source] [--verify] [QEMU options]
 
   (nothing)      download the published release once (18 MB, checked), put the example
                  documents in it and open the desktop in a QEMU window; nothing is compiled
   --fresh        forget what you did in the example and start again
   --from-source  build this checkout instead of downloading (needs Rust; see arm64/run.sh)
-  --check        say whether this computer has what is needed, and stop
+  --verify       say how far this computer is supported and whether it has what is needed,
+                 and stop: nothing is downloaded or started
   --help         this text
 
 The example is a drone: a requirement, a parameter it constrains, documents that follow the
@@ -50,7 +51,7 @@ while [ $# -gt 0 ]; do
     -h|--help) usage; exit 0 ;;
     --fresh) fresh=true ;;
     --from-source) source=true ;;
-    --check) check=true ;;
+    --verify|--check) check=true ;;
     *) break ;;
   esac
   shift
@@ -64,7 +65,26 @@ while [ $# -gt 0 ]; do
   extra+=("$1"); shift
 done
 
-if "$source"; then
+# How far this computer is supported. The same words are in project.json; arm64/facts.py compares.
+host="$(uname -s) $(uname -m)"
+case "$host" in
+  Linux\ *) case "$(uname -r)" in *[Mm]icrosoft*) host="$host WSL" ;; esac ;;
+esac
+case "$host" in
+  "Linux x86_64") tier="Linux on x86-64: fully supported (every test of the project runs on it)" ;;
+  "Linux aarch64") tier="Linux on ARM64: best effort (the quickstart is tested on it at each change; building and the other tests are not)" ;;
+  "Darwin arm64") tier="macOS on Apple Silicon: best effort (never tried by this project; issue 26 asks for it)" ;;
+  "Darwin x86_64") tier="macOS on Intel: best effort (never tried by this project)" ;;
+  Linux*WSL) tier="Linux inside Windows (WSL 2): best effort (never tried by this project; the window needs WSLg)" ;;
+  MINGW*|MSYS*|CYGWIN*) tier="Windows without WSL: unsupported (the scripts need a Unix shell; use WSL 2)" ;;
+  *) tier="$host: unsupported (nobody has tried it)" ;;
+esac
+if "$check"; then echo "$tier"; else echo "quickstart: $tier" >&2; fi
+case "$tier" in
+  *": unsupported "*) if "$check"; then exit 1; fi ;;
+esac
+
+if "$source" && ! "$check"; then
   options=(--se-example)
   if "$fresh"; then options+=(--fresh); fi
   exec bash "$here/arm64/run.sh" "${options[@]}" ${extra[@]+"${extra[@]}"}
@@ -88,7 +108,15 @@ if ! "$display" && ! grep -Eq '^(gtk|sdl|cocoa)' <<<"$windows"; then
   fail "this QEMU cannot open a window." \
     "  Debian, Ubuntu: sudo apt install qemu-system-gui" "Then run this again."
 fi
-if "$check"; then echo "quickstart: everything needed is installed"; exit 0; fi
+if "$check"; then
+  if "$source" && ! command -v cargo >/dev/null; then
+    fail "cargo is not installed; --from-source needs Rust, from https://rustup.rs. Without it: bash quickstart.sh"
+  fi
+  room=$(df -Pk "$here" | awk 'NR == 2 { print int($4 / 1024) }')
+  [ "$room" -ge 300 ] || fail "only $room MB are free here; about 300 MB are needed."
+  echo "$(qemu-system-aarch64 --version | head -1); curl, python3 and $room MB free: everything needed is here"
+  exit 0
+fi
 
 mkdir -p "$run"
 name="mbos-$version-arm64"

@@ -14,3 +14,4 @@ arm64/.stage-run/
 arm64/.quickstart/
 __pycache__/
 *.pyc
+arm64/.demos/

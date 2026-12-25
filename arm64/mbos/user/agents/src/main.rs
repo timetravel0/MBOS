@@ -3,7 +3,9 @@
 //!
 //! The program gets an agent's channel: it reads that document and may propose changes of
 //! it, or something to send about it. It decides nothing: what it proposes waits in
-//! Approvals. The only program so far is `/bin/scribe`, which is scripted.
+//! Approvals. MBOS has one such program, `/bin/scribe`, which is scripted. An image can carry
+//! others from outside the core (docs/PROGRAMS.md): `/share/mbos/programs` names them, and
+//! then the person chooses which one to start.
 //!
 //! Keyboard: Ctrl+Enter gives and starts, Ctrl+R starts the chosen agent again, Ctrl+D ends
 //! its grant.
@@ -22,13 +24,34 @@ use mbos_client::model::{Error as ModelError, review};
 use mbos_client::{Client, Failure};
 use vibe_app::{Context, WindowOptions};
 use vibe_rt::abi::signals;
-use vibe_rt::println;
 use vibe_rt::process::Command;
+use vibe_rt::{fs, println};
 use vibe_ui::*;
 
 vibe_rt::entry!(main);
 
-const PROGRAM: &str = "/bin/scribe";
+/// The program of the core, and what it does.
+const SCRIBE: (&str, &str) = ("scribe", "Summary of the first line");
+/// The programs from outside in this image, one `name|what it does` a line. The image is
+/// read-only: who built it decided what is in it.
+const LIST: &str = "/share/mbos/programs";
+
+fn programs() -> Vec<(String, String)> {
+    let more = fs::read_to_string(LIST).unwrap_or_default();
+    let named = |n: &str| {
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let mut all = Vec::from([(SCRIBE.0.into(), SCRIBE.1.into())]);
+    all.extend(
+        more.lines()
+            .filter_map(|l| l.split_once('|'))
+            .filter(|(n, _)| named(n))
+            .map(|(n, what)| (n.into(), review::visible(what))),
+    );
+    all
+}
 
 #[derive(Clone, Debug)]
 enum Msg {
@@ -55,6 +78,7 @@ struct Agents {
     list: WidgetId,
     name: WidgetId,
     what: WidgetId,
+    which: WidgetId,
     title: WidgetId,
     text: WidgetId,
     again: WidgetId,
@@ -62,6 +86,7 @@ struct Agents {
     status: WidgetId,
     agents: Vec<AgentInfo>,
     names: Vec<Entry>,
+    programs: Vec<(String, String)>,
     shown: Option<u32>,
 }
 
@@ -97,6 +122,7 @@ impl Agents {
             list: WidgetId::NONE,
             name: WidgetId::NONE,
             what: WidgetId::NONE,
+            which: WidgetId::NONE,
             title: WidgetId::NONE,
             text: WidgetId::NONE,
             again: WidgetId::NONE,
@@ -104,8 +130,15 @@ impl Agents {
             status: WidgetId::NONE,
             agents: Vec::new(),
             names: Vec::new(),
+            programs: programs(),
             shown: None,
         };
+        let offered: Vec<String> = a
+            .programs
+            .iter()
+            .map(|(name, what)| format!("{name}: {what}"))
+            .collect();
+        let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
         ui.build(|b| {
             b.column().fill().children(|b| {
                 b.row().fill().align_items(Align::Stretch).children(|b| {
@@ -131,6 +164,9 @@ impl Agents {
                                         .on_submit(Msg::Give)
                                         .bind(&mut a.name);
                                     b.dropdown(&[""], 0).bind(&mut a.what);
+                                    if offered.len() > 1 {
+                                        b.dropdown(&offered, 0).bind(&mut a.which);
+                                    }
                                     b.button("Give and start")
                                         .icon(Icon::Play)
                                         .primary()
@@ -298,12 +334,20 @@ impl Agents {
             Ok(h) => h,
             Err(f) => return self.say(ui, &describe(f)),
         };
-        match Command::new(PROGRAM).handle(h).spawn() {
+        let at = if self.which == WidgetId::NONE {
+            0
+        } else {
+            ui.selected(self.which).unwrap_or(0)
+        };
+        let Some((name, _)) = self.programs.get(at) else {
+            return;
+        };
+        match Command::new(&format!("/bin/{name}")).handle(h).spawn() {
             Ok(p) => {
-                println!("agents: started {agent} (pid {})", p.pid());
+                println!("agents: started {agent} with {name} (pid {})", p.pid());
                 self.say(ui, "Started: what it proposes waits in Approvals");
             }
-            Err(e) => self.say(ui, &format!("Cannot start {PROGRAM} ({e:?})")),
+            Err(e) => self.say(ui, &format!("Cannot start {name} ({e:?})")),
         }
     }
 

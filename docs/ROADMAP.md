@@ -2,7 +2,9 @@
 
 **This file is the only authoritative source for milestones, exit criteria and status.**
 Other documents link here and never restate milestone definitions or status (CI enforces this
-for headings in README, CONTRIBUTING and docs). History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
+for headings in README, CONTRIBUTING and docs). The one exception is generated: the README's table of what works,
+from `project.json`; a test compares the version, the numbers and whether the release is signed with the documents, the
+test logs and the release page, and what is called planned with [Needs](#needs). The other states are written by hand. History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
 requirement definitions in [REQUIREMENTS](REQUIREMENTS.md), scenarios in the
 [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md).
 
@@ -13,7 +15,7 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started** · **Retired** (removed with its profile, evidence kept as history).
 
-Last updated on 2026-12-25 (last entry below). The retired v0.4.x evidence is from
+Last updated on 2026-12-25 (last entries below). The retired v0.4.x evidence is from
 [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
 and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green.
 ARM64 evidence is recorded in its entries below; status claims for it need evidence from
@@ -40,6 +42,24 @@ governance (P0, ADR-0028, below), baselines / configuration management.
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Open | On ARM64 (ADR-0033, last entries), with a scripted agent and a simulated receiver: capability-scoped channel, durable proposals and effects, stale approval denial, idempotent effects. Missing: execution of agents in a sandbox, live AI client acceptance and fixture, mixed-format import quality, review metrics |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Retired (ADR-0026) | |
 | v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts, documented trust model | Not started | |
+
+## Needs
+
+What an example, a measure or a reader needed and MBOS did not have. This is where new work comes from: a line enters
+because something was tried and stopped here, with who asks; no line has a date. When one is taken up it gets exit criteria above.
+
+| Need | Asked by | Today |
+|---|---|---|
+| Real ARM64 hardware | the maturity work order, M8 | QEMU only; gate, steps and three missing drivers in [HARDWARE](HARDWARE.md) |
+| Followers marked for review (suspect links) | the [audit](maturity-audit-se.md), F12; the [scoreboard](SCOREBOARD.md) | nothing marks them |
+| A grant over several documents in Agent grants | limit-check: the limit is in REQ-014 and the value in Battery capacity, so 187.5 had to be copied beside the value | the service takes up to 64 documents for a grant, the application gives one |
+| Decimal numbers and units in fields | limit-check, which reads numbers out of text; oracle ASC-01.units | text, whole numbers, yes/no, links |
+| A finding that says it is old when its value changes | limit-check: its field stays until it is started again | a field is a value like any other |
+| Adding a program without building the system | limit-check | `arm64/programs.sh` at build time |
+| A sandbox for programs | [ADR-0033](adr/0033-arm64-governed-agents.md); any program one has not read | a grant limits documents, not files in Home or the network |
+| The question before saving, in the Editor | [issue 29](https://github.com/timetravel0/MBOS/issues/29) | Documents only |
+| Impact lists beyond 256 | the scoreboard: a search named 1,000 followers, MBOS none | says that it was cut, names none |
+| The built-in guide in English | the audit, F17 | Italian |
 
 ## v0.4 exit criteria
 
@@ -363,3 +383,11 @@ Maturity for systems engineers (2026-12-25, [work order](opus-prompt-maturity-se
 Evidence, commit `46dda21`, [ARM64 run 51719057651](https://github.com/timetravel0/MBOS/actions/runs/51719057651), both jobs green: 153 model host tests, 5 random, 9 passing oracles of the Challenge Suite (14 fail, no scenario passes as a whole), MBOS MODEL ACCEPTANCE PASS (223 checks), desktop e2e 718 checks (301 MBOS), kitchen thread 31 (29 before), quickstart and approval walked on the build. [Verification run 51719057568](https://github.com/timetravel0/MBOS/actions/runs/51719057568): documents, and the quickstart on the published release from a clone, first success after 17.3 s. Screenshots inspected, from the same tree on the development host: the question with a pin and with a follower that requires approval, the baseline compared and restored, the Thread view. The commits after it change documents and the signing script, and have complete runs of their own before the merge.
 
 `v0.5.0-research.2` prepared, not signed: built twice from `46dda21`, same bytes, one machine (x86-64 Linux); the kernel is byte for byte the one of `v0.5.0-research.1`; its SPDX file passes `spdx-tools` 0.8.5, as the published one does. The digests to sign are those of the build the owner makes at the commit he tags. Waiting for the owner: `bash arm64/release/build.sh v0.5.0-research.2`, then `bash arm64/release/sign.sh v0.5.0-research.2 KEY EMAIL`. Residual, not closed: the points carried in the audit, above all no suspect links, the built-in guide in Italian, no trial by a systems engineer or any outside person.
+
+Maturity amendment (2026-12-25, [work order](opus-prompt-maturity-se.md), milestones M6 to M8; [audit](maturity-audit-se.md)). Nothing signed, tagged, released or promoted; the launch drafts are untouched. A [scoreboard](SCOREBOARD.md) of one task with a folder of office files, with MBOS and as other tools document it, losses included; one source for repeated facts (`project.json`) and a check of documents, scripts, test logs and release page against it; a status table in the README; `quickstart.sh --verify`; demo images made only if a script can start them, type, click and see the result, weekly, five kept; a [failure log](FAILURES.md); the [path to a real board](HARDWARE.md); the section [Needs](#needs); programs from outside the core on a [contract](PROGRAMS.md), pinned (ADR-0035), and the first, limit-check. No new request to the service and no change to the model or the kernel: Agent grants can start another program with the same channel, only in an image built with `MBOS_PROGRAMS=1`.
+
+Evidence, commit `b70886b`, [ARM64 run 51786588755](https://github.com/timetravel0/MBOS/actions/runs/51786588755), the MBOS job green: 153 model host tests, 5 random, 9 passing oracles (14 missing capabilities, no scenario passes as a whole), 223 acceptance checks, desktop e2e 718 (301 MBOS), kitchen thread 31, the numbers in the logs equal to `project.json`, ten tries to get a wrong program into an image all answered as they should, limit-check started on the desktop and its proposal approved, a demo made. [Verification run 51786588775](https://github.com/timetravel0/MBOS/actions/runs/51786588775), green: the quickstart on the published release from a clone, on x86-64 and, for the first time, on an ARM64 machine (emulated there too). Screenshots inspected, from the same tree on the development host: approval by the second person, the audit with the year, Agent grants with limit-check, its proposal, the document after it.
+
+The other job of that run, on the unmodified upstream, was red: `second_woken_thread_preempts_once_due` woke 12,067 μs late. It has failed in 3 of 39 runs since 20 December, by 12,037, 12,067 and 12,197 μs, always in its first round, where the runs that pass show 2.4 to 2.9 ms. So the cause given in an entry above, a runner that stalled, is unlikely; the true one is not known. The test is not changed and can fail again. The commit of this entry changes documents only and has a complete green run of its own before it is merged.
+
+Independent review at `cba8f75` by a separate agent: 1 critical, 8 important, 10 minor. Critical, fixed before the merge: an outside program with a second binary named like one of the core was accepted and would have replaced it, the document service included. All the others fixed too; the fixes have tests and were not reviewed again. Residual, not closed: nothing has run on real hardware (three drivers and a correction of the first console are missing); programs have no sandbox; links to other sites are not checked by a test, and one was found dead by hand; no person was timed; no PLM or requirements tool was run; still no systems engineer has tried MBOS.
