@@ -178,6 +178,77 @@ claims, comparison/limits/glossary live. Only when this gate passes
 may promotion be *proposed* to Daniele — publishing anything remains
 his decision.
 
+## Amendment (owner, 25 Dec 2026) — method borrowed from Impossible OS
+
+Daniele asked what MBOS should take from
+`rizonesoft/impossible-os` (GPL-3.0; method only, never code — MBOS
+stays Apache-2.0). The answer, integrated here: not its product
+(Win32 clone, scale, 245 roadmap files, line-count badges), but its
+presentation and verification discipline. If M0–M5 are already done
+when you read this, execute this amendment as follow-on milestones
+M6–M8 without redoing finished work; the maturity gate then includes
+the amendment gates below.
+
+### M6 — Measured scoreboard, losses published
+
+Impossible OS rule: a claim is "planned" until measured against the
+incumbents, and the numbers are published also where it loses.
+
+- Run the same systems-engineering task three ways: MBOS, a
+  spreadsheet/document-copy workflow, and established PLM/MBSE
+  practice (documented behaviour, attributed, where a licensed tool
+  cannot be run). Task: change one constrained parameter; find every
+  affected document; identify what an approved baseline pins;
+  reconstruct who approved what, when.
+- Measure and publish in `docs/SCOREBOARD.md`: time to impact answer,
+  number of copied values that can drift, steps to reconstruct the
+  approval history — including every dimension where MBOS loses
+  (scale, integrations, standards, multi-user, maturity).
+- No superlative survives without a number or an attribution next to
+  it. This page extends, and must agree with, the M2 comparison.
+
+Gate: scoreboard committed with method, raw timings and losses;
+README links it next to the comparison, not buried.
+
+### M7 — One source of facts, drift check, status table
+
+The anti-copy system applies its own rule to itself.
+
+- Project facts (version, test/check counts, release status, timings)
+  live in one machine-readable source (e.g. `project.json`); README
+  and docs either generate from it or are checked against it. A
+  drift check in the local/CI test path fails on a stale fact, a
+  dead link, or a number that disagrees with the source.
+- README gains a status table, area by area: shipped / in progress /
+  planned, with the limits from M2 visible in the same table — not
+  only in a separate document.
+- `quickstart.sh --verify` (or equivalent) checks the host and prints
+  supported-host tiers honestly (fully supported / best effort /
+  unsupported) before anything downloads or boots.
+
+Gate: deliberately stale a fact and show the check failing; status
+table and verify mode committed and exercised from a fresh clone.
+
+### M8 — Gated demo, failure log, programs beside the system
+
+- Demo discipline: a periodic QEMU demo image/artifact is produced
+  only when a scripted check can boot it, type, click and see the
+  quickstart result; keep the last five. A finished checklist is not
+  a finished system: tester-found faults go into a public failure
+  log / roadmap entries with the same prominence as features.
+- Real-hardware gate: declare the path to one ARM64 board (e.g.
+  Raspberry Pi class) as the "works on real hardware" criterion,
+  execute it if hardware is reachable from the environment, else
+  leave it as a declared residual with exact steps for Daniele.
+- Programs beside the system: example apps/agents live outside the
+  core against a documented contract, imported/pinned at a known
+  revision; what an example needs from MBOS becomes a roadmap entry
+  by itself. Needs drive the roadmap; invented features do not.
+
+Gate: demo gate script passes or honestly blocks publication;
+failure log live; at least one external example runs against the
+contract, or the blocker is declared with evidence.
+
 ## Rules
 
 - **ARM64 only.** No platform widening, no x86 promises.
@@ -199,7 +270,7 @@ his decision.
 
 ## Report format
 
-Final report in **Italian**, per milestone M0–M5: what shipped
+Final report in **Italian**, per milestone M0–M5 plus amendment M6–M8 where executed: what shipped
 (commit links), measured evidence (timings before/after, test
 results), gate status, residuals declared (including the exact
 signing step waiting on Daniele), and a one-line verdict on whether
