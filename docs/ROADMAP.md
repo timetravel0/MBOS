@@ -13,7 +13,7 @@ guarantees. A status changes only with linked evidence for an exact commit.
 Status values: **Done** (all exit criteria have evidence) · **Open** (work started, criteria
 missing) · **Not started** · **Retired** (removed with its profile, evidence kept as history).
 
-Last updated by the M0 audit of 2026-12-23 (last entry below). The retired v0.4.x evidence is from
+Last updated on 2026-12-25 (last entry below). The retired v0.4.x evidence is from
 [verification run 47449219961](https://github.com/timetravel0/MBOS/actions/runs/47449219961)
 and [boot run 47449220054](https://github.com/timetravel0/MBOS/actions/runs/47449220054), all steps green.
 ARM64 evidence is recorded in its entries below; status claims for it need evidence from
@@ -357,3 +357,9 @@ points at `3fc42ca`, the commit that was built. Residual, not closed: no
 signature on this prerelease; the QEMU walkthrough was not repeated on the
 publishing machine (no QEMU there), so it rests on the walkthrough and the
 green ARM64 run recorded above.
+
+Maturity for systems engineers (2026-12-25, [work order](opus-prompt-maturity-se.md), milestones M0 to M5; [audit](maturity-audit-se.md)). Nothing signed, tagged, published or promoted; the launch drafts are untouched. A quickstart with an engineering example on the published release, glossary, comparison, limits, testing; the question before a change names the pinned documents and the followers that require approval; Documents reads the list of persons again at each sharing (a defect: a person added while it was open was not known); messages without internal names; `--help` for every script; the documents and the quickstart tested in CI. No change to the model, the service, the kernel or a trust boundary: the applications make more read requests of kinds that exist, each checked as before.
+
+Evidence, commit `46dda21`, [ARM64 run 51719057651](https://github.com/timetravel0/MBOS/actions/runs/51719057651), both jobs green: 153 model host tests, 5 random, 9 passing oracles of the Challenge Suite (14 fail, no scenario passes as a whole), MBOS MODEL ACCEPTANCE PASS (223 checks), desktop e2e 718 checks (301 MBOS), kitchen thread 31 (29 before), quickstart and approval walked on the build. [Verification run 51719057568](https://github.com/timetravel0/MBOS/actions/runs/51719057568): documents, and the quickstart on the published release from a clone, first success after 17.3 s. Screenshots inspected, from the same tree on the development host: the question with a pin and with a follower that requires approval, the baseline compared and restored, the Thread view. The commits after it change documents and the signing script, and have complete runs of their own before the merge.
+
+`v0.5.0-research.2` prepared, not signed: built twice from `46dda21`, same bytes, one machine (x86-64 Linux); the kernel is byte for byte the one of `v0.5.0-research.1`; its SPDX file passes `spdx-tools` 0.8.5, as the published one does. The digests to sign are those of the build the owner makes at the commit he tags. Waiting for the owner: `bash arm64/release/build.sh v0.5.0-research.2`, then `bash arm64/release/sign.sh v0.5.0-research.2 KEY EMAIL`. Residual, not closed: the points carried in the audit, above all no suspect links, the built-in guide in Italian, no trial by a systems engineer or any outside person.
