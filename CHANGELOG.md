@@ -1,6 +1,24 @@
 # Changelog
 
-## v0.5.0-research.1 (proposed; tagged only by the owner)
+What the versions mean: [RELEASING](docs/RELEASING.md#versions).
+
+## v0.5.0-research.2 (prepared; signed, tagged and published only by the owner)
+For readers who know systems engineering. What was found and what was done:
+[maturity audit](docs/maturity-audit-se.md).
+
+- **Quickstart** with an engineering example, in English: `quickstart.sh`, [steps](docs/QUICKSTART.md),
+  `boot.sh --example`, `run.sh --se-example`. It uses the published release; nothing is compiled.
+- The question before a change names the pinned documents and the followers that require approval.
+- Fixed: Documents did not know a person added while it was open, and said that nobody had an account.
+- Messages of the applications say what happened and what to do; internal error names are gone.
+- [Glossary](docs/GLOSSARY.md), [comparison](docs/COMPARISON.md), [limits](docs/LIMITS.md),
+  [testing](docs/TESTING.md); README rewritten; the metamodel page no longer describes what was removed.
+- Every script answers `--help`. `arm64/docs-test.py` and `arm64/walkthrough.py` check the documents and walk
+  the quickstart on the real desktop, in CI.
+- Release: an owner's script that signs, tags and verifies (`arm64/release/sign.sh`), instructions for users
+  who verify, what version numbers mean.
+
+## v0.5.0-research.1 (prerelease, 2026-12-24, unsigned by the owner's decision)
 First research release. What it is not and its limits: [release notes](docs/RELEASE_NOTES.md).
 Evidence: [ROADMAP](docs/ROADMAP.md).
 

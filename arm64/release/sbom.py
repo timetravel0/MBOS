@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """SPDX 2.3 list of what a release contains. Called by build.sh; prints JSON.
 
+usage: sbom.py VERSION COMMIT UPSTREAM UNIX_TIME METADATA.json STAGE_DIR FILE...
+example: see build.sh; there is no need to call it by hand
+output: the SPDX document on standard output
+
 The crates are those `cargo metadata` reaches, without development dependencies, from the
 kernel, the boot loader and the programs in /bin. The build tool (xtask) is not shipped.
 """
 import datetime, hashlib, json, os, sys
 
+if len(sys.argv) < 8 or sys.argv[1] in ("-h", "--help"):
+    print(__doc__.strip())
+    sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
 version, commit, upstream, when, metadata, stage, *files = sys.argv[1:]
 stage = os.path.realpath(stage)
 meta = json.load(open(metadata))
