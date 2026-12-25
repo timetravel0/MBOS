@@ -3,76 +3,96 @@
 **Your operating system stores files. MBOS knows what your information
 means, what it depends on, and who approved it.**
 
-![MBOS desktop, recorded in QEMU. The amount of a budget is changed from 50000 to 60000; before
-saving, a question names the two documents that follow it; the budget is saved as revision 3; the
-report's live link now leads to revision 3, the contract stays pinned to revision 2; the Thread
-view shows what the budget rests on and what depends on it.](docs/assets/mbos-hero.gif)
+**For systems engineers:** put a requirement, a design parameter and the documents that use it in
+one place, link them instead of copying the number, and see what a change affects *before* saving
+it. Baselines, traceability and approval are there for every document you make, because they belong to the
+system and not to one application. MBOS is a **research prototype** to try and to judge, not a PLM, a SysML tool or
+production software: [limits](docs/LIMITS.md) · [comparison with the tools you use](docs/COMPARISON.md).
 
-<sub>Real capture of the desktop in QEMU, cut and enlarged; the captions are added below the
-picture.</sub>
+![MBOS asks before saving. The capacity of a drone's battery is being changed to 170: the change can
+affect Power budget and Endurance test plan directly, System design description in two steps;
+documents that pin a revision are not affected.](docs/assets/quickstart-impact.png)
 
-MBOS is a research operating environment for people tired of copies. Every
-piece of information is a **model object** with an identity, an owner and a
-history, kept in one append-only, hash-chained, encrypted journal — the
-authoritative source of truth (ASOT).
+<sub>Real capture of the desktop in QEMU, at step 5 of the quickstart.</sub>
 
-- **Documents link to information instead of copying it.** A report follows
-  the current revision; a contract pins the revision that was agreed.
-- **Impact before change.** Ask "what depends on this?" and see the answer,
-  direct and transitive, before committing a change in Documents.
-- **Approval is built in.** A governed document changes only through a
-  proposal another person reads whole and approves. Agents propose;
-  persons decide.
-- **History that adds up.** Who changed what, when, with what authority —
-  and any past state can be rebuilt, compared and restored.
+## Quickstart
 
-**What it is not:** production software, a security product, or its own kernel. It runs only in QEMU,
-on a pinned [vibeOS](docs/ARM64_INTEGRATION.md); the compositor is trusted, files in Home are not
-encrypted, programs have no sandbox. [All the limits](docs/RELEASE_NOTES.md#known-limits).
+Needs git, curl, Python 3 and [QEMU](https://www.qemu.org/download/) 8 or later (`brew install qemu`, or
+`sudo apt install qemu-system-arm qemu-system-gui`), on macOS or Linux. Nothing is compiled:
 
-[Try it](#try-it) · [Usage](docs/USAGE.md) · [Threat model](docs/THREAT_MODEL.md) ·
-[Evidence](docs/ROADMAP.md)
+```sh
+git clone --depth 1 https://github.com/timetravel0/MBOS.git && cd MBOS
+bash quickstart.sh
+```
 
-## The problem
+A desktop opens in a window, with a synthetic drone in it: requirement REQ-014, the battery
+capacity it constrains, and four documents that use it.
 
-The same fact lives in many places. A budget figure sits in a spreadsheet, is copied into a
-report, a contract and a configuration file, and a service runs with it. When it changes:
+1. Open **Documents** (launcher, bottom left) and create the first account: any name, any password of
+   8 characters or more. A recovery key is shown once; write it down if you will keep the documents.
+2. Press **Ctrl+H**, type `PDR`, press Enter: a **baseline**, the exact revision of every document.
+   Close that window.
+3. Click `capacity_wh = "190"` under Details, write `170` in the box below, press **Set**. **Before
+   saving, MBOS names the documents that follow the change.** Press **Set** again to save.
+4. Press **Ctrl+H** and choose **What differs now**: one value changed, two documents follow it, and the
+   interface document agreed with the supplier still keeps the old revision, because it is *pinned*.
 
-- copies drift apart, and nobody knows which one is right;
-- nobody can tell what else depends on it before changing it;
-- history and approvals live in different tools, if anywhere;
-- permissions are defined again in every place the value appears.
+Each step with what you should see, and what to try next: **[docs/QUICKSTART.md](docs/QUICKSTART.md)**.
 
 ## The idea
 
-In MBOS every piece of information is a **model object** with an identity, an owner and a
-history, stored in one **append-only journal**: the authoritative source of truth (ASOT).
-
-- **Documents link to information instead of copying it.** A report links to the budget and
-  follows its current revision. A contract can instead *pin* the revision that was approved.
-- **Every change is traceable.** Who changed what, when, and with what authority. The journal is
-  hash-chained, so tampering is detectable, and any past state can be rebuilt.
-- **Impact before change.** Ask "what depends on this?" and get a preview before committing.
-- **Applications share objects, not copies.** Documents, the Editor and Thread open the same
-  object through one model service that checks every request.
-- **An agent is a proposer, not an authority.** Agents can read what they are granted and propose
-  changes; a person approves them. The agent of today is a script, without an AI model.
-
 ```text
-budget, revision 1 (50 000)  ◄── report    live link: leads to revision 1
-                             ◄── contract  pinned to revision 1
+Battery capacity, revision 2 (190 Wh)  ◄── Power budget     live link: follows
+                                       ◄── Battery ICD      pinned to revision 2
 
-budget, revision 2 (60 000)  ◄── report    the same link now leads to revision 2
-        revision 1           ◄── contract  still revision 1, as approved
-impact(budget)   =   [report]
+Battery capacity, revision 3 (170 Wh)  ◄── Power budget     the same link now leads to revision 3
+                 revision 2            ◄── Battery ICD      still revision 2, as agreed
+affected   =   Power budget, and what follows it in turn
 ```
 
-## Try it
+- **Documents link to information instead of copying it.** A *live* link follows the current
+  revision; a *pinned* link keeps the one that was agreed.
+- **Impact before change.** Documents asks before saving and names what follows, directly and through
+  others. It says what depends on the value, not whether the value is right.
+- **Every change has a history.** Who, when, from which program, and why if a reason was given. Every
+  revision stays, a date in the past can be looked at, an old revision comes back as a new one.
+- **Baselines** keep the exact revision of every document under a name; compare one with now, or restore it.
+- **Approval, when you ask for it.** A document that requires approval changes only through a proposal
+  that another person reads whole and approves.
+- **An agent proposes and never approves.** Today's agent is a script, without an AI model.
 
-MBOS runs as an ARM64 desktop in [QEMU](https://www.qemu.org/download/) 8 or later, on macOS or
-Linux. Nothing to compile: install QEMU (`brew install qemu`, or
-`apt install qemu-system-arm qemu-system-gui`), then paste this in a terminal. It downloads
-about 35 MB, checks every file and boots:
+In the terms of configuration management: a document is a configuration item, and
+[the glossary](docs/GLOSSARY.md) says where MBOS means less than the usual word.
+
+Documents, links, history, baselines and approvals are kept in one append-only file, the *journal*,
+encrypted, each record chained to the one before by its hash. What the applications show is rebuilt from
+it. Ordinary files in Home are outside it.
+
+![The same idea on another example, a kitchen renovation with texts in Italian: a budget goes from
+50000 to 60000, a question names the two documents that follow it, the report's link leads to the new
+revision and the contract stays pinned.](docs/assets/mbos-hero.gif)
+
+<sub>Real capture, cut and enlarged; captions added below the picture. The example is the kitchen
+demonstration of the release.</sub>
+
+## What MBOS is not
+
+- **Not a PLM, requirements or SysML tool**, and no standard is implemented. Nothing is computed or checked
+  against a requirement; followers are not marked for review. [Comparison](docs/COMPARISON.md).
+- **Not production software and not a security product.** Not audited. Files in Home are not encrypted,
+  programs have no sandbox, the desktop is trusted to say who is logged in.
+- **Not its own kernel:** a pinned upstream ARM64 kernel and desktop, [vibeOS](docs/ARM64_INTEGRATION.md).
+- **ARM64 only, in QEMU only.** Never tried on real hardware.
+- **Not signed yet:** the published prerelease has checksums and no signature.
+- **Not a claim that its mechanisms are new.** The hypothesis is that putting them under every application
+  gives measurable benefits; that is not shown yet.
+
+[All the limits, with sizes](docs/LIMITS.md).
+
+## Other ways to start
+
+The published release without cloning, with the kitchen renovation (texts in Italian). About 35 MB,
+every file checked:
 
 ```sh
 mkdir mbos && cd mbos && v=v0.5.0-research.1
@@ -80,42 +100,16 @@ curl -fL --remote-name-all "https://github.com/timetravel0/MBOS/releases/downloa
   shasum -a 256 -c SHA256SUMS && bash boot.sh --demo
 ```
 
-If this answers 404, that release is not on the
-[Releases page](https://github.com/timetravel0/MBOS/releases) yet: build from source, below.
-
-1. Open **Documents** from the launcher (bottom left).
-2. **Create the first account** when asked: any name, any password of 8 characters or more.
-3. **Write down the recovery key. It is shown once.** Without it and without the password the
-   documents cannot be opened again.
-4. A synthetic kitchen renovation is loaded, with texts in Italian. Press **Ctrl+G** to see what
-   the selected document rests on and what depends on it.
-5. Close that window, select **Budget cucina**, click its field `importo` in Details, write
-   60000 and press **Set**: before saving, MBOS names the documents that follow the budget.
-
-Each step, and every other feature, is in the **[usage and test manual](docs/USAGE.md)** with its
-expected result.
-
-**From source** (git and [Rust](https://rustup.rs) too; about 2 GB of toolchain, then a build of a
-few minutes the first time):
+From source, with the drone ([Rust](https://rustup.rs) too; about 2 GB of toolchain, then a build of some
+minutes the first time):
 
 ```sh
 git clone --recurse-submodules https://github.com/timetravel0/MBOS.git && cd MBOS
-bash arm64/run.sh --thread-demo
+bash arm64/run.sh --se-example
 ```
 
-## What MBOS is not (yet)
-
-- Not production software and not a security product: a research prototype.
-- Not its own kernel: it runs on a pinned upstream ARM64 kernel and runtime (vibeOS).
-- Not a fully encrypted disk: documents and their history are, files in Home are not. The
-  compositor is trusted to say who is at the desk. Programs have no sandbox.
-- Not tried on real hardware: QEMU only.
-- Not a claim that its individual mechanisms are new. The hypothesis is that integrating them
-  into one operating environment gives measurable benefits.
-
-An earlier Linux profile (host CLI, boot appliance, web gateway) and an x86-64 kernel
-experiment were removed ([ADR-0026](docs/adr/0026-arm64-only.md)); they remain at git tag
-`linux-final`.
+An earlier Linux profile and an x86-64 kernel experiment were removed
+([ADR-0026](docs/adr/0026-arm64-only.md)); they remain at git tag `linux-final`.
 
 ## Project status
 
@@ -126,6 +120,9 @@ is stated, with CI evidence for each claim.
 
 | To understand | Read |
 |---|---|
+| The words, in systems-engineering terms | [Glossary](docs/GLOSSARY.md) |
+| Whether it is for you | [Limits](docs/LIMITS.md), [comparison](docs/COMPARISON.md) |
+| What is tested and how to repeat it | [Testing](docs/TESTING.md) |
 | Principles | [Manifesto](docs/MANIFESTO.md) |
 | How it is built | [Architecture](docs/ARCHITECTURE.md), [Metamodel](docs/METAMODEL.md), [decisions (ADRs)](docs/adr/) |
 | How it is secured | [Security](docs/SECURITY.md), [Threat model](docs/THREAT_MODEL.md) |

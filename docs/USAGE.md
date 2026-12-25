@@ -1,6 +1,7 @@
 # MBOS usage and test manual
 
 Detailed commands, expected outputs and failure cases for every feature. For what MBOS is and why, start from the [README](../README.md). Status: [ROADMAP](ROADMAP.md).
+New here? Start with the [quickstart](QUICKSTART.md); the words are in the [glossary](GLOSSARY.md).
 ## ARM64 desktop
 
 `bash arm64/run.sh` stages the tree, builds and opens the desktop in a QEMU window at
@@ -162,7 +163,8 @@ links (with "direct" or "N steps"; a cycle counts each document once), or "Affec
 other documents". Documents that pin one of its revisions are listed apart as **Pinned
 (not affected)**: a pinned link never follows later changes. Before Set, Remove, Apply
 type, Restore this revision or Import as a new revision changes a document that affects
-others, Documents names them and asks for a confirmation; the model service still checks
+others, Documents names them, the documents that pin a revision of it (they keep it) and those that
+require approval (nobody approves them again for this), and asks for a confirmation; the model service still checks
 the change when it is saved. The confirmation is not bound to the journal head: a live
 link added from another window after it is shown is not listed. Past 256 affected
 documents the list says "more than 256". The Editor shows no impact and asks nothing when
@@ -280,6 +282,7 @@ checks. See [ADR-0021](adr/0021-arm64-model-service.md) for the service boundary
 acceptance requirements.
 
 ## Documentation
+- [Quickstart](QUICKSTART.md), [glossary](GLOSSARY.md), [comparison](COMPARISON.md), [limits](LIMITS.md), [testing](TESTING.md)
 - [Manifesto](MANIFESTO.md)
 - [Architecture](ARCHITECTURE.md)
 - [Metamodel](METAMODEL.md)

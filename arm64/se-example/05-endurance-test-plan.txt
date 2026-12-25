@@ -1,0 +1,7 @@
+Endurance test plan
+
+Verifies REQ-014: hover at maximum take-off mass until the reserve is
+reached, three runs, the shortest one counts. The battery under test has
+the current capacity.
+@link verifies 02-endurance-requirement.txt live
+@link battery 01-battery-capacity.txt live

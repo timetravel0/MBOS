@@ -1,0 +1,5 @@
+System design description
+
+Section 4, power. The architecture follows the current power budget, and
+through it the current battery capacity.
+@link power_budget 03-power-budget.txt live

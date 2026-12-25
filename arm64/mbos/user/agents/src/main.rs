@@ -74,7 +74,15 @@ fn describe(f: Failure) -> String {
             "Too many agents at work: end one of them first".into()
         }
         Failure::Service(ModelError::Malformed) => "An agent needs a name of up to 64 bytes".into(),
-        Failure::Service(e) => format!("Not accepted ({e:?})"),
+        Failure::Service(ModelError::Conflict) => {
+            "Something changed meanwhile: look again and retry".into()
+        }
+        Failure::Service(ModelError::NotFound) => {
+            "That agent or document is not there any more: open Agent grants again".into()
+        }
+        Failure::Service(ModelError::Unavailable) => {
+            "No agent can start now: the document store has a problem. Start again".into()
+        }
         Failure::Proposed(_) | Failure::Protocol => "Unexpected answer".into(),
         Failure::Transport(_) => {
             "The document store restarted: close this window and open it again".into()

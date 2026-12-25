@@ -348,24 +348,30 @@ fn import_name(path: &str, text: &str) -> String {
 
 fn describe(f: Failure) -> String {
     match f {
-        Failure::Service(ModelError::Denied) => "Not allowed for this app".into(),
+        Failure::Service(ModelError::Denied) => {
+            "Not allowed: only the owner, or a person it is shared with for editing, can do that".into()
+        }
         Failure::Service(ModelError::Conflict) => {
             "Changed meanwhile, or your proposal waiting in Approvals must be withdrawn first; then try again".into()
         }
-        Failure::Service(ModelError::Malformed) => "Not accepted (check the name)".into(),
-        Failure::Service(ModelError::Unavailable) => "The document store is unavailable".into(),
-        Failure::Service(ModelError::Exhausted) => {
-            "The document store is full: no room for this change".into()
+        Failure::Service(ModelError::Malformed) => "Not accepted: check the name (not empty, one line) and the values".into(),
+        Failure::Service(ModelError::Unavailable) => {
+            "Documents are not being saved: the store has a problem. Restore a backup, or start again".into()
         }
-        Failure::Service(e) => format!("{e:?}"),
+        Failure::Service(ModelError::Exhausted) => {
+            "No room for this change: the document store is full (64 MB) and history is never deleted".into()
+        }
+        Failure::Service(ModelError::NotFound) => {
+            "That document or revision is not there any more: close Documents and open it again".into()
+        }
         Failure::Transport(vibe_rt::Error::TIMED_OUT) => {
-            "The document store did not answer in time".into()
+            "The document store did not answer in time: look whether it was done before trying again".into()
         }
         // The service restarts by itself; this window's channel to it does not.
         Failure::Transport(_) => {
             "The document store restarted: close Documents and open it again".into()
         }
-        Failure::Protocol => "Unexpected answer from the document store".into(),
+        Failure::Protocol => "The document store gave an answer Documents does not know: close Documents and open it again".into(),
         Failure::Proposed(_) => "Proposed: it waits for another person's approval".into(),
     }
 }
@@ -855,6 +861,10 @@ impl Explorer {
     /// Share: picks the person (when there are several), then asks what they may do.
     fn ask_share(&mut self, ui: &mut Ui<Msg>) {
         let Some(id) = self.id else { return };
+        // People may have added someone since this window opened.
+        if let Some(Ok(v)) = self.client.as_mut().map(|c| c.accounts()) {
+            self.people = v;
+        }
         self.others = self
             .people
             .iter()
@@ -2020,6 +2030,8 @@ impl Explorer {
         };
         let who = if r.principal == mbos_client::model::SYSTEM {
             String::from("system")
+        } else if r.principal == self.me {
+            String::from("you")
         } else {
             format!("user {}", r.principal)
         };
@@ -2502,7 +2514,8 @@ impl Explorer {
                 if v.len() > 8 {
                     t.push_str(&format!("\n\u{2022} and {} more", v.len() - 8));
                 }
-                t.push_str("\nDocuments that pin a revision are not affected.");
+                t.push_str(&self.untouched(id));
+                t.push_str(&self.approved_followers(v));
                 t
             }
             None => String::from(
@@ -2524,6 +2537,68 @@ impl Explorer {
                 .cancel("Cancel"),
             Msg::ImpactAnswer,
         );
+    }
+
+    /// The question's lines on what keeps a revision of `id`: named, as Details does.
+    fn untouched(&mut self, id: u64) -> String {
+        let used = match self
+            .client
+            .as_mut()
+            .map(|c| c.trace(Reference { id, revision: 0 }, true))
+        {
+            Some(Ok(v)) => v,
+            _ => return "\nDocuments that pin a revision are not affected (they could not be listed).".into(),
+        };
+        let pins: Vec<String> = used
+            .iter()
+            .filter(|e| e.source.id != id && e.target.revision != 0)
+            .filter(|e| matches!(e.relation, Relation::Property(_)))
+            .map(|e| {
+                format!(
+                    "\n\u{2022} {} (keeps revision {})",
+                    self.name_of(e.source.id),
+                    e.target.revision
+                )
+            })
+            .collect();
+        println!("objects: the question names {} pinned", pins.len());
+        if pins.is_empty() {
+            return "\nNo document pins a revision of it.".into();
+        }
+        let mut t = String::from("\nPinned, not affected:");
+        t.extend(pins.iter().take(4).map(String::as_str));
+        if pins.len() > 4 {
+            t.push_str(&format!("\n\u{2022} and {} more", pins.len() - 4));
+        }
+        t
+    }
+
+    /// The question's lines on followers that require approval: nobody approves them again
+    /// when what they link to changes, so the person who changes it is told.
+    fn approved_followers(&mut self, affected: &[mbos_client::model::graph::Impact]) -> String {
+        let mut names = Vec::new();
+        for i in affected {
+            match self.client.as_mut().map(|c| c.proposals(i.id)) {
+                Some(Ok((true, _))) => names.push(self.name_of(i.id)),
+                Some(Ok((false, _))) => {}
+                _ => return "\nWhich of them require approval could not be read.".into(),
+            }
+        }
+        println!(
+            "objects: the question names {} that require approval",
+            names.len()
+        );
+        if names.is_empty() {
+            return String::new();
+        }
+        let more = match names.len() {
+            n if n > 4 => format!(" and {} more", n - 4),
+            _ => String::new(),
+        };
+        format!(
+            "\nRequire approval, and are not approved again for this: {}{more}.",
+            names[..names.len().min(4)].join(", ")
+        )
     }
 
     /// Commits the change held in `pending` (confirmed, or affecting nothing).

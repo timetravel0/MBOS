@@ -1,0 +1,6 @@
+Power budget
+
+Average draw by consumer: propulsion 262 W, payload 23 W, avionics 15 W.
+Total: 300 W. The capacity available is the one in "Battery capacity".
+@field average_draw_w 300
+@link capacity 01-battery-capacity.txt live

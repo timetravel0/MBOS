@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the release files into dist/, twice, and stops before the signature.
 #
-#   bash arm64/release/build.sh VERSION       # for example v0.5.0-research.1
+#   bash arm64/release/build.sh VERSION       # for example v0.5.0-research.2
+#
+# Output: "two builds, same bytes: ...", the SHA-256 of each file, and the owner's next command.
 #
 # The commit is built in two separate copies, in different directories and with separate
 # targets; the script fails if any of the files differs. It never signs, tags or publishes:
@@ -11,6 +13,7 @@
 # bundle into the image, private roots of a company or of a proxy included; a release must
 # not depend on the machine it was built on, nor trust its roots. HTTPS from inside fails closed.
 set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '2,/^set /p' "$0" | sed -e '/^set /d' -e 's/^# \{0,1\}//'; exit 0 ;; esac
 version=${1:?usage: build.sh VERSION}
 [[ "$version" =~ ^v[0-9][0-9A-Za-z.-]*$ ]] || { echo "VERSION is like v0.5.0-research.1" >&2; exit 1; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -38,14 +41,16 @@ build() { # build DIR: the commit, staged and built there
   stage=$(MBOS_STAGE="$1/stage" bash "$1/arm64/stage.sh")
   (cd "$stage" && clean cargo xtask build --release --ca-bundle "$work/no-roots.pem") >&2
   [ ! -e "$stage/target/vibeos/release/roots.txt" ] || { echo "trust anchors in the image" >&2; exit 1; }
-  # The same programs with the synthetic kitchen thread in place of the guide.
-  local built="$stage/target/vibeos/release"
+  # The same programs with other starting documents: the kitchen thread, the drone.
+  local built="$stage/target/vibeos/release" pair
   cp "$built/kernel.bin" "$built/system.img" "$1/"
-  MBOS_STAGE="$1/stage" MBOS_GUIDE="$1/arm64/thread-demo" bash "$1/arm64/stage.sh" >&2
-  (cd "$stage" && clean cargo xtask build --release --ca-bundle "$work/no-roots.pem") >&2
-  [ ! -e "$built/roots.txt" ] || { echo "trust anchors in the demo image" >&2; exit 1; }
-  cmp "$built/kernel.bin" "$1/kernel.bin"
-  cp "$built/system.img" "$1/demo.img"
+  for pair in demo:thread-demo example:se-example; do
+    MBOS_STAGE="$1/stage" MBOS_GUIDE="$1/arm64/${pair#*:}" bash "$1/arm64/stage.sh" >&2
+    (cd "$stage" && clean cargo xtask build --release --ca-bundle "$work/no-roots.pem") >&2
+    [ ! -e "$built/roots.txt" ] || { echo "trust anchors in the ${pair%:*} image" >&2; exit 1; }
+    cmp "$built/kernel.bin" "$1/kernel.bin"
+    cp "$built/system.img" "$1/${pair%:*}.img"
+  done
 }
 build "$work/one"
 build "$work/a second place"
@@ -53,16 +58,16 @@ build "$work/a second place"
 out="$root/dist/$version"
 rm -rf "$out" && mkdir -p "$out"
 name="mbos-$version-arm64"
-for f in kernel.bin system.img demo.img; do
+for f in kernel.bin system.img demo.img example.img; do
   cmp "$work/one/$f" "$work/a second place/$f"
   cp "$work/one/$f" "$out/$name-$f"
 done
-echo "two builds, same bytes: kernel.bin system.img demo.img" >&2
+echo "two builds, same bytes: kernel.bin system.img demo.img example.img" >&2
 cp "$root/docs/RELEASE_NOTES.md" "$root/arm64/release/boot.sh" "$out/"
 (cd "$work/one/stage" && clean cargo metadata --locked --offline --format-version 1) > "$work/metadata.json"
 python3 "$root/arm64/release/sbom.py" "$version" "$commit" "$upstream" \
   "$(git -C "$root" log -1 --format=%ct "$commit")" "$work/metadata.json" "$work/one/stage" \
-  "$out/$name-kernel.bin" "$out/$name-system.img" "$out/$name-demo.img" > "$out/$name.spdx.json"
+  "$out/$name-kernel.bin" "$out/$name-system.img" "$out/$name-demo.img" "$out/$name-example.img" > "$out/$name.spdx.json"
 {
   echo "MBOS $version. The files of this release contain:"
   echo
@@ -79,10 +84,9 @@ echo "commit $commit" >&2
 cat "$out/SHA256SUMS" >&2
 cat >&2 <<TXT
 
-Not signed, not tagged, not published. The owner's steps, with the owner's key:
+Not signed, not tagged, not published. The owner's step, with the owner's key:
 
-  cd "$out"
-  ssh-keygen -Y sign -f ~/.ssh/YOUR_KEY -n mbos-release SHA256SUMS     # writes SHA256SUMS.sig
-  git -C "$root" tag -s $version $commit -m "MBOS $version, research release"
-  git -C "$root" push origin $version
+  bash "$root/arm64/release/sign.sh" $version ~/.ssh/YOUR_KEY YOUR_EMAIL
+
+It signs and tags here, publishes nothing, and prints the last two commands.
 TXT

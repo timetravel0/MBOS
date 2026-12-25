@@ -116,6 +116,12 @@ jobs:
         run: |
           set -o pipefail
           python3 arm64/model-test.py "$STAGE" 2>&1 | tee "$STAGE/target/mbos-evidence/model-acceptance.log"
+      - name: Quickstart and approval on the build of this commit, with screenshots
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          (cd "$STAGE" && cargo xtask build --release)
+          python3 arm64/walkthrough.py --stage "$STAGE" --approval --out "$STAGE/target/mbos-evidence/walkthrough" 2>&1 | tee "$STAGE/target/mbos-evidence/walkthrough.log"
       - name: Desktop e2e on the patched tree, including the MBOS vertical slice
         if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
         working-directory: arm64/.stage

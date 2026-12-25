@@ -81,7 +81,15 @@ fn describe(f: Failure) -> String {
             "Something changed after it was shown: read it again, then decide".into()
         }
         Failure::Service(ModelError::Exhausted) => "The document store is full".into(),
-        Failure::Service(e) => format!("Not accepted ({e:?})"),
+        Failure::Service(ModelError::NotFound) => {
+            "That proposal is not there any more: the list is up to date now".into()
+        }
+        Failure::Service(ModelError::Malformed) => {
+            "Not accepted: this decision does not fit the proposal. Read it again".into()
+        }
+        Failure::Service(ModelError::Unavailable) => {
+            "Nothing can be decided now: the document store has a problem. Start again".into()
+        }
         Failure::Proposed(_) | Failure::Protocol => "Unexpected answer".into(),
         Failure::Transport(_) => {
             "The document store restarted: close this window and open it again".into()

@@ -1,0 +1,12 @@
+Battery capacity
+
+Synthetic example: an inspection drone. This is the design parameter; its
+value, in watt-hours, is the field "capacity_wh" below. Whoever needs the
+value links to this document instead of copying the number.
+
+Rationale: the average draw is 300 W, so 30 minutes take 150 Wh. With a
+reserve of 20% that is 187.5 Wh, rounded up to 190. MBOS does not compute
+this: it keeps the value, its history and who depends on it.
+@field capacity_wh 190
+@field owner Power team
+@link constrained_by 02-endurance-requirement.txt live

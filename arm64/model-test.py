@@ -11,10 +11,17 @@ Boots the staged tree (arm64/stage.sh) several times on one scratch data disk:
            recovered, volume fsck clean (MBOS MODEL VERIFY PASS)
   persons  a fresh disk: accounts, shares, login (MBOS MODEL PERSONS PASS), then a
            reboot keeps them (MBOS MODEL PERSONS-AGAIN PASS)
-Serial logs go to target/mbos-evidence/model-*.log. Usage: model-test.py STAGE_DIR
+Serial logs go to target/mbos-evidence/model-*.log.
+
+usage: python3 arm64/model-test.py STAGE_DIR      STAGE_DIR is what arm64/stage.sh prints
+example: python3 arm64/model-test.py "$(bash arm64/stage.sh)"
+output: a line "ok" or "FAIL" for each check, then MBOS MODEL ACCEPTANCE PASS; many minutes
 """
 import os, re, signal, subprocess, sys, time, shutil
 
+if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
+    print(__doc__.strip())
+    sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
 stage = sys.argv[1]
 out = os.path.join(stage, "target", "mbos-evidence")
 os.makedirs(out, exist_ok=True)

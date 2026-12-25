@@ -2112,6 +2112,8 @@ fn change_budget(s: &mut Session, r: &mut Report, out: &Path) -> Result<(), Stri
     retype(s, c.x + FIELD.0, c.y + FIELD.1, "importo")?;
     retype(s, c.x + VALUE.0, c.y + VALUE.1, "60000")?;
     click(s, c.x + SET.0, c.y + SET.1)?;
+    wait(s, r, "objects: the question names 1 pinned");
+    wait(s, r, "objects: the question names 0 that require approval");
     wait(s, r, "objects: confirm change to object 5: affects 2");
     evidence(s, r, "mbos-thread-demo-impact", out)?;
     s.chord(&["ret"])?;

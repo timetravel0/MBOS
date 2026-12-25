@@ -1,12 +1,23 @@
-# MBOS v0.5.0-research.1
+# MBOS v0.5.0-research.2
 
-First research release of MBOS, an ARM64 desktop in which documents, their links, their history
+Second research release of MBOS, an ARM64 desktop in which documents, their links, their history
 and the decisions about them are one model kept by one service. It runs in QEMU. It is for
 people who want to try the idea and check the evidence, not for daily work.
 
 The number says "before 0.5": the 0.5 milestone (governed agents) is begun, not complete. What
 has evidence and what is missing is in [ROADMAP](https://github.com/timetravel0/MBOS/blob/master/docs/ROADMAP.md),
 with the run of each commit.
+
+## New since v0.5.0-research.1
+
+- An example for systems engineers, in English: `bash boot.sh --example`, with the
+  [quickstart](https://github.com/timetravel0/MBOS/blob/master/docs/QUICKSTART.md).
+- The question before a change also names the documents that pin a revision, with the revision they
+  keep, and the followers that require approval, which are not approved again for it.
+- Documents knows a person added while it is open. Before, sharing said there was nobody.
+- Messages say what happened and what to do; no internal names. History says "you".
+- Signed: how to verify is in
+  [RELEASING](https://github.com/timetravel0/MBOS/blob/master/docs/RELEASING.md#4-how-a-user-verifies-a-signed-release).
 
 ## What MBOS is not
 
@@ -77,11 +88,12 @@ Needs QEMU 8 or later (`qemu-system-aarch64`). Put the files in one directory, t
 
 ```sh
 sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
-bash boot.sh --demo            # the synthetic kitchen renovation of the README
+bash boot.sh --example         # a drone: a requirement, a parameter, the documents that use it
+bash boot.sh --demo            # a kitchen renovation, texts in Italian
 bash boot.sh                   # or an empty start, with the built-in guide
 ```
 
-The first start formats a blank data disk (`mbos-demo-data.img` or `mbos-data.img`) in the
+The first start formats a blank data disk (`mbos-example-data.img`, `mbos-demo-data.img` or `mbos-data.img`) in the
 current directory. Open **Documents** and create the first account: any name and password.
 
 **Then write down the recovery key.** It is shown once. Without it and without any password the
@@ -94,11 +106,12 @@ documents are lost.
 | `mbos-…-kernel.bin` | vibeOS kernel with MBOS patches |
 | `mbos-…-system.img` | programs, fonts, guide |
 | `mbos-…-demo.img` | the same programs, the kitchen renovation in place of the guide |
+| `mbos-…-example.img` | the same programs, the drone in place of the guide |
 | `boot.sh` | the QEMU command |
 | `mbos-….spdx.json` | what is inside, SPDX 2.3 |
 | `LICENSES.txt` | MBOS Apache-2.0, vibeOS MIT, fonts OFL-1.1, Rust libraries |
-| `SHA256SUMS` | digests of all of these |
+| `SHA256SUMS`, `SHA256SUMS.sig` | digests of all of these, and the owner's signature on them |
 
-`bash arm64/release/build.sh v0.5.0-research.1` at the tag gave the same bytes
+`bash arm64/release/build.sh v0.5.0-research.2` at the tag gave the same bytes
 twice on one machine; compare yours: see
 [RELEASING](https://github.com/timetravel0/MBOS/blob/master/docs/RELEASING.md).
