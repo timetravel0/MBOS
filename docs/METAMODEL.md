@@ -13,10 +13,18 @@ Proposed minimal metamodel, not a SysML implementation.
 
 Authority is scoped by object and operation; conflicts are rejected or explicitly resolved. A reference may target a field path. Floating references resolve in a consistent transaction snapshot; pinned references resolve exact revisions. Deletion checks inbound dependencies and retention rules. Cycles are allowed for descriptive relations but rejected for executable dependency cycles in MVP.
 
-Implemented elements: Entity (stable ID, type, authority), Revision (actor, timestamp, payload, digest, chained to its predecessor), Relationship (`refs`, floating or pinned, top-level field only), Baseline, Event (journal record). Missing elements are tracked in the [ROADMAP](ROADMAP.md).
+## What the ARM64 system has of it
 
-Templates: document payloads may opt into template semantics with template=true. Explicit tokens derive the refs array deterministically; replay validates the same invariant. Resolved prose is a projection, not authoritative stored text.
+Entity: stable identity, optional type, owner; no life-cycle state. Revision: time, principal, source,
+reason, digest, chained to the record before. Relationship: named by the user, live or pinned, from a
+field of a document to a whole document; a link cannot reach a field of its target, and cycles are
+allowed. Baseline and Event (the journal record). A type is a revisioned object that says which fields
+its entities have, of which kind and which are required; an entity keeps the revision of the type it was given
+([ADR-0023](adr/0023-arm64-types-over-ipc.md)).
 
-Ontology: ontology is a versioned object defining named types, primitive property constraints and typed same-ontology relation endpoint/cardinality constraints. Instance is a distinct object kind with pinned ontology revision, immutable ontology/type identity, properties and typed live/pinned edges. Semantic edge projection is rebuilt from journal. Legacy data/document kinds stay separate. Type schema changes require explicit instance migration; cross-version target identity is stable but schema compatibility beyond type identity is not inferred.
+Not there: Requirement and Evidence, Function, Interface and Behaviour as elements of their own; relation types
+with allowed ends; inheritance; text computed from other objects; a check of inbound links on deletion (the
+Trash keeps the object). What the [ROADMAP](ROADMAP.md) lists as missing has precedence.
 
-The integrated model adds single inheritance, immutable ancestry for existing types, revision-aware graph traversal and explicit properties.NAME references. Import artifacts and receipts are immutable journal objects. AI plans are proposals with source anchors and approval hash; transactional apply reuses normal authority checks.
+The removed Linux profile (tag `linux-final`) had templates, an ontology with typed relations and single
+inheritance, and imports proposed by an AI provider; the text about them is in this file at that tag.
