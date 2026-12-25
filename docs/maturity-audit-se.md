@@ -98,7 +98,7 @@ Words of README before the first command: from 567 to 156.
 | F15 | **residual low** | the question names what was below the fold; the title is still cut at 1280×800 |
 | F16 | closed in the source | "you" for oneself; other persons still appear as "user N" |
 | F17 | **residual medium**, raised from low | the built-in guide and the kitchen demonstration are in Italian, and the collection of the example is labelled "Guida". Not on the path of the quickstart; anyone who starts an empty MBOS meets it |
-| F18 | **residual low** | pull request 31, from outside, removes the buttons. Checked on top of this work: it applies, builds, and Thread works without them. Merging it is the owner's decision |
+| F18 | closed in the source | pull request 31, from outside, removes the buttons; merged after the kitchen thread was walked again without them |
 | F19 | closed | [Testing](TESTING.md) says what each suite shows; the last numbers are one entry at the end of the ROADMAP |
 
 Residuals that no document can close: no systems engineer has tried it; macOS, Apple Silicon and Windows were not tried; the
@@ -139,7 +139,7 @@ Added on the same day, after the owner's amendment; what was finished was not do
 | Verify the host before anything is downloaded | `quickstart.sh --verify` | run on x86-64 Linux; the other answers with a false `uname`; ARM64 Linux in CI |
 | A demo only if it works | `arm64/demo.py`, once a week in CI, five kept | made; blocked when the pinned link of the example was made live on purpose; the sixth oldest deleted |
 | A failure log | [Failures](FAILURES.md), linked from the README | each line has its source |
-| The path to a board | [Hardware](HARDWARE.md) | no board was reachable. GICv2 and a start at EL2 tried in emulation. **Residual high**: nothing has run on real hardware |
+| The path to a board | [Hardware](HARDWARE.md) | no board was reachable. GICv2 and a start at EL2 tried in emulation; an emulated Raspberry Pi 4 reaches the shell with a corrected device tree. **Residual high**: nothing has run on real hardware |
 | An example outside the core, on a contract, pinned | [Programs](PROGRAMS.md), limit-check | started on the desktop, its proposal read and approved, in the demo check |
 
 ### The gate
@@ -147,7 +147,7 @@ Added on the same day, after the owner's amendment; what was finished was not do
 | Condition | Result |
 |---|---|
 | Time to first success at most 5 minutes | met: 17.3 s at worst, 88.4 s with pauses |
-| Friction log closed, or carried with its severity | met: F5, F8, F12, F14, F15, F17, F18 carried |
+| Friction log closed, or carried with its severity | met: F5, F8, F12, F14, F15, F17 carried |
 | No unkept claim on the front door | met, as read by an agent |
 | Comparison, limits and glossary present | met |
 | Scoreboard with its losses, linked beside the comparison (M6) | met |
