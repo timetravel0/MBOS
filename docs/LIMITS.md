@@ -64,4 +64,6 @@ real, confidential or export-controlled data in it.
   intact, not who published it. The next release is to be signed ([releasing](RELEASING.md)).
 - The published files have been rebuilt with the same bytes on two x86-64 Linux machines, never on
   another architecture ([issue 25](https://github.com/timetravel0/MBOS/issues/25)).
+- Kernel, programs and images of a release are built twice and compared; that says they come from the source,
+  not that the source is right.
 - There is no promise that documents made today open in a later version, though so far they do.

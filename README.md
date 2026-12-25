@@ -5,8 +5,8 @@ means, what it depends on, and who approved it.**
 
 **For systems engineers:** put a requirement, a design parameter and the documents that use it in
 one place, link them instead of copying the number, and see what a change affects *before* saving
-it. Baselines, traceability and approval work on every document, because they belong to the system and
-not to one application. MBOS is a **research prototype** to try and to judge, not a PLM, a SysML tool or
+it. Baselines, traceability and approval are there for every document you make, because they belong to the
+system and not to one application. MBOS is a **research prototype** to try and to judge, not a PLM, a SysML tool or
 production software: [limits](docs/LIMITS.md) · [comparison with the tools you use](docs/COMPARISON.md).
 
 ![MBOS asks before saving. The capacity of a drone's battery is being changed to 170: the change can
@@ -64,8 +64,9 @@ affected   =   Power budget, and what follows it in turn
 In the terms of configuration management: a document is a configuration item, and
 [the glossary](docs/GLOSSARY.md) says where MBOS means less than the usual word.
 
-Everything is kept in one append-only file, the *journal*, encrypted, each record chained to the one
-before by its hash. It is the single source from which all the rest is rebuilt.
+Documents, links, history, baselines and approvals are kept in one append-only file, the *journal*,
+encrypted, each record chained to the one before by its hash. What the applications show is rebuilt from
+it. Ordinary files in Home are outside it.
 
 ![The same idea on another example, a kitchen renovation with texts in Italian: a budget goes from
 50000 to 60000, a question names the two documents that follow it, the report's link leads to the new

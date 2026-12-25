@@ -31,9 +31,9 @@ None of MBOS's mechanisms is new, and several are more complete elsewhere:
 | | Usual practice | MBOS |
 |---|---|---|
 | Where links live | in one tool; what is outside it, a text file, a letter, is attached or copied | in the store below the applications: Documents, the Editor, Thread and Baselines open the same objects, through one service that checks each request |
-| Live or pinned | often a setting of the view or of the configuration | written in each link, by its author, and visible to whoever changes the target |
+| Live or pinned | often a setting of the view or of the configuration | written in each link, by its author, and visible to whoever changes the target and may read the document |
 | Impact | a report one asks for | also a question before the change is saved (in Documents) |
-| History | kept by the application's database; its administrators can usually change the database | an append-only file, each record chained to the one before by its hash, all of it checked at every start. Limits: [glossary](GLOSSARY.md#words-of-the-project) |
+| History | kept by the application's database; its administrators can usually change the database | an append-only file, each record chained to the one before by its hash, all of it checked each time it is opened. Limits: [glossary](GLOSSARY.md#words-of-the-project) |
 | Programs that act alone | accounts with the rights of a user | an agent may only propose, on the documents it was given |
 
 The column "usual practice" is this project's reading, not a survey. Whether the difference is worth

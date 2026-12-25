@@ -16,6 +16,7 @@ version=$1 key=$2 email=$3
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/dist/$version"
 stop() { echo "sign: $1 Nothing was signed." >&2; exit 1; }
+command -v ssh-keygen >/dev/null || stop "ssh-keygen is not installed (package openssh-client)."
 [ -f "$key" ] || stop "there is no key at $key."
 key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
 [ -f "$key.pub" ] || stop "the public key $key.pub is missing (ssh-keygen -y -f KEY > KEY.pub makes it)."
@@ -32,9 +33,15 @@ ssh-keygen -Y sign -f "$key" -n mbos-release "$out/SHA256SUMS"
 signers=$(mktemp); trap 'rm -f "$signers"' EXIT
 echo "$email $(cut -d' ' -f1,2 "$key.pub")" > "$signers"
 ssh-keygen -Y verify -f "$signers" -I "$email" -n mbos-release -s "$out/SHA256SUMS.sig" < "$out/SHA256SUMS"
-git -C "$root" -c gpg.format=ssh -c user.signingkey="$key" -c user.email="$email" \
+# This key and OpenSSH's own program, whatever git is configured to sign with.
+git=(git -C "$root" -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen)
+"${git[@]}" -c user.signingkey="$key" -c user.email="$email" \
   tag -s "$version" "$commit" -m "MBOS $version, research release"
-git -C "$root" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$version"
+"${git[@]}" -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$version" || {
+  git -C "$root" tag -d "$version" >/dev/null
+  rm -f "$out/SHA256SUMS.sig"
+  stop "the tag did not verify and was removed."
+}
 cat <<TXT
 
 Signed and tagged on this computer only. To publish:
