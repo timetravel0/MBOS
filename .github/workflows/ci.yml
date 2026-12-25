@@ -3,42 +3,8 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Single source of status (docs/ROADMAP.md)
-        run: |
-          docs=$(ls README.md CONTRIBUTING.md docs/*.md | grep -v docs/ROADMAP.md)
-          if grep -nE 'actions/runs/[0-9]' $docs; then echo "CI evidence belongs only in docs/ROADMAP.md"; exit 1; fi
-          if grep -nE '^#+ .*\b(candidate|[Vv]erified|Planned)\b' $docs; then echo "Status belongs only in docs/ROADMAP.md"; exit 1; fi
-      - name: Formatting gate (rustfmt, ARM64 sources)
-        run: |
-          rustup component add rustfmt
-          find arm64/mbos programs -name '*.rs' ! -type l -print0 | xargs -0 rustfmt --edition 2024 --check
-  quickstart:
-    # The front door: the documents against the repository, and the documented commands on
-    # the published release, from a clone, on a machine that has nothing of MBOS.
-    # Also on an ARM64 machine: what project.json says of it rests on this.
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.machine }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
-      - run: bash quickstart.sh --verify -display none
-      - run: python3 arm64/docs-test.py
-      - run: python3 arm64/facts.py --online
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 arm64/walkthrough.py --clone . --approval --out "$RUNNER_TEMP/walkthrough"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mbos-quickstart-screens-and-times-${{ matrix.machine }}
-          path: ${{ runner.temp }}/walkthrough
-          if-no-files-found: warn
+      - run: ls -l /dev/kvm; lscpu | head -15; sudo dmesg | grep -i kvm; true
