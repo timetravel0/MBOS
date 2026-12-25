@@ -22,7 +22,9 @@ application or a feature-for-feature clone of an existing OS.
   do not suppress CI or conceal failures.
 - Use `cargo xtask` in the staged ARM64 tree (`arm64/stage.sh`) for build/run/check;
   `bash arm64/run.sh` boots the desktop.
-- Update USAGE for behavioral changes. Status and CI links belong only in ROADMAP.
+- Update USAGE for behavioral changes. Status and CI links belong only in ROADMAP; the status
+  table of the README and every repeated number are generated from `project.json` or checked
+  against it (`python3 arm64/facts.py --write`), never written by hand.
 
 ## Quality and complexity discipline
 
@@ -45,6 +47,9 @@ application or a feature-for-feature clone of an existing OS.
 - Prioritize real user workflows: create/open/edit/find/organize information,
   launch and isolate applications, configure devices and system resources,
   share information safely, recover and shut down.
+- Programs beside the system live in `programs/` or in their own repository, pinned in
+  `programs/programs.lock`, against docs/PROGRAMS.md. What one needs from the core becomes an
+  entry of "Needs" in ROADMAP; faults found by using go in docs/FAILURES.md.
 - Financial, project and PLM examples are semantic test fixtures only. Do not
   implement business-domain applications or domain-specific kernel primitives.
 - Keep a mouse-first desktop with keyboard accessibility and common widgets.

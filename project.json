@@ -1,0 +1,122 @@
+{
+ "about": "The facts about MBOS that several documents state. arm64/facts.py writes the generated tables from here and fails when a document, a script, a test log or the release page says something else.",
+ "release": {
+  "published": "v0.5.0-research.1",
+  "published_signed": false,
+  "prepared": "v0.5.0-research.2",
+  "quickstart_download_mb": 18,
+  "whole_download_mb": 35
+ },
+ "tests": {
+  "measured": "2026-12-25",
+  "model_host": 153,
+  "random_histories": 5,
+  "oracles_pass": 9,
+  "oracles_missing": 14,
+  "service_checks": 223,
+  "desktop_checks": 718,
+  "desktop_mbos_checks": 301,
+  "kitchen_checks": 31
+ },
+ "quickstart_budget_s": 300,
+ "hosts": [
+  {
+   "uname": "Linux x86_64",
+   "name": "Linux on x86-64",
+   "tier": "fully supported",
+   "why": "every test of the project runs on it"
+  },
+  {
+   "uname": "Linux aarch64",
+   "name": "Linux on ARM64",
+   "tier": "best effort",
+   "why": "the quickstart is tested on it at each change; building and the other tests are not"
+  },
+  {
+   "uname": "Darwin arm64",
+   "name": "macOS on Apple Silicon",
+   "tier": "best effort",
+   "why": "never tried by this project; issue 26 asks for it"
+  },
+  {
+   "uname": "Darwin x86_64",
+   "name": "macOS on Intel",
+   "tier": "best effort",
+   "why": "never tried by this project"
+  },
+  {
+   "uname": "Linux x86_64 WSL",
+   "name": "Linux inside Windows (WSL 2)",
+   "tier": "best effort",
+   "why": "never tried by this project; the window needs WSLg"
+  },
+  {
+   "uname": "MINGW64_NT-10.0 x86_64",
+   "name": "Windows without WSL",
+   "tier": "unsupported",
+   "why": "the scripts need a Unix shell; use WSL 2"
+  }
+ ],
+ "status": [
+  {
+   "area": "Documents with revisions, fields, live and pinned links",
+   "state": "shipped",
+   "limits": "64 MB in all, 1 MB each; no units, no formulas, no check against a requirement"
+  },
+  {
+   "area": "Impact named before saving",
+   "state": "shipped",
+   "limits": "in Documents only, not in the Editor; followers are not marked for review; beyond 256 none is named"
+  },
+  {
+   "area": "Baselines: make, compare, restore",
+   "state": "shipped",
+   "limits": "always everything you can read; a baseline itself is not approved"
+  },
+  {
+   "area": "Approval by another person",
+   "state": "shipped",
+   "limits": "one approver, one document at a time, no roles, no legal signature"
+  },
+  {
+   "area": "Persons, login, encrypted documents",
+   "state": "shipped",
+   "limits": "one person at a time; not audited; files in Home are not encrypted"
+  },
+  {
+   "area": "Agents that propose and never approve",
+   "state": "shipped",
+   "limits": "a script without an AI model; no sandbox"
+  },
+  {
+   "area": "Pins and required approvals named in the question",
+   "state": "in progress",
+   "limits": "in the source, not in the published release"
+  },
+  {
+   "area": "Programs from outside the core",
+   "state": "in progress",
+   "limits": "in the source, with [one example](docs/PROGRAMS.md); one document for each agent; built with the system, not installed"
+  },
+  {
+   "area": "Signed release",
+   "state": "in progress",
+   "limits": "prepared; the published prerelease has checksums only"
+  },
+  {
+   "area": "Real ARM64 hardware",
+   "state": "planned",
+   "limits": "QEMU only today; [what is missing](docs/HARDWARE.md)"
+  },
+  {
+   "area": "Followers marked for review (suspect links)",
+   "state": "planned",
+   "limits": "nothing today: compare with a baseline"
+  },
+  {
+   "area": "Several persons at once, a server, exchange with CAD, PLM, ReqIF or SysML tools",
+   "state": "not planned",
+   "limits": "use the tools that do it: [comparison](docs/COMPARISON.md)"
+  }
+ ]
+}
