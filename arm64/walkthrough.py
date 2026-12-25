@@ -111,6 +111,15 @@ class Desktop:
             time.sleep(0.05)
         raise Failed(f"nothing on the console with {text!r} in {seconds} s")
 
+    def wait_all(self, *texts):
+        """Lines of different programs, which can come in any order."""
+        start, last = self.at, self.at
+        for text in texts:
+            self.at = start
+            self.wait(text)
+            last = max(last, self.at)
+        self.at = last
+
     def step(self, name):
         self.times.append((round(time.time() - self.t0, 1), name, self.actions))
         print(f"{self.times[-1][0]:7.1f} s  {self.actions:3} actions  {name}", flush=True)
@@ -384,10 +393,9 @@ def program(d, other):  # other: somebody else is logged in
     for key in ("tab", "tab", "down", "tab", "spc"):  # the first document, the second program
         d.press(key)
         time.sleep(0.3)
-    d.wait('agents: 1 "Checker" may work on object 1')
-    d.wait("agents: started 1 with limit-check")
-    d.wait("limit-check: capacity_wh: NOT MET: 170 is below 187.5")
-    d.wait("limit-check: object 1 revision 6: affects 0, proposal 1")
+    d.wait_all('agents: 1 "Checker" may work on object 1', "agents: started 1 with limit-check",
+               "limit-check: capacity_wh: NOT MET: 170 is below 187.5",
+               "limit-check: object 1 revision 6: affects 0, proposal 1")
     d.step("limit-check found it and proposed to write it down")
     d.close_window()
     d.launch("appr", "review: 1 waiting")
@@ -395,9 +403,8 @@ def program(d, other):  # other: somebody else is logged in
     d.wait("review: proposal 1 of object 1 by Eva: 1 parts")
     d.step("Eva reads what the program proposes")
     d.act("ctrl", "ret")
-    d.wait("review: proposal 1 of object 1 approved")
+    d.wait_all("review: proposal 1 of object 1 approved", "objects: details object 1 revision 7")
     d.close_window()
-    d.wait("objects: details object 1 revision 7")
     d.step("Battery capacity says NOT MET, by a person's decision")
 
 
