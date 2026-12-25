@@ -13,6 +13,14 @@ For readers who know systems engineering. What was found and what was done:
 - Messages of the applications say what happened and what to do; internal error names are gone.
 - [Glossary](docs/GLOSSARY.md), [comparison](docs/COMPARISON.md), [limits](docs/LIMITS.md),
   [testing](docs/TESTING.md); README rewritten; the metamodel page no longer describes what was removed.
+- [Scoreboard](docs/SCOREBOARD.md): the same task with a folder of copies, with MBOS and as other tools document
+  it, losses included. [Failure log](docs/FAILURES.md). [What real hardware needs](docs/HARDWARE.md).
+- One source for facts, `project.json`; `arm64/facts.py` fails when a document, a script, a test log or the release
+  page disagrees. A status table in the README. `quickstart.sh --verify` says how far a computer is supported.
+- Programs from outside the core, [pinned and against a contract](docs/PROGRAMS.md); the first, limit-check, compares
+  a value with its limit. Not in a release: `MBOS_PROGRAMS=1`.
+- Demo images made once a week in CI, only if a script could start, type, click and see the result (`arm64/demo.py`).
+- Approvals shows the year of a decision.
 - Every script answers `--help`. `arm64/docs-test.py` and `arm64/walkthrough.py` check the documents and walk
   the quickstart on the real desktop, in CI.
 - Release: an owner's script that signs, tags and verifies (`arm64/release/sign.sh`), instructions for users

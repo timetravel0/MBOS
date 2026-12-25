@@ -1,2 +1,3 @@
 # Programs from outside the core, each at one revision. Read by arm64/programs.sh.
 # name | git repository | commit | directory in it
+limit-check | https://github.com/timetravel0/MBOS.git | 86ebe7504322618e23c357229c266ec5d3ae6d27 | programs/limit-check

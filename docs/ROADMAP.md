@@ -2,7 +2,8 @@
 
 **This file is the only authoritative source for milestones, exit criteria and status.**
 Other documents link here and never restate milestone definitions or status (CI enforces this
-for headings in README, CONTRIBUTING and docs). History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
+for headings in README, CONTRIBUTING and docs). The one exception is generated: the README's table of what works,
+from `project.json`, compared by a test with this file, the test logs and the release page. History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
 requirement definitions in [REQUIREMENTS](REQUIREMENTS.md), scenarios in the
 [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md).
 
@@ -40,6 +41,24 @@ governance (P0, ADR-0028, below), baselines / configuration management.
 | v0.5 | Governed agent execution | Capability-scoped execution, durable workflows, stale approval denial, idempotent external effects; live AI client acceptance (Codex, Claude, Ollama) with a live AI fixture, mixed-format import quality evaluation and review metrics | Open | On ARM64 (ADR-0033, last entries), with a scripted agent and a simulated receiver: capability-scoped channel, durable proposals and effects, stale approval denial, idempotent effects. Missing: execution of agents in a sandbox, live AI client acceptance and fixture, mixed-format import quality, review metrics |
 | v0.6 | Independent kernel research | Rust no_std x86-64, memory isolation, IPC, scheduling, device/storage/network mediation, secure boot/update; semantic and security parity | Retired (ADR-0026) | |
 | v1.0 | Research OS release | All ten ASC oracles, security gates, fair comparator metrics, signed artifacts, documented trust model | Not started | |
+
+## Needs
+
+What an example, a measure or a reader needed and MBOS did not have. This is where new work comes from: a line enters
+because something was tried and stopped here, with who asks; no line has a date. When one is taken up it gets exit criteria above.
+
+| Need | Asked by | Today |
+|---|---|---|
+| Real ARM64 hardware | the maturity work order, M8 | QEMU only; gate, steps and three missing drivers in [HARDWARE](HARDWARE.md) |
+| Followers marked for review (suspect links) | the [audit](maturity-audit-se.md), F12; the [scoreboard](SCOREBOARD.md) | nothing marks them |
+| A grant over several documents in Agent grants | limit-check: the limit is in REQ-014 and the value in Battery capacity, so 187.5 had to be copied beside the value | the service takes up to 64 documents for a grant, the application gives one |
+| Decimal numbers and units in fields | limit-check, which reads numbers out of text; oracle ASC-01.units | text, whole numbers, yes/no, links |
+| A finding that says it is old when its value changes | limit-check: its field stays until it is started again | a field is a value like any other |
+| Adding a program without building the system | limit-check | `arm64/programs.sh` at build time |
+| A sandbox for programs | [ADR-0033](adr/0033-arm64-governed-agents.md); any program one has not read | a grant limits documents, not files in Home or the network |
+| The question before saving, in the Editor | [issue 29](https://github.com/timetravel0/MBOS/issues/29) | Documents only |
+| Impact lists beyond 256 | the scoreboard: a search named 1,000 followers, MBOS none | says that it was cut, names none |
+| The built-in guide in English | the audit, F17 | Italian |
 
 ## v0.4 exit criteria
 

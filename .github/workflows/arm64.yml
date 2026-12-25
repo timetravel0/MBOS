@@ -4,10 +4,12 @@ on:
     branches: [master, arm64-native]
     paths:
       - 'arm64/**'
+      - 'programs/**'
       - '.github/workflows/arm64.yml'
   pull_request:
     paths:
       - 'arm64/**'
+      - 'programs/**'
       - '.github/workflows/arm64.yml'
   workflow_dispatch:
 permissions:
@@ -135,6 +137,18 @@ jobs:
           MBOS_STAGE="$STAGE" MBOS_GUIDE="$PWD/arm64/thread-demo" bash arm64/stage.sh
           cd "$STAGE"
           cargo xtask e2e --only mbos-thread --release --tcg --no-net --res 1920x1080 --timeout 600 2>&1 | tee target/mbos-evidence/thread-demo.log
+      - name: The numbers in project.json are those of the logs
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        run: python3 arm64/facts.py --logs "$STAGE/target/mbos-evidence"
+      - name: A program from outside the core, against its contract, in a demo that has to work
+        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          rustc --test --edition 2024 programs/limit-check/src/lib.rs -o "$RUNNER_TEMP/limit-check-test" && "$RUNNER_TEMP/limit-check-test"
+          MBOS_STAGE="$STAGE" MBOS_PROGRAMS=1 bash arm64/stage.sh
+          : > "$RUNNER_TEMP/no-roots.pem"
+          (cd "$STAGE" && cargo xtask build --release --ca-bundle "$RUNNER_TEMP/no-roots.pem")
+          python3 arm64/demo.py "$STAGE" --out "$STAGE/target/mbos-evidence/demo" 2>&1 | tee "$STAGE/target/mbos-evidence/demo.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
