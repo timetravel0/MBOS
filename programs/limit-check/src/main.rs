@@ -32,6 +32,10 @@ fn text(fields: &Properties, name: &str) -> Option<String> {
     }
 }
 
+/// What a field can hold (docs/PROGRAMS.md).
+const NAME: usize = 64;
+const VALUE: usize = 1024;
+
 /// The fields with every finding written in, and how many of them are new.
 fn checked(fields: &Properties) -> (Properties, usize) {
     let (mut out, mut new) = (fields.clone(), 0);
@@ -47,6 +51,10 @@ fn checked(fields: &Properties) -> (Properties, usize) {
         println!("limit-check: {name}: {said}");
         let said = Value::Text(said);
         let field = format!("{name}_check");
+        if field.len() > NAME || matches!(&said, Value::Text(t) if t.len() > VALUE) {
+            println!("limit-check: {name}: too long to write down");
+            continue;
+        }
         if out.get(&field) != Some(&said) {
             out.insert(field, said);
             new += 1;

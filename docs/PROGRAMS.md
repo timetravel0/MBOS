@@ -31,8 +31,11 @@ and impact does not count them.
   gave the grant cannot be the one who approves.
 - **The token is for one candidate at one moment.** If anything changed meanwhile, `agent_propose` is
   refused: preview again.
-- **The grant can end** at any moment; then every call is refused and what waited is withdrawn.
-- At most 8 proposals of a person's agents wait together. Text up to 1 MB, 32 fields.
+- **The grant can end** at any moment. Then lists come back empty, every other call is refused, and what
+  waited is withdrawn.
+- **Sizes.** At most 4 proposals of one agent wait together, and 8 of all the agents of a person. A document
+  has text up to 1 MB and 32 fields; a field has a name of up to 64 bytes and a value of up to 1,024; a message to send
+  has up to 4,096.
 - The program is Rust without the standard library, on vibeOS (`vibe-rt`), with the crates of the tree and no
   others.
 
@@ -43,7 +46,9 @@ the network. Add only programs you have read.
 
 Outside `arm64/`, in a git repository of its own or, like the first one, in a directory of this one that
 the core never builds. [`programs/programs.lock`](../programs/programs.lock) names the repository, the **commit** and the
-directory; the program is taken from that commit, not from the files at hand. The program states the
+directory; the program is taken from that commit, not from the files at hand. It is one package that builds one
+program of the same name, one that MBOS does not have; no build script, no crate from outside the tree. Anything
+else is refused (`python3 arm64/programs-test.py STAGE` tries). The program states the
 version of the contract it was written for, and does not build with another:
 
 ```rust

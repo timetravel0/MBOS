@@ -28,7 +28,7 @@ data=${MBOS_DATA:-$PWD/$disk}
 [ -e "$data" ] || dd if=/dev/zero of="$data" bs=1 count=0 seek=268435456 2>/dev/null   # blank: formatted at first boot
 accel=(-accel tcg,thread=multi -cpu cortex-a72) gic=3
 if [ "$(uname -sm)" = "Darwin arm64" ]; then accel=(-accel hvf -cpu host); fi
-if [ -n "${MBOS_KVM:-}" ]; then
+if [ "${MBOS_KVM:-}" = 1 ]; then
   [ "$(uname -sm)" = "Linux aarch64" ] && [ -w /dev/kvm ] || { echo "MBOS_KVM needs Linux on an ARM64 processor and permission to use /dev/kvm (sudo usermod -aG kvm \$USER, then log in again)" >&2; exit 1; }
   accel=(-accel kvm -cpu host) gic=host
 fi

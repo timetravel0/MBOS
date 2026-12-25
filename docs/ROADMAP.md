@@ -3,7 +3,8 @@
 **This file is the only authoritative source for milestones, exit criteria and status.**
 Other documents link here and never restate milestone definitions or status (CI enforces this
 for headings in README, CONTRIBUTING and docs). The one exception is generated: the README's table of what works,
-from `project.json`, compared by a test with this file, the test logs and the release page. History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
+from `project.json`; a test compares the version, the numbers and whether the release is signed with the documents, the
+test logs and the release page, and what is called planned with [Needs](#needs). The other states are written by hand. History belongs in [CHANGELOG](../CHANGELOG.md), decisions in ADRs,
 requirement definitions in [REQUIREMENTS](REQUIREMENTS.md), scenarios in the
 [ASOT Challenge Suite](ASOT_CHALLENGE_SUITE.md).
 

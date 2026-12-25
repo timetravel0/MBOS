@@ -109,9 +109,12 @@ if ! "$display" && ! grep -Eq '^(gtk|sdl|cocoa)' <<<"$windows"; then
     "  Debian, Ubuntu: sudo apt install qemu-system-gui" "Then run this again."
 fi
 if "$check"; then
+  if "$source" && ! command -v cargo >/dev/null; then
+    fail "cargo is not installed; --from-source needs Rust, from https://rustup.rs. Without it: bash quickstart.sh"
+  fi
   room=$(df -Pk "$here" | awk 'NR == 2 { print int($4 / 1024) }')
   [ "$room" -ge 300 ] || fail "only $room MB are free here; about 300 MB are needed."
-  echo "$(qemu-system-aarch64 --version | head -1), with a window; curl, python3 and $room MB free: everything needed is here"
+  echo "$(qemu-system-aarch64 --version | head -1); curl, python3 and $room MB free: everything needed is here"
   exit 0
 fi
 

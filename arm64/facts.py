@@ -75,8 +75,8 @@ def scoreboard(_, score):
           f"{m['seconds_from_start_to_impact']} s: start, account, baseline, change", "copies"],
          ["", f"{c['many_named']:,} followers among {c['many_files']:,} documents", f"all named, in {c['many_seconds']} s",
           "none named: a list ends at 256, and says so (by its code and tests, not in this run)", "copies"],
-         ["What can drift?", "copies of the figure besides its source", c["copies_besides_the_source"],
-          f"{m['copies_besides_the_source']}, in the prose of the parameter itself", "MBOS"],
+         ["What can drift?", "copies of the figure that should follow it", c["copies_that_should_follow"],
+          f"{m['copies_that_should_follow']}, in the prose of the parameter itself", "MBOS"],
          ["", "files to open and correct after the change", c["files_to_edit"], "1", "MBOS"],
          ["What does the baseline hold?", "changed since", f"{c['baseline_files_that_differ']} files differ, in "
           f"{c['baseline_compare_seconds']} s", f"1 changed, 2 whose link moved; {m['baseline_seconds']} s, "

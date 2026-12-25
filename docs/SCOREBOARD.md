@@ -29,7 +29,7 @@ to 170 Wh.
 |  | time to the answer, everything open | 0.001 s, a program | 4.0 s, 7 actions on the desktop | copies |
 |  | time to the answer, from nothing | no start needed | 16.3 s: start, account, baseline, change | copies |
 |  | 1,000 followers among 10,000 documents | all named, in 0.7 s | none named: a list ends at 256, and says so (by its code and tests, not in this run) | copies |
-| What can drift? | copies of the figure besides its source | 4 | 1, in the prose of the parameter itself | MBOS |
+| What can drift? | copies of the figure that should follow it | 3 | 1, in the prose of the parameter itself | MBOS |
 |  | files to open and correct after the change | 3 | 1 | MBOS |
 | What does the baseline hold? | changed since | 3 files differ, in 0.0003 s | 1 changed, 2 whose link moved; 2.5 s, 5 actions | copies on time, MBOS on the reason |
 | Who approved what, when? | found in what is kept | 0: nothing records it unless somebody keeps a register | proposer, approver, day and hour, without the year; 5.2 s, 4 actions | MBOS |
@@ -46,7 +46,8 @@ agreed with the supplier holds 190 on purpose, and looks like the ones to correc
 **What the numbers are not.** Nobody was timed. The seconds of the folder are a program reading files; those
 of MBOS are a script working the mouse and keyboard of an emulated desktop, with its pauses. An action is
 a click, a key combination or a text typed. One run on one machine (x86-64 Linux, 2 processors); expect
-other seconds elsewhere, and the same counts. The example is this project's own: six documents, one change.
+other seconds elsewhere, and the same counts. What MBOS finds (3 of 3, 1 changed, 2 moved) is not counted here: the
+walkthrough stops if the system says anything else. That the folder records no approval is so by construction. The example is this project's own: six documents, one change.
 
 **What would help the folder.** Workbooks that link to each other, fields in documents, one source and a
 build: each removes copies. The last is measured on another example by `arm64/challenge/compare.py`
@@ -60,7 +61,7 @@ Read in December 2026; not installed, not timed.
 |---|---|---|
 | What is affected? | Windchill: from a change request one [collects upstream or downstream linked objects](https://support.ptc.com/help/windchill/r13.1.2.0/en/Windchill_Help_Center/reqmgmt/RMChangeImpact.html) into its table of affected objects, remote requirements included. DOORS Next: a link whose end changed is [suspect](https://www.ibm.com/docs/SSYMRC_7.0.3/com.ibm.jazz.vvc.doc/topics/c_linkval.html) until a person looks | **behind**: no change request over several documents, no suspect links, nothing outside MBOS. The question comes by itself before saving |
 | What does the baseline hold? | Windchill: a [baseline](https://support.ptc.com/help/windchill/r13.0.2.0/en/Windchill_Help_Center/baselines/BaselineAbout.html) is a fixed list with one version of each object, which can be locked; two can be compared | **equal** in kind; behind in that one cannot choose the members. A baseline in MBOS cannot be edited by anyone |
-| Who approved what, when? | Windchill: a [history of promotions and votes](https://support.ptc.com/help/wnc/r12.0.0.0/en/Windchill_Help_Center/ObjectOviewInfoTablesHistory.html), and [electronic signatures](https://support.ptc.com/help/wnc/r11.2.0.0/en/Windchill_Help_Center/WFChp_ElectronSignature.html) on workflow tasks | **behind**: one approver, no roles, no signature, no approval of a baseline |
+| Who approved what, when? | Windchill: a [history of promotions and votes](https://support.ptc.com/help/wnc/r12.0.0.0/en/Windchill_Help_Center/ObjectOviewInfoTablesHistory.html), and [electronic signatures](https://support.ptc.com/help/windchill/wc110_hc/whc_en/Windchill_Help_Center/NewandChanged_QMSElectronicSignatures.html) on reviews and change objects | **behind**: one approver, no roles, no signature, no approval of a baseline |
 
 ## Where MBOS loses, whatever the example
 

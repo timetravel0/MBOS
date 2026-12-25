@@ -138,7 +138,8 @@ An earlier Linux profile and an x86-64 kernel experiment were removed
 ## Project status
 
 Plan, milestones and current status: **[ROADMAP](docs/ROADMAP.md)**, with CI evidence
-for each claim. The table above is generated from [project.json](project.json), and a test fails when the two disagree.
+for each claim. The table of what works is generated from [project.json](project.json), whose version and
+numbers a test compares with the code, the logs and the release page.
 
 ## Learn more
 

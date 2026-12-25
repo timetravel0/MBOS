@@ -20,7 +20,8 @@ python3 arm64/walkthrough.py --approval
 sudo usermod -aG kvm "$USER"
 ```
 
-The walkthrough emulates, and says how long it takes. Then log out and in, for the last line, and:
+QEMU 8 or later is needed: `--verify` says so if the distribution has an older one, and then a newer distribution is the
+short way. The walkthrough emulates, and says how long it takes. Then log out and in, for the last line, and:
 
 ```sh
 MBOS_KVM=1 python3 arm64/walkthrough.py --approval
@@ -42,9 +43,9 @@ any virtio device:
 | Needed | Today | Missing |
 |---|---|---|
 | Start from the board's firmware | a UEFI loader and a disk image that has it (`cargo xtask image`) | UEFI firmware for the board that passes a device tree: from others, not tried |
-| First messages | PL011 serial port from the device tree | before the final memory map only an address below 1 GB is used, else `0x09000000`: on a board with its port higher, and memory there, that is a write to memory. **First thing to correct** |
+| First messages | PL011 serial port from the device tree | before the final memory map only an address below 1 GB is used, else `0x09000000`: on a board with its port higher, and memory there, that is a write to memory. If the firmware names no PL011 port, the kernel goes on writing there for good. **First thing to correct**: no console is better than that address |
 | Interrupts, timer | GICv2 and v3, ARM generic timer | nothing known |
-| Screen | the firmware's framebuffer, 32 bits a pixel | nothing known |
+| Screen | the firmware's framebuffer, 32 bits a pixel, blue first in memory | firmware that offers another order is refused |
 | Disk | virtio only. Without a disk the kernel gives a shell on the serial port, and the document service refuses to start | **a driver** for the SD card or USB storage |
 | Keyboard, mouse | virtio only | **a driver** for the USB controller, and USB HID |
 | Random numbers | virtio only. Without them the system gives none, on purpose, so no key and no account can be made | **a driver** for the board's generator |

@@ -145,6 +145,8 @@ jobs:
         run: |
           set -o pipefail
           rustc --test --edition 2024 programs/limit-check/src/lib.rs -o "$RUNNER_TEMP/limit-check-test" && "$RUNNER_TEMP/limit-check-test"
+          MBOS_STAGE="$STAGE" bash arm64/stage.sh
+          python3 arm64/programs-test.py "$STAGE" 2>&1 | tee "$STAGE/target/mbos-evidence/programs-test.log"
           MBOS_STAGE="$STAGE" MBOS_PROGRAMS=1 bash arm64/stage.sh
           : > "$RUNNER_TEMP/no-roots.pem"
           (cd "$STAGE" && cargo xtask build --release --ca-bundle "$RUNNER_TEMP/no-roots.pem")

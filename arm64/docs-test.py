@@ -34,7 +34,7 @@ FRONT = ["README.md", "docs/QUICKSTART.md", "docs/GLOSSARY.md", "docs/COMPARISON
          "docs/TESTING.md", "docs/SCOREBOARD.md", "docs/PROGRAMS.md", "docs/HARDWARE.md", "docs/FAILURES.md"]
 SCRIPTS = ["quickstart.sh", "arm64/run.sh", "arm64/stage.sh", "arm64/verify-upstream.sh",
            "arm64/host-app-tests.sh", "arm64/model-test.py", "arm64/challenge/compare.py", "arm64/seed-image.py",
-           "arm64/walkthrough.py", "arm64/docs-test.py", "arm64/facts.py", "arm64/demo.py", "arm64/programs.sh",
+           "arm64/walkthrough.py", "arm64/docs-test.py", "arm64/facts.py", "arm64/demo.py", "arm64/programs.sh", "arm64/programs-test.py",
            "arm64/challenge/scoreboard.py", "arm64/release/boot.sh", "arm64/release/build.sh",
            "arm64/release/sign.sh", "arm64/release/sbom.py"]
 problems = []

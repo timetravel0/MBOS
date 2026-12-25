@@ -38,14 +38,15 @@ build() { # build DIR: the commit, staged and built there
   git clone -q "$root/arm64/vibeos" "$1/arm64/vibeos"
   git -C "$1/arm64/vibeos" checkout -q "$upstream"
   local stage
-  stage=$(MBOS_STAGE="$1/stage" bash "$1/arm64/stage.sh")
+  stage=$(env -u MBOS_PROGRAMS -u MBOS_GUIDE MBOS_STAGE="$1/stage" bash "$1/arm64/stage.sh")
   (cd "$stage" && clean cargo xtask build --release --ca-bundle "$work/no-roots.pem") >&2
+  [ ! -e "$stage/assets/share/mbos/programs" ] || { echo "programs from outside the core in a release" >&2; exit 1; }
   [ ! -e "$stage/target/vibeos/release/roots.txt" ] || { echo "trust anchors in the image" >&2; exit 1; }
   # The same programs with other starting documents: the kitchen thread, the drone.
   local built="$stage/target/vibeos/release" pair
   cp "$built/kernel.bin" "$built/system.img" "$1/"
   for pair in demo:thread-demo example:se-example; do
-    MBOS_STAGE="$1/stage" MBOS_GUIDE="$1/arm64/${pair#*:}" bash "$1/arm64/stage.sh" >&2
+    env -u MBOS_PROGRAMS MBOS_STAGE="$1/stage" MBOS_GUIDE="$1/arm64/${pair#*:}" bash "$1/arm64/stage.sh" >&2
     (cd "$stage" && clean cargo xtask build --release --ca-bundle "$work/no-roots.pem") >&2
     [ ! -e "$built/roots.txt" ] || { echo "trust anchors in the ${pair%:*} image" >&2; exit 1; }
     cmp "$built/kernel.bin" "$1/kernel.bin"

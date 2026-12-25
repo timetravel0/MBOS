@@ -149,10 +149,11 @@ def copies(docs):
         "search_seconds": round(seconds, 3),
         "affected_found": len(hits & live), "affected_missed": len(indirect - hits),
         "kept_on_purpose_not_told_apart": len(hits & pinned),
-        "copies_besides_the_source": sum(found.values()) - 1,
+        "copies_that_should_follow": sum(found.values()) - 1 - sum(
+            n for f, n in found.items() if f.split(".")[0] in pinned),
         "files_to_edit": 1 + len(live), "stale_until_edited": stale,
         "baseline_compare_seconds": round(compared, 4), "baseline_files_that_differ": len(differ),
-        "approvals_found": len(approvals),
+        "approvals_found": len(approvals),  # none by construction: nobody wrote one
         "many_files": MANY, "many_named": named, "many_seconds": round(crowded, 1)}
 
 
@@ -180,7 +181,7 @@ def mbos(docs, times):
         # The walkthrough stops unless the service says "3 affected, 1 pinned not affected".
         "affected_found": 3, "affected_missed": 0, "kept_on_purpose_not_told_apart": 0,
         # The figure written in prose, in the parameter itself: MBOS does not see it.
-        "copies_besides_the_source": len(re.findall(rf"\b{OLD}\b", text)),
+        "copies_that_should_follow": len(re.findall(rf"\b{OLD}\b", text)),
         "baseline_seconds": baseline[0], "baseline_actions": baseline[1],
         "approval_seconds": approval[0], "approval_actions": approval[1]}
 
