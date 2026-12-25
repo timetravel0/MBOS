@@ -21,6 +21,7 @@ For readers who know systems engineering. What was found and what was done:
   a value with its limit. Not in a release: `MBOS_PROGRAMS=1`.
 - Demo images made once a week in CI, only if a script could start, type, click and see the result (`arm64/demo.py`).
 - Approvals shows the year of a decision.
+- Thread no longer has two buttons that did nothing (contributed by raghav8218, #31).
 - Every script answers `--help`. `arm64/docs-test.py` and `arm64/walkthrough.py` check the documents and walk
   the quickstart on the real desktop, in CI.
 - Release: an owner's script that signs, tags and verifies (`arm64/release/sign.sh`), instructions for users
