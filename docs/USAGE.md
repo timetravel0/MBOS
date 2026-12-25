@@ -106,6 +106,8 @@ refuse; for a document that requires approval another person has to. With a text
 `avvisa` naming a receiver, **Start again** (Ctrl+R) makes it propose to send the summary:
 approved, it is written once to `/data/home/Outbox`, a stand-in for the outside world, and
 never if the document changed after the approval. **End its grant** (Ctrl+D) leaves it nothing.
+An image built with `MBOS_PROGRAMS=1 bash arm64/stage.sh` also has programs from outside the core
+([contract](PROGRAMS.md)): Agent grants then has a second list, to choose which one to start.
 Approvals with nothing chosen shows who proposed, approved, refused and carried out what.
 The grant limits what an agent can do with documents, not what a program can do with files
 in Home or the network. Tests: `model-test.py` phases `agents` and `agents-again`; desktop e2e

@@ -1,0 +1,2 @@
+# Programs from outside the core, each at one revision. Read by arm64/programs.sh.
+# name | git repository | commit | directory in it

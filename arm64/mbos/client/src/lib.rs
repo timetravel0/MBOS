@@ -27,6 +27,10 @@ use vibe_rt::{AsHandle, Error, Handle, Result};
 
 pub use mbos_model as model;
 
+/// The version of what a program from outside may rely on (docs/PROGRAMS.md). It goes up when
+/// such a program has to be changed; a program refuses to build against another one.
+pub const PROGRAM_CONTRACT: u32 = 1;
+
 /// The launcher's end of the control channel.
 pub const CONTROL_RIGHTS: u32 = rights::BASIC | rights::READ | rights::WRITE;
 /// An app's end of its client channel: it can be moved (into the app) but not copied.
