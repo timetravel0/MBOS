@@ -1,0 +1,8 @@
+Battery ICD, issue A
+
+Interface control document agreed with the battery supplier. It is pinned
+to revision 2 of "Battery capacity", the one agreed: a later revision does
+not change what the supplier was asked for.
+@field supplier Example Cells (fictional)
+@field issue A
+@link agreed_capacity 01-battery-capacity.txt pinned

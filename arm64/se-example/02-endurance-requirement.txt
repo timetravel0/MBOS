@@ -1,0 +1,9 @@
+REQ-014 Flight endurance
+
+The drone shall hover for at least 30 minutes at its maximum take-off mass,
+and land with a battery reserve of at least 20%.
+
+Verification method: test, see "Endurance test plan".
+@field req_id REQ-014
+@field min_endurance_min 30
+@field verification test

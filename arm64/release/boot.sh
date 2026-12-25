@@ -3,18 +3,26 @@
 #
 #   bash boot.sh             # kernel and system beside this script; documents in ./mbos-data.img
 #   bash boot.sh --demo      # the synthetic kitchen renovation; its own disk, ./mbos-demo-data.img
+#   bash boot.sh --example   # a drone's requirement, parameter and documents; ./mbos-example-data.img
+#   bash boot.sh --help      # this text
 #
+# Output: the console of the machine; a line with "compositor: ready" means the desktop is up.
 # On the data disk the documents are encrypted, files in Home are NOT. The machine has no
 # network. Research prototype: never put real secrets or personal data in it.
 # More QEMU options go last, for example: bash boot.sh --demo -display none
 set -euo pipefail
+case "${1:-}" in
+  -h|--help) sed -n '2,/^set /p' "$0" | sed -e '/^set /d' -e 's/^# \{0,1\}//'; exit 0 ;;
+esac
+command -v qemu-system-aarch64 >/dev/null || { echo "qemu-system-aarch64 is not installed: brew install qemu, or apt install qemu-system-arm qemu-system-gui" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(echo "$here"/mbos-*-arm64-kernel.bin)
 image=system disk=mbos-data.img
-if [ "${1:-}" = --demo ]; then image=demo disk=mbos-demo-data.img; shift; fi
+if [ "${1:-}" = --demo ]; then image=demo disk=mbos-demo-data.img; shift
+elif [ "${1:-}" = --example ]; then image=example disk=mbos-example-data.img; shift; fi
 system=$(echo "$here"/mbos-*-arm64-"$image".img)
 data=${MBOS_DATA:-$PWD/$disk}
-[ -f "$kernel" ] && [ -f "$system" ] || { echo "one kernel.bin and one $image.img are needed beside boot.sh" >&2; exit 1; }
+[ -f "$kernel" ] && [ -f "$system" ] || { echo "boot.sh needs exactly one mbos-*-kernel.bin and one mbos-*-$image.img beside it, in $here: download them from the same release" >&2; exit 1; }
 [ -e "$data" ] || dd if=/dev/zero of="$data" bs=1 count=0 seek=268435456 2>/dev/null   # blank: formatted at first boot
 accel=(-accel tcg,thread=multi -cpu cortex-a72)
 if [ "$(uname -sm)" = "Darwin arm64" ]; then accel=(-accel hvf -cpu host); fi
