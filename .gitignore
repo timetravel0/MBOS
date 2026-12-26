@@ -1,6 +1,4 @@
-/target/
 *.img
-*.iso
 *.log
 .env
 .env.*
@@ -8,8 +6,6 @@
 
 /dist/
 arm64/.stage/
-arm64/.stage2/
-arm64/.stage3/
 arm64/.stage-run/
 arm64/.quickstart/
 __pycache__/

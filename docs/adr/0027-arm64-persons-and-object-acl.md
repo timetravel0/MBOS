@@ -2,7 +2,7 @@
 
 Status: accepted (arm64-native). Context:
 [users and ACL design](../superpowers/specs/2026-12-12-users-and-acl-design.md) (decisions
-D1–D4, builder's calls C1–C9), [plan](../superpowers/plans/2026-12-12-users-and-acl.md).
+D1–D4, builder's calls C1–C9), [plan](https://github.com/timetravel0/MBOS/blob/cd7f30ac5a4275f09ae7d36519575937dd5a3934/docs/superpowers/plans/2026-12-12-users-and-acl.md).
 Closes the "principal-wide authorization" residual of ADR-0021 for documents in the
 journal; it does not close it for files in `/data`.
 

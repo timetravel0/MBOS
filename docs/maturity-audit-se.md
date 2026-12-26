@@ -1,6 +1,6 @@
 # Maturity audit: MBOS read by a systems engineer
 
-Made on 2026-12-25 for the [work order](opus-prompt-maturity-se.md). Part 1 is the state found at commit
+Made on 2026-12-25 for the [work order](https://github.com/timetravel0/MBOS/blob/cd7f30ac5a4275f09ae7d36519575937dd5a3934/docs/opus-prompt-maturity-se.md). Part 1 is the state found at commit
 `1021843`, before any change: the baseline. Part 2, added at the end, says what became of each point.
 
 **Who the reader was.** An AI agent reading in the place of a systems engineer who has never seen MBOS, and
