@@ -29,7 +29,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 STATES = ("shipped", "in progress", "planned", "not planned")
 TIERS = ("fully supported", "best effort", "unsupported")
 # Documents that are history or somebody's draft: they say what was true on their date.
-HISTORY = re.compile(r"docs/(launch-|claude-prompt-|opus-prompt-|superpowers/|adr/|maturity-audit)")
+HISTORY = re.compile(r"docs/(launch-|opus-prompt-|superpowers/|adr/|maturity-audit)")
 
 
 def read(path):
